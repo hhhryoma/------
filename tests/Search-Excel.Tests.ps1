@@ -362,14 +362,29 @@ Test-Case 'Search-Excel: 値が数のセル（日付の書式は除く）は、�
     Assert-Equal 'ファイル,シート,セル,種類,内容,名前,フルパス' ((Get-Content -LiteralPath $csv -Encoding UTF8)[0] -replace '"', '')
 }
 
-Test-Case 'Search-Excel: 図形の段落の中の改行（<a:br>。Shift+Enter の改行）も、段落の区切りと同じく ↵ にする（改行をまたいでは一致しない）' {
+Test-Case 'Search-Excel: 図形の段落の中の改行（<a:br>。Shift+Enter の改行）も、段落の区切りと同じく ↵ にする。図形は改行をまたいでも一致し、セルはまたがない' {
     $path = Join-Path (New-TestDir) '図形.xlsx'
-    New-SheetsBook $path ([ordered]@{ 'S' = @(@('項目'), @('x')) })
+    New-SheetsBook $path ([ordered]@{ 'S' = @(@('項目'), @("受注`n管理")) })
     Add-TestDrawing $path @(@{ Kind = 'sp'; Name = '図1'; Text = 'X'; From = @(1, 1); To = @(4, 4) })
     Edit-ZipText $path 'xl/drawings/drawing1.xml' { param($x) $x.Replace('<a:p><a:r><a:t>X</a:t></a:r></a:p>', '<a:p><a:r><a:t>受注</a:t></a:r><a:br/><a:r><a:t>管理システム</a:t></a:r></a:p><a:p><a:r><a:t>概要</a:t></a:r></a:p>') }
     $hits = Invoke-Search -Pattern '管理' -Path $path -Target Shape
     Assert-Equal @('S!B2|受注↵管理システム↵概要|図1') @($hits | ForEach-Object { '{0}|{1}|{2}' -f $_.Location, $_.Text, $_.Name })
-    Assert-Equal 0 (Invoke-Search -Pattern '受注管理' -Path $path -Target Shape).Count '改行をまたいでは一致しない'
+    foreach ($p in '受注管理', '管理システム概要', 'システム概要') {
+        Assert-Equal @('S!B2|受注↵管理システム↵概要') @(Invoke-Search -Pattern $p -Path $path -Target Shape | ForEach-Object { '{0}|{1}' -f $_.Location, $_.Text }) "図形は改行（段落の中・段落の区切り）をまたいでも一致する: $p"
+    }
+    Assert-Equal 1 (Invoke-Search -Pattern '受注管理' -Path $path -Target Shape -SimpleMatch).Count '-SimpleMatch でも同じ'
+    Assert-Equal 0 (Invoke-Search -Pattern '受注概要' -Path $path -Target Shape -SimpleMatch).Count '改行を除いてつないだ文字にない語は一致しない'
+    Assert-Equal 1 (Invoke-Search -Pattern '受注\n管理' -Path $path -Target Shape).Count '改行を書いた正規表現も、これまでどおり一致する'
+    Assert-Equal @('S!A2') @(Invoke-Search -Pattern '受注' -Path $path -Target Value | ForEach-Object { $_.Location }) 'セルの改行の文字'
+    Assert-Equal 0 (Invoke-Search -Pattern '受注管理' -Path $path -Target Value).Count 'セルの値は改行をまたいでは一致しない'
+}
+
+Test-Case 'Search-Excel: Word のテキストボックスも、改行（段落の区切り）をまたいで一致する' {
+    $dir = New-TestDir
+    $path = Join-Path $dir '基本設計書.docx'
+    New-SearchDocx $path
+    Edit-ZipText $path 'word/document.xml' { param($x) $x.Replace('<w:t>受注番号は自動採番</w:t></w:r></w:p>', '<w:t>受注番号は自動</w:t></w:r></w:p><w:p><w:r><w:t>採番</w:t></w:r></w:p>') }
+    Assert-Equal @('本文!テキストボックス 1|図形|受注番号は自動↵採番') @(Invoke-Search -Pattern '自動採番' -Path $dir -IncludeWord -Target Shape | ForEach-Object { '{0}|{1}|{2}' -f $_.Location, $_.Kind, $_.Text }) 'テキストボックスは互換用の写しを数えない'
 }
 
 Test-Case 'Search-Excel: 曜日（aaa・aaaa）・元号（g）・和暦の年（e）だけを表示する表示形式のセルも、日付（yyyy/MM/dd）で検索される（G/標準 の表示形式は数値のまま）' {

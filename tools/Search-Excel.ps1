@@ -138,6 +138,17 @@ function Test-TextMatch {
     return $rx.IsMatch($Text)
 }
 
+function Test-ShapeTextMatch {
+    #     図形・テキストボックスの文字は、枠に収めるための改行で語が分かれることが多い（「受注↵一覧」など）。
+    #     そのままの文字に加え、改行を除いてつないだ文字でも一致を見る（結果の文字は改行のまま）。
+    #     セルの文字は改行が項目の区切りのことが多いので、つながない
+    param([string] $Text)
+
+    if (Test-TextMatch $Text) { return $true }
+    if ([string]::IsNullOrEmpty($Text) -or $Text.IndexOfAny([char[]]"`r`n") -lt 0) { return $false }
+    return Test-TextMatch ($Text -replace '[\r\n]', '')
+}
+
 function Test-SheetNameMatch {
     #     シート名が -SheetNamePattern / -SheetNameExclude の条件を満たすか判定する。
     #     いずれも .NET 正規表現、大文字小文字は区別しない。
@@ -667,7 +678,7 @@ function Search-SheetShapes {
                 $paragraphs.Add($sb.ToString())
             }
             $text = ($paragraphs -join "`n").TrimEnd("`n")
-            if (-not (Test-TextMatch $text)) { continue }
+            if (-not (Test-ShapeTextMatch $text)) { continue }
 
             $shapeName = $null
             $nv = $sp.SelectSingleNode("*[local-name()='nvSpPr']/*[local-name()='cNvPr']")
@@ -823,7 +834,7 @@ function Search-WordDocument {
             }
             if ($wantShape -and ($part.Name -eq '本文' -or $want)) {
                 foreach ($box in (Get-WordTextBoxes $part.Doc $nsm)) {
-                    if (Test-TextMatch $box.Text) { New-Hit -Kind '図形' -Sheet $part.Name -Cell $box.Name -Text $box.Text -Name $box.Name }
+                    if (Test-ShapeTextMatch $box.Text) { New-Hit -Kind '図形' -Sheet $part.Name -Cell $box.Name -Text $box.Text -Name $box.Name }
                 }
             }
         }
@@ -946,7 +957,7 @@ function Search-ComShape {
     catch { return }
 
     $text = $text.Replace("`r", "`n")
-    if (-not (Test-TextMatch $text)) { return }
+    if (-not (Test-ShapeTextMatch $text)) { return }
 
     $cell = $null
     try { $cell = $Shape.TopLeftCell.Address($false, $false) } catch { }
@@ -1405,6 +1416,7 @@ if ($Open -and $allHits.Count -gt 0) { Show-HitPicker -Hits $allHits }
 #     検索対象。Value（セルの値） / Formula（数式） / Comment（コメント・メモ） / Shape（図形の文字）
 #     / SheetName（シート名） / HeaderFooter（ヘッダー・フッター） / DefinedName（名前の定義）
 #     / Validation（入力規則のリスト・条件・メッセージ）から複数指定できます。既定はすべて。
+#     図形の文字は、改行をまたいでも一致します（「受注↵一覧」が「受注一覧」で見つかる）。セルの値は改行をまたぎません。
 #     共有数式（コピーした数式）は、写しのセルも位置をずらした数式で検索します。
 #     HeaderFooter・DefinedName・Validation は xlsx / xlsm だけが対象です（.xls / .xlsb では検索しません）。
 #
