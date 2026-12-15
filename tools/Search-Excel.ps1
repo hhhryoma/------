@@ -44,6 +44,7 @@ Import-Module (Join-Path $PSScriptRoot 'ExcelTools.psm1') -Force -DisableNameChe
 $xlSheetVisible    = -1
 $xlRangeValueDefault = 10
 $msoGroup          = 6
+$msoTrue           = -1
 $msoAutomationSecurityForceDisable = 3
 
 $invariant = [System.Globalization.CultureInfo]::InvariantCulture
@@ -655,37 +656,101 @@ function Search-SheetComments {
     }
 }
 
+function Get-TextBodyText {
+    #     DrawingML の文字の入れ物（図形の txBody・グラフの c:rich・SmartArt の dgm:t など、a:p を子に持つ要素）の文字。
+    #     段落の区切りと、段落の中の改行（<a:br>。Shift+Enter の改行）を改行にする
+    param($Body)
+
+    $paragraphs = New-Object System.Collections.Generic.List[string]
+    foreach ($p in $Body.SelectNodes("*[local-name()='p']")) {
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($t in $p.SelectNodes(".//*[local-name()='t' or local-name()='br']")) {
+            if ($t.LocalName -eq 'br') { [void]$sb.Append("`n") } else { [void]$sb.Append($t.InnerText) }
+        }
+        $paragraphs.Add($sb.ToString())
+    }
+    return ($paragraphs -join "`n").TrimEnd("`n")
+}
+
+function Get-GraphicFrameTexts {
+    #     グラフ・SmartArt（描画の graphicFrame）の文字を、要素ごとに返す。
+    #       グラフ    タイトル・軸ラベル・データラベルなどに書き込んだ文字（セルを参照する文字はセルで見つかるので除く）、
+    #                 セルを参照しない系列名、グラフの中に置いたテキストボックス・図形（userShapes）。新しい種類のグラフ（chartEx）も同じ
+    #       SmartArt  図形（ノード）ごとの文字
+    param($Package, $Frame, $DrawingRels)
+
+    $texts = New-Object System.Collections.Generic.List[string]
+    $data = $Frame.SelectSingleNode(".//*[local-name()='graphicData']")
+    if ($null -eq $data) { return ,$texts }
+    $add = { param([string] $Text) if (-not [string]::IsNullOrWhiteSpace($Text)) { $texts.Add($Text) } }
+
+    $chartRef = $data.SelectSingleNode("*[local-name()='chart']")
+    if ($null -ne $chartRef) {
+        $id = Get-RelationshipIdAttribute $chartRef
+        $rel = @($DrawingRels | Where-Object { $_.Id -eq $id })[0]
+        if ($null -eq $rel) { return ,$texts }
+        $doc = Read-PartXml -Package $Package -PartName $rel.Target
+        if ($null -eq $doc) { return ,$texts }
+        # c:rich は書き込んだ文字（c:txPr は書式だけ）。系列名は c:tx の直下の c:v、chartEx は cx:f の無い cx:txData の cx:v が書き込んだ文字
+        foreach ($n in $doc.SelectNodes("//*[local-name()='rich'] | //*[local-name()='ser']/*[local-name()='tx']/*[local-name()='v'] | //*[local-name()='txData'][not(*[local-name()='f'])]/*[local-name()='v']")) {
+            if ($n.LocalName -eq 'rich') { & $add (Get-TextBodyText $n) } else { & $add $n.InnerText }
+        }
+        foreach ($u in @((Get-PartRelationships -Package $Package -PartName $rel.Target) | Where-Object { $_.Kind -eq 'chartUserShapes' })) {
+            $userDoc = Read-PartXml -Package $Package -PartName $u.Target
+            if ($null -eq $userDoc) { continue }
+            foreach ($body in $userDoc.SelectNodes("//*[local-name()='sp']/*[local-name()='txBody']")) { & $add (Get-TextBodyText $body) }
+        }
+        return ,$texts
+    }
+
+    $relIds = $data.SelectSingleNode("*[local-name()='relIds']")
+    if ($null -ne $relIds) {
+        $dataId = $null
+        foreach ($a in $relIds.Attributes) { if ($a.LocalName -eq 'dm') { $dataId = $a.Value } }
+        $rel = @($DrawingRels | Where-Object { $_.Id -eq $dataId })[0]
+        if ($null -eq $rel) { return ,$texts }
+        $doc = Read-PartXml -Package $Package -PartName $rel.Target
+        if ($null -eq $doc) { return ,$texts }
+        foreach ($t in $doc.SelectNodes("//*[local-name()='pt']/*[local-name()='t']")) { & $add (Get-TextBodyText $t) }
+    }
+    return ,$texts
+}
+
 function Search-SheetShapes {
-    #     描画パーツ（drawingN.xml）の図形・テキストボックスの文字を検索する。
-    #     セル番地は図形の左上が乗っているセル。
+    #     描画パーツ（drawingN.xml）の図形・テキストボックスと、グラフ・SmartArt の文字を検索する。
+    #     グラフ・SmartArt は 1 つを 1 件にし、文字は要素（タイトル・軸ラベル・ノードなど）ごとに改行でつなぐ（一致は要素ごとに見る）。
+    #     セル番地は図形の左上が乗っているセル（グラフシートなど位置がセルにないものは空）。
     param($Package, $Rels, [string] $SheetName)
 
     foreach ($rel in @($Rels | Where-Object { $_.Kind -eq 'drawing' })) {
         $doc = Read-PartXml -Package $Package -PartName $rel.Target
         if ($null -eq $doc) { continue }
+        $drawingRels = $null
 
-        foreach ($sp in $doc.SelectNodes("//*[local-name()='sp']")) {
-            # 互換用の代替表示（mc:Fallback）は同じ図形の重複なので除く
-            if ($null -ne $sp.SelectSingleNode("ancestor::*[local-name()='Fallback']")) { continue }
+        foreach ($node in $doc.SelectNodes("//*[local-name()='sp' or local-name()='graphicFrame']")) {
+            # 互換用の代替表示（mc:Fallback）は同じ図形の重複（新しい種類のグラフでは「このグラフは利用できません」の図形）なので除く
+            if ($null -ne $node.SelectSingleNode("ancestor::*[local-name()='Fallback']")) { continue }
 
-            $paragraphs = New-Object System.Collections.Generic.List[string]
-            foreach ($p in $sp.SelectNodes("*[local-name()='txBody']/*[local-name()='p']")) {
-                # 段落の中の改行（<a:br>。Shift+Enter の改行）も改行にする
-                $sb = New-Object System.Text.StringBuilder
-                foreach ($t in $p.SelectNodes(".//*[local-name()='t' or local-name()='br']")) {
-                    if ($t.LocalName -eq 'br') { [void]$sb.Append("`n") } else { [void]$sb.Append($t.InnerText) }
-                }
-                $paragraphs.Add($sb.ToString())
+            if ($node.LocalName -eq 'sp') {
+                $body = $node.SelectSingleNode("*[local-name()='txBody']")
+                if ($null -eq $body) { continue }
+                $text = Get-TextBodyText $body
+                if (-not (Test-ShapeTextMatch $text)) { continue }
+                $nv = $node.SelectSingleNode("*[local-name()='nvSpPr']/*[local-name()='cNvPr']")
             }
-            $text = ($paragraphs -join "`n").TrimEnd("`n")
-            if (-not (Test-ShapeTextMatch $text)) { continue }
+            else {
+                if ($null -eq $drawingRels) { $drawingRels = Get-PartRelationships -Package $Package -PartName $rel.Target }
+                $texts = Get-GraphicFrameTexts -Package $Package -Frame $node -DrawingRels $drawingRels
+                if (@($texts | Where-Object { Test-ShapeTextMatch $_ }).Count -eq 0) { continue }
+                $text = $texts -join "`n"
+                $nv = $node.SelectSingleNode("*[local-name()='nvGraphicFramePr']/*[local-name()='cNvPr']")
+            }
 
             $shapeName = $null
-            $nv = $sp.SelectSingleNode("*[local-name()='nvSpPr']/*[local-name()='cNvPr']")
             if ($null -ne $nv) { $shapeName = $nv.GetAttribute('name') }
 
             $cell = $null
-            $from = $sp.SelectSingleNode("ancestor::*[local-name()='twoCellAnchor' or local-name()='oneCellAnchor'][1]/*[local-name()='from']")
+            $from = $node.SelectSingleNode("ancestor::*[local-name()='twoCellAnchor' or local-name()='oneCellAnchor'][1]/*[local-name()='from']")
             if ($null -ne $from) {
                 $c = $from.SelectSingleNode("*[local-name()='col']")
                 $r = $from.SelectSingleNode("*[local-name()='row']")
@@ -781,7 +846,12 @@ function Search-OpenXmlWorkbook {
 
             $rel = $relById[(Get-RelationshipIdAttribute $sheet)]
             if ($null -eq $rel) { continue }
-            # グラフシートなどセルを持たないシートは中身を見ない（マクロシートのリレーションの種類は xlMacrosheet・xlIntlMacrosheet）
+            # グラフシートは、グラフとグラフに置いた図形の文字だけを見る
+            if ($rel.Kind -eq 'chartsheet') {
+                if ($wantShape) { Search-SheetShapes -Package $pkg -Rels (Get-PartRelationships -Package $pkg -PartName $rel.Target) -SheetName $sheetName }
+                continue
+            }
+            # ダイアログシートなどセルを持たないシートは中身を見ない（マクロシートのリレーションの種類は xlMacrosheet・xlIntlMacrosheet）
             if ($rel.Kind -ne 'worksheet' -and $rel.Kind -notmatch 'macrosheet') { continue }
 
             if ($wantValue -or $wantFormula -or $wantHeaderFooter -or $wantValidation) {
@@ -943,21 +1013,57 @@ function Format-ComValue {
     return [string]$Value
 }
 
-function Search-ComShape {
-    param($Shape, [string] $SheetName)
+function Get-ComChartTexts {
+    #     Excel で読むグラフ（Chart。グラフシートも）の文字: タイトル・軸ラベルと、グラフの中に置いた図形の文字
+    param($Chart)
 
+    $list = New-Object System.Collections.Generic.List[string]
+    try { if ($Chart.HasTitle) { $list.Add([string]$Chart.ChartTitle.Text) } } catch { }
+    try { foreach ($ax in $Chart.Axes()) { try { if ($ax.HasTitle) { $list.Add([string]$ax.AxisTitle.Text) } } catch { } } } catch { }
+    try { foreach ($s in $Chart.Shapes) { try { if ($s.TextFrame2.HasText) { $list.Add([string]$s.TextFrame2.TextRange.Text) } } catch { } } } catch { }
+    return ,$list
+}
+
+function Search-ComShape {
+    #     図形 1 つ（グループは中の図形ごと）。グラフ・SmartArt は 1 つを 1 件にし、文字は要素ごとに改行でつなぐ（一致は要素ごとに見る）。
+    #     -Chart を渡すとグラフシートのグラフ（位置のセルは空、名前はシート名）
+    param($Shape, [string] $SheetName, $Chart)
+
+    $texts = $null
     try {
-        if ($Shape.Type -eq $msoGroup) {
-            foreach ($child in $Shape.GroupItems) { Search-ComShape -Shape $child -SheetName $SheetName }
-            return
+        if ($null -ne $Chart) {
+            $texts = Get-ComChartTexts $Chart
         }
-        if (-not $Shape.TextFrame2.HasText) { return }
-        $text = [string]$Shape.TextFrame2.TextRange.Text
+        else {
+            if ($Shape.Type -eq $msoGroup) {
+                foreach ($child in $Shape.GroupItems) { Search-ComShape -Shape $child -SheetName $SheetName }
+                return
+            }
+            # HasSmartArt・HasChart は Excel 2010 から。無い版では、ふつうの図形として読む
+            $smartArt = $false; $hasChart = $false
+            try { $smartArt = ($Shape.HasSmartArt -eq $msoTrue) } catch { }
+            try { $hasChart = ($Shape.HasChart -eq $msoTrue) } catch { }
+            if ($smartArt) {
+                $texts = New-Object System.Collections.Generic.List[string]
+                foreach ($n in $Shape.SmartArt.AllNodes) { try { $texts.Add([string]$n.TextFrame2.TextRange.Text) } catch { } }
+            }
+            elseif ($hasChart) { $texts = Get-ComChartTexts $Shape.Chart }
+            else {
+                if (-not $Shape.TextFrame2.HasText) { return }
+                $texts = @([string]$Shape.TextFrame2.TextRange.Text)
+            }
+        }
     }
     catch { return }
 
-    $text = $text.Replace("`r", "`n")
-    if (-not (Test-ShapeTextMatch $text)) { return }
+    $texts = @($texts | ForEach-Object { $_.Replace("`r", "`n") } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if (@($texts | Where-Object { Test-ShapeTextMatch $_ }).Count -eq 0) { return }
+    $text = $texts -join "`n"
+
+    if ($null -ne $Chart) {
+        New-Hit -Kind '図形' -Sheet $SheetName -Cell $null -Text $text -Name $SheetName
+        return
+    }
 
     $cell = $null
     try { $cell = $Shape.TopLeftCell.Address($false, $false) } catch { }
@@ -1048,6 +1154,17 @@ function Search-ComWorkbook {
             if ($wantShape) {
                 foreach ($sh in $ws.Shapes) { Search-ComShape -Shape $sh -SheetName $sheetName }
             }
+        }
+
+        # グラフシート（Worksheets に入らない）: シート名と、グラフ・グラフに置いた図形の文字
+        foreach ($ch in $wb.Charts) {
+            $sheetName = [string]$ch.Name
+            if ($SkipHiddenSheets -and $ch.Visible -ne $xlSheetVisible) { continue }
+            if (-not (Test-SheetNameMatch $sheetName)) { continue }
+            if ($wantSheetName -and (Test-TextMatch $sheetName)) {
+                New-Hit -Kind 'シート名' -Sheet $sheetName -Cell $null -Text $sheetName
+            }
+            if ($wantShape) { Search-ComShape -Shape $null -SheetName $sheetName -Chart $ch }
         }
     }
     finally {
@@ -1417,6 +1534,9 @@ if ($Open -and $allHits.Count -gt 0) { Show-HitPicker -Hits $allHits }
 #     / SheetName（シート名） / HeaderFooter（ヘッダー・フッター） / DefinedName（名前の定義）
 #     / Validation（入力規則のリスト・条件・メッセージ）から複数指定できます。既定はすべて。
 #     図形の文字は、改行をまたいでも一致します（「受注↵一覧」が「受注一覧」で見つかる）。セルの値は改行をまたぎません。
+#     Shape には、グラフ（タイトル・軸ラベルなどに書き込んだ文字、セルを参照しない系列名、グラフの中のテキストボックス）・
+#     SmartArt の文字と、グラフシートのグラフ・図形も入ります。グラフ・SmartArt は 1 つを 1 件にし、文字を要素ごとに改行でつなぎます
+#     （一致は要素ごとに見ます）。
 #     共有数式（コピーした数式）は、写しのセルも位置をずらした数式で検索します。
 #     HeaderFooter・DefinedName・Validation は xlsx / xlsm だけが対象です（.xls / .xlsb では検索しません）。
 #
