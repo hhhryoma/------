@@ -38,8 +38,15 @@ Test-Case 'Start-ExcelTools: イメージ図のある処理は、図のファイ
     $files = @(Get-ChildItem -LiteralPath (Join-Path $script:ToolsDir 'gui/images') -File | ForEach-Object { $_.Name } | Sort-Object)
     Assert-Equal $files $named 'gui\images の図と、ツールの一覧の Image'
     $catalog = Get-GuiCatalog
-    foreach ($id in 'Merge', 'JoinTable', 'Compare') { Assert-True (Test-Path -LiteralPath (@($catalog.Tools | Where-Object Id -eq $id)[0].ImagePath)) "$id の図" }
-    Assert-Equal '' (@($catalog.Tools | Where-Object Id -eq 'Check')[0].ImagePath) '図の無い処理'
+    foreach ($t in @($data.Tools | Where-Object { $_.ContainsKey('Image') })) {
+        $entry = @($catalog.Tools | Where-Object Id -eq $t.Id)[0]
+        Assert-Equal $t.Image (Split-Path -Leaf $entry.ImagePath) "$($t.Id) の図"
+    }
+
+    # 図の無い処理（Image を書いていない）も一覧に出せる
+    $path = Join-Path (New-TestDir) '一覧.psd1'
+    [System.IO.File]::WriteAllText($path, "@{ Groups = @(@{ Name = '分類'; For = '担当者' }); Tools = @(@{ Id = 'A'; Label = '図の無い処理'; Group = '分類'; Tool = 'Search-Excel.ps1' }) }", (New-Object System.Text.UTF8Encoding($true)))
+    Assert-Equal '' (Get-GuiCatalog $path).Tools[0].ImagePath '図の無い処理'
     Assert-Equal '' (Get-GuiImagePath '無い図.png') '図のファイルが無くても止まらない'
 }
 
@@ -73,6 +80,7 @@ Test-Case 'Start-ExcelTools: イメージ図のある処理だけに「イメー
         try { Assert-Equal '説明' $help.Controls[0].SelectedTab.Text } finally { $help.Dispose() }
 
         # 図の無い処理では、ボタンを出さず、説明だけを見せる
+        @($s.Catalog.Tools | Where-Object Id -eq 'Check')[0].ImagePath = ''
         Select-GuiTool 'Check'
         Assert-True (-not $s.ImageShown) '図の無い処理'
         $help = New-GuiHelpForm $s.Entry '説明の文'

@@ -104,7 +104,7 @@ PowerShell を使わずに、画面（ウィンドウ）から各ツールを使
 | 実行・中止 | ツールを画面の裏で動かし、出力・警告・エラー・進み具合を記録の欄に出す。「中止」で止める。入力欄で Enter を押しても実行する。実行中に画面を閉じると、ツールの後片付け（開いた Excel を閉じるなど）を待ってから閉じる |
 | コマンドをコピー | 同じことをする PowerShell のコマンドをクリップボードに写す（くり返し使うとき・ほかの人に伝えるとき） |
 | ツールの説明 | ツールのヘルプ（Get-Help）を見る。イメージ図のある処理では、「イメージ図」のタブで図も見られる |
-| イメージ図 | 実行するとどうなるかを図で見る（図のある処理だけに出る。いまは「1 つの Excel にまとめる」「同じ形の一覧を 1 つの表につなげる」「2 つを比べる（差分）」）。図をクリックすると、図のファイルを開いて拡大できる |
+| イメージ図 | 実行する前と後を並べた図で、どうなるかを見る（図のある処理だけに出る）。図をクリックすると、図のファイルを開いて拡大できる |
 
 - 入力は「%APPDATA%\ExcelTools\画面の設定.json」に保存し、次に開いたときに出します（結果の保存先と日付は保存しません）
 - Copilot とやり取りするツール（AI レビュー・品質評価の定性分析）は、PowerShell の画面を開いて実行します
@@ -126,6 +126,8 @@ PowerShell を使わずに、画面（ウィンドウ）から各ツールを使
 ## Search-Excel.ps1
 
 フォルダ配下の Excel ファイルをまとめて検索し、ヒットした **ファイル・シート・セル番地・内容** を一覧表示します。
+
+![どのファイルのどのセルにあるかの一覧](gui/images/search-excel.png)
 
 検索対象は **セルの値 / 数式 / コメント（メモ） / 図形・テキストボックスの文字 / シート名 / ヘッダー・フッター / 名前の定義 / 入力規則** です。
 図形には、**グラフ**（タイトル・軸ラベル・データラベルなどに書き込んだ文字、セルを参照しない系列名、グラフの中に置いたテキストボックス）、**SmartArt** の文字、**グラフシート**のグラフと図形も入ります。
@@ -331,6 +333,8 @@ Word は不要です。文書の中の XML を直接読みます。
 
 複数の Excel ファイルの文字を**一括で置換**します。システム名・版数・旧称の書き換えなどに使えます。Excel は不要です。
 
+![2 つの語を、フォルダの全部のファイルでまとめて置き換える](gui/images/replace-excel.png)
+
 ```powershell
 # まず -WhatIf で置換する箇所を確かめる
 .\Replace-Excel.ps1 '受注管理システム' '販売管理システム' D:\設計書 -SimpleMatch -WhatIf
@@ -432,6 +436,8 @@ Word は不要です。文書の中の XML を直接読みます。
 複数の Excel ファイルの**表記ゆれ**を見つけます。見つけた揺れは、置換リストにして `Replace-Excel.ps1` でまとめて直せます。Excel は不要です。
 `-IncludeWord` を付けると Word の文書（.docx / .docm）も一緒に調べます（「送る」の表記ゆれは Word も調べます）。Word の揺れは `Replace-Excel.ps1` では直せないので、Word の置換（Ctrl+H）で直してください。
 
+![揺れている語と、多いほうの書き方の一覧](gui/images/test-excelterms.png)
+
 ```powershell
 .\Test-ExcelTerms.ps1 D:\設計書                                              # 自動で見つける
 .\Test-ExcelTerms.ps1 D:\設計書 -Glossary .\term-lists\用語集_サンプル.csv -OutCsv D:\置換リスト.csv
@@ -483,6 +489,8 @@ ID               ＩＤ               2              31 全角・半角
 
 設計書から**カタカナ語・略語・よく出る用語**を数え、**用語集の下書き**を作ります。Excel は不要です。
 表記ゆれ（ユーザ／ユーザー、ＩＤ／ID など）のある用語は、[Test-ExcelTerms.ps1](#test-exceltermsps1) の `-Glossary` にそのまま渡せる用語集（CSV）にもします。プロジェクトの最初に用語集を作るとき・途中から表記をそろえるときに使います。
+
+![よく出る用語を数えた、用語集の下書き](gui/images/new-glossarydraft.png)
 
 ```powershell
 .\New-GlossaryDraft.ps1 D:\設計書 -IncludeWord -OutXlsx D:\用語集の下書き.xlsx -OutCsv D:\用語集.csv
@@ -537,6 +545,8 @@ ID           略語           3     1 ＩＤ（1）
 
 Excel・Word ファイルを社外へ提出する前に、**体裁の崩れ・消し忘れ・情報漏れ・壊れた箇所**がないかをまとめて確認します。
 Excel を使わずにファイルの中身を直接読むので速く、**ファイルは変更しません**（`-Fix` を付けたときだけ、機械で直せる指摘を直します）。
+
+![直すところの一覧](gui/images/test-exceldeliverable.png)
 
 ```powershell
 .\Test-ExcelDeliverable.ps1 D:\提出物
@@ -655,6 +665,8 @@ Word の設計書・仕様書も、Word を使わずにチェックします（�
 Excel ファイルを、**開いたときに先頭シートの A1 が倍率 100% で表示される状態**に一括で直します。
 `Book1.xlsm` の「体裁整える」マクロの代わりで、Excel を使いません。
 
+![先頭のシートの A1 が、倍率 100% で開く](gui/images/reset-excelview.png)
+
 ```powershell
 .\Reset-ExcelView.ps1 D:\提出物 -WhatIf                          # 何が直されるかだけ確認
 .\Reset-ExcelView.ps1 D:\提出物 -BackupDir D:\修正前 -KeepTimestamp  # 修正前を残し、更新日時は変えずに直す
@@ -714,6 +726,8 @@ File        Result   Detail
 ## Compare-Excel.ps1
 
 2 つの Excel ファイル（またはフォルダ）を比べ、**セル単位の差分**を一覧にします。設計書の版の比較や、改訂履歴の裏付けに使えます。Excel は不要です。
+
+![差分の画面。変わったセルは黄色、増えた行は緑になる](gui/images/compare-excel.png)
 
 ```powershell
 .\Compare-Excel.ps1 .\v1.0\テーブル定義書.xlsx .\v1.1\テーブル定義書.xlsx
@@ -839,6 +853,8 @@ Word（.docx）の設計書・仕様書も比べられます（フォルダど�
 #### 版を続けて比べる（`-Versions`）
 
 `-Versions` に版のファイル・フォルダを 3 つ以上並べると、v1.0 → v1.1 → v1.2 のように**隣どうしを続けて比べ**、結果を 1 つの一覧・HTML にまとめます。どの版にどの変更が入ったかを、版ごとに順に見られます。
+
+![v1.0 → v1.1、v1.1 → v1.2 の順に、変わったところに色が付く](gui/images/compare-excel-versions.png)
 
 ```powershell
 # 版数の付いたファイル（画面設計書_v1.0.xlsx・_v1.1.xlsx・_v1.2.xlsx など）を置いたフォルダ 1 つ
@@ -979,6 +995,8 @@ Location        Kind Detail
 
 SharePoint（Microsoft 365）に置いた設計書の**以前の版（バージョン履歴）と今の版**を比べます。版を手で保存しなくても、版の番号を指定するだけで、[Compare-Excel.ps1 の差分の画面](#差分をブラウザーで見る-outhtml)を開きます。
 
+![3.0 と現在の版で、変わったところに色が付く](gui/images/compare-sharepointversion.png)
+
 ```powershell
 # OneDrive で同期しているフォルダのファイルを、版 3.0 と現在の版で比べる
 .\Compare-SharePointVersion.ps1 "C:\Users\yamada\会社名\受注システム - ドキュメント\設計\DD03_テーブル定義書.xlsx" 3.0
@@ -1017,6 +1035,8 @@ SharePoint（Microsoft 365）に置いた設計書の**以前の版（バージ�
 
 設計書どうしの**参照の食い違い**を、全件機械的に見つけます。画面項目の対応項目（`T_ORDER.ORDER_NO`）、イベントの使用テーブル・メッセージ・遷移先、備考の「コード定義 C001」などが、テーブル定義書・メッセージ一覧・コード定義書・画面一覧と合っているかを確かめます。
 人が目で追うと時間がかかり見落としやすい部分なので、AI やレビューの前に機械で直せるものを直しておけます。Excel は不要で、**ファイルは変更しません**。
+
+![食い違いの一覧](gui/images/test-designconsistency.png)
 
 ```powershell
 .\Test-DesignConsistency.ps1 D:\設計書
@@ -1233,6 +1253,8 @@ T_ORDER.DELIVERY_TIME_KBN: 定義 1 か所・一覧 0 か所・参照 3 か所�
 画面レイアウトに貼ったスクリーンショットの上に、図形で重ねた**丸数字（①・No.5 など）**を、画面項目定義の No と突き合わせます。
 項目を消したり番号を振り直したりしたのに、重ねた番号が古いままになっているものを見つけます。Excel は不要で、**ファイルは変更しません**。
 
+![ずれている番号の一覧](gui/images/test-screennumbers.png)
+
 ```powershell
 .\Test-ScreenNumbers.ps1 D:\設計書\画面設計書
 .\Test-ScreenNumbers.ps1 D:\設計書\v1.1 -Baseline D:\設計書\v1.0 -OutXlsx D:\画面の番号.xlsx   # 前の版と比べて、No のずれも見る
@@ -1301,6 +1323,8 @@ DD02_画面設計書_SCR002_受注登録_v1.1.xlsx 画面レイアウト!C17 エ
 設計書の画面レイアウトに貼ったスクリーンショットが、**元のワイヤーフレーム（Excel）より古くなっていないか**を確かめます。
 スクリーンショットを貼り替えたあとに「記録」しておき、あとで元のシートが変わると「元が更新された」と知らせます。Excel は不要で、**設計書は変更しません**（記録は元のワイヤーフレームのフォルダの CSV に書きます）。
 
+![撮り直しが要る画面](gui/images/test-screenshots.png)
+
 ```powershell
 .\Test-Screenshots.ps1 D:\設計書\画面設計書 -Wireframe D:\ワイヤーフレーム -Record   # 貼り替えたあとに記録する（初めては、いまの画面をすべて記録する）
 .\Test-Screenshots.ps1 D:\設計書\画面設計書 -Wireframe D:\ワイヤーフレーム           # 古くなったスクリーンショットを確かめる
@@ -1366,6 +1390,8 @@ Screen   Status         Location                                                
 ## Test-Traceability.ps1
 
 **テストの抜け**を、設計書とテスト仕様書を突き合わせて全件見つけます。Excel は不要です。
+
+![要件ごとのつながりと、テストの抜け](gui/images/test-traceability.png)
 
 - 設計の要素（画面・イベント・メッセージ・IF・帳票・バッチ）ごとに、テスト仕様書にテストがあるか（**画面・バッチごとの範囲**で確かめる）
 - 要件一覧（`-Requirement`）の要件ごとに、設計書とテスト仕様書に出てくるか（トレーサビリティ）。一覧に無い要件 ID も知らせる
@@ -1482,6 +1508,8 @@ Kind       Scope  Id    Name           Judgement
 設計書の **ID（メッセージ・画面・テーブル・カラム）** がソースコードのどこにあるかを探し、**ソースで使っていない ID** と、ソースで使っているのに**設計書に無い ID** を見つけます。Excel は不要です。
 「メッセージ一覧に載せたのに使っていない」「ソースのメッセージ ID が一覧に無い（書き間違い・一覧の直し忘れ）」「SQL のテーブル名が定義書と違う」を、製造の終わりやテストの前に全件確かめます。
 
+![設計書に無い ID と、ソースで使っていない ID](gui/images/test-codetrace.png)
+
 ```powershell
 .\Test-CodeTrace.ps1 D:\設計書 D:\src -OutXlsx D:\設計とソースの突き合わせ.xlsx
 .\Test-CodeTrace.ps1 D:\設計書\DD03_テーブル定義書.xlsx D:\src -Kind Column      # カラムも突き合わせる
@@ -1560,6 +1588,8 @@ Detail : ソースの SQL のテーブル T_ORDR（OrderList.java 10 行目）�
 
 設計書の**旧版と新版の差分**から、**再テストするテストケース**を選びます。改修案件の回帰テストの範囲を決めるときに使います。Excel は不要です。
 
+![変わったところに関係するテストケース](gui/images/select-regressiontests.png)
+
 ```powershell
 .\Select-RegressionTests.ps1 -Old D:\設計書_v1.0 -New D:\設計書_v1.1 -TestPath D:\テスト仕様書 -OutXlsx D:\再テスト.xlsx
 ```
@@ -1611,6 +1641,8 @@ Priority Function Id Reason
 
 障害の箇所と**同じ作り**（型・入力チェック・処理・カラムの型など）の箇所を設計書から集め、**横展開の候補**の一覧を作ります。Excel は不要です。
 「同じ不具合がほかの画面にもないか」を、人の記憶や全文検索に頼らず、設計書の書き方から洗い出します。候補の絞り込みは Copilot に頼めます。
+
+![同じ作りの箇所（横展開の候補）](gui/images/find-similardefects.png)
 
 ```powershell
 .\Find-SimilarDefects.ps1 D:\テスト\障害管理表.xlsx D:\設計書 -OutXlsx D:\横展開.xlsx -OutPrompt D:\横展開の依頼.txt | Format-Table
@@ -1708,6 +1740,8 @@ B001 は「SCR002 の受注日に 2028/02/29 を入れると E0004 になる（�
 
 テーブル定義書（Excel）から **DDL**（CREATE TABLE・コメント・インデックス・外部キー）を作ります。Oracle・PostgreSQL・SQL Server・MySQL に対応し、作る前に定義書の気になる点（予約語・桁数の抜け・外部キーの型の違いなど）を警告します。
 DB の列の一覧（カタログ）を CSV で渡すと、**定義書と DB の食い違い**も確かめられます。Excel は不要です。
+
+![CREATE TABLE の DDL](gui/images/export-tableddl.png)
 
 ```powershell
 .\Export-TableDdl.ps1 D:\設計書\DD03_テーブル定義書.xlsx -OutFile D:\create_tables.sql                  # Oracle
@@ -1841,6 +1875,8 @@ m_other                       定義書にないテーブル テーブル定義�
 設計書から**画面遷移図**と **ER 図**を作ります。Excel は不要です。
 画面遷移図は、画面設計書のイベント定義の「遷移先」から作ります。ER 図は、テーブル定義書の外部キーから作ります。図は Mermaid（Markdown）と Excel の図形（四角と矢印）で保存します。設計書を直したら作り直せるので、図と設計書の食い違いがなくなります。
 
+![画面遷移図と ER 図](gui/images/export-designdiagram.png)
+
 ```powershell
 .\Export-DesignDiagram.ps1 D:\設計書 -OutMarkdown D:\図.md -OutXlsx D:\図.xlsx
 ```
@@ -1908,6 +1944,8 @@ Kind     From           To         Label
 
 テーブル定義書（Export-TableDdl.ps1 と同じ見出しで読む）から、**テストデータ**（テーブルごとの CSV と INSERT 文）を作ります。Excel は不要です。
 主キーが重ならず、外部キーは参照先の行の値になるので、作ったまま登録できます。桁数いっぱいの値・最小の値・NULL の行も作るので、境界値のテストにも使えます。
+
+![CSV と INSERT 文](gui/images/new-testdata.png)
 
 ```powershell
 .\New-TestData.ps1 D:\設計書 -OutDir D:\テストデータ                                        # Oracle の INSERT 文
@@ -1978,6 +2016,8 @@ INSERT INTO T_ORDER (ORDER_NO, ORDER_DATE, CUSTOMER_CD, ORDER_STATUS, PAYMENT_ME
 
 雛形の xlsx に `{{画面ID}}` `{{画面名}}` のような差し込み欄を書いておくと、一覧（画面一覧の Excel や CSV）の行ごとに雛形をコピーし、差し込み欄を一覧の値に置き換えます。
 
+![一覧の行の数だけ、欄の埋まった設計書ができる](gui/images/new-designdocument.png)
+
 ```powershell
 .\New-DesignDocument.ps1 -Template .\画面設計書_雛形.xlsx -List D:\設計書\DD01_画面一覧.xlsx -ListSheet '^画面一覧$' `
     -FileName 'DD02_画面設計書_{{画面ID}}_{{画面名}}.xlsx' -OutDir D:\設計書 -Author '山田 太郎'
@@ -2002,6 +2042,8 @@ DD02_画面設計書_SCR003_受注詳細.xlsx 作成
 ### 雛形のシートからシートを足す（`-Book` / `-TemplateSheet`）
 
 テーブル定義書のように、1 つのブックに 1 件 1 シートで書く設計書では、一覧（テーブル一覧など）の行ごとに**雛形のシートをコピーしてブックの末尾に足し**、そのシートの差し込み欄を置き換えます。
+
+![足りない T_SHIPMENT と T_RETURN のシートができる](gui/images/new-designdocument-addsheet.png)
 
 ```powershell
 # テーブル一覧のシートの行ごとに、「雛形」シートからテーブル定義のシートを足す
@@ -2036,6 +2078,8 @@ File                          Status Detail
 ----                          ------ ------
 DD03_テーブル定義書_v1.2.xlsx 版上げ 版数 1.1 → 1.2（表紙の版数・表紙の更新日・改訂履歴の 8 行目）
 ```
+
+![表紙・改訂履歴・ファイル名の版数がそろう](gui/images/new-designdocument-bump.png)
 
 | 書き換える場所 | 内容 |
 | --- | --- |
@@ -2099,6 +2143,8 @@ DD03_テーブル定義書_v1.2.xlsx 版上げ 版数 1.1 → 1.2（表紙の版
 ## Measure-Progress.ps1
 
 WBS（Excel・CSV）から**進捗**を集計します。週次の進捗報告や、遅延したときのリカバリ計画づくりに使えます。Excel は不要です。WBS の下書きから毎週の確認までの流れは、[WBS と進捗管理の手順](../docs/WBSと進捗管理の手順.md)にあります。
+
+![タスクごとの遅れと、担当者ごとの SPI（2026/10/14 時点）](gui/images/measure-progress.png)
 
 - 子のタスク（下に 1.1 などのタスクが無いもの）ごとに、基準日（`-AsOf`）の**予定の進捗率・遅れ（営業日）・状態**
 - **PV・EV・SPI**（実績工数の列があれば **AC・CPI** も）、担当者別の SPI
@@ -2211,6 +2257,8 @@ WBS  タスク名      担当  進捗率  10/5  10/6  10/7  10/8  10/9 …
 
 WBS を読み、**ガントチャート形式の進捗管理票**（xlsx）を作ります。これからは進捗管理票に実績を記入していきます。**Excel で実績開始・実績終了・進捗率を入力すると、その場でバーと状態が変わります**（条件付き書式と数式。ツールの実行は最初の 1 回だけ）。このツールと週次報告は、進捗管理票をそのまま WBS として読みます。
 
+![進捗率を入れるとバーが変わる、進捗管理票](gui/images/measure-progress-gantt.png)
+
 ```
           A        B              …  I       K          L  M  N  O  P  Q  R  S  …
 1  進捗管理票                         基準日  2026/10/14 2026年10月
@@ -2280,6 +2328,8 @@ WBS を読み、**ガントチャート形式の進捗管理票**（xlsx）を�
 ## Measure-Effort.ps1
 
 日報・工数実績表の工数を集計し、WBS の予定工数と比べます。毎週の工数の集計と、予定を超えそうなタスクの早めの発見に使えます。Excel は不要です。
+
+![タスクごとの予定と実績、担当者 × 週](gui/images/measure-effort.png)
 
 ```powershell
 .\Measure-Effort.ps1 D:\PJ\工数実績 -Wbs D:\PJ\WBS.xlsx -OutXlsx D:\PJ\工数集計.xlsx
@@ -2379,6 +2429,8 @@ WBS番号 | タスク名     | 1(木) | 2(金) | 5(月) | … | 合計
 
 議事録から**宿題（アクションアイテム）と決定事項**を抜き出し、担当・期限付きの一覧にします。会議のあとに議事録を読み返して課題管理表へ書き写す作業を機械でします。Excel・Word は不要です。
 
+![課題管理表の形の一覧](gui/images/export-actionitems.png)
+
 ```powershell
 .\Export-ActionItems.ps1 D:\PJ\議事録\20261020_定例.docx -OutXlsx D:\PJ\宿題.xlsx
 # 議事録のフォルダから宿題を集め、週次報告で期限切れを追う
@@ -2429,6 +2481,8 @@ WBS番号 | タスク名     | 1(木) | 2(金) | 5(月) | … | 合計
 ## New-WeeklyReport.ps1
 
 WBS・レビューの指摘管理表・障害管理表・課題（QA）管理表・工数実績から、**週次報告**を作ります。毎週、表を開いて数え、遅れや期限切れを拾って文章にまとめる作業を機械でします。Excel は不要です。
+
+![メールに貼れる文章と、Excel](gui/images/new-weeklyreport.png)
 
 ```powershell
 .\New-WeeklyReport.ps1 -Wbs D:\PJ\WBS.xlsx -Findings D:\PJ\レビュー -BugList D:\PJ\テスト\障害管理表.xlsx -OutDir D:\PJ\週次報告 -HistoryCsv D:\PJ\週次報告\実績.csv
@@ -2536,6 +2590,8 @@ Redmine などで書き出したチケットの CSV（見出しの「#」がチ�
 ## Measure-DesignSize.ps1
 
 設計書のフォルダから**規模を数え**、係数表で**工数の目安**と **FP（ファンクションポイント）** を出します。見積もりの根拠づくりに使えます。Excel は不要です。
+
+![種類ごとの数・規模・工数の目安](gui/images/measure-designsize.png)
 
 ```powershell
 .\Measure-DesignSize.ps1 D:\設計書
@@ -2680,6 +2736,8 @@ Kind       Name                Change   Detail                                  
 設計書の**規模の見積もり**（[Measure-DesignSize.ps1](#measure-designsizeps1)）から、**WBS の下書き**を作ります。Excel は不要です。
 機能（画面・テーブル・IF など）ごとの工数を工程（詳細設計・レビュー・製造・単体テスト）に配分し、担当者と予定日を決めます。レビューは作った人以外に割り当て、製造はレビューが終わってから始めます。出力の WBS は、[Measure-Progress.ps1](#measure-progressps1)・[Measure-Effort.ps1](#measure-effortps1)・[New-WeeklyReport.ps1](#new-weeklyreportps1) がそのまま読めます。下書きから毎週の進捗の確認までの流れは、[WBS と進捗管理の手順](../docs/WBSと進捗管理の手順.md)にあります。
 
+![担当者と予定日の入った WBS](gui/images/new-wbsdraft.png)
+
 ```powershell
 .\New-WbsDraft.ps1 D:\設計書 -Start 2026-11-02 -Members 山田, 佐藤 -Holidays .\syukujitsu.csv -OutXlsx D:\PJ\WBS.xlsx | Format-Table
 # 兼務の人は稼働率を付ける（鈴木さんは半分の日数で進む）。会議・プロジェクト管理などの共通のタスクも足す
@@ -2800,6 +2858,8 @@ Wbs Task                                                Member StartDate  EndDat
 
 見積書（Excel）の**計算のミスになりやすい箇所**を見つけます。書式を決めずにセルの値と数式から探すので、社内の見積書の形のまま使えます。Excel は不要で、**ファイルは変更しません**。
 
+![計算のおかしいところの一覧](gui/images/test-excelestimate.png)
+
 ```powershell
 .\Test-ExcelEstimate.ps1 D:\見積\見積書_v3.xlsx
 .\Test-ExcelEstimate.ps1 D:\見積 -OutXlsx D:\見積の検算.xlsx   # 該当セルへのリンク付きで保存
@@ -2852,6 +2912,8 @@ File        Location Level Detail
 ## Export-ExcelToMarkdown.ps1
 
 Excel（設計書など）を **Markdown のテキスト**にします。Excel は不要です。
+
+![文字だけのファイル。表は Markdown の表になる](gui/images/export-exceltomarkdown.png)
 
 - **Git で設計書を管理しているとき**: `git diff`・`git log -p` で、Excel の変更を文字の差分として見られます（下の設定）
 - **AI に渡すとき**: Copilot 以外の AI（社内で使える AI など）にも、表の形のまま貼り付けられます
@@ -2929,6 +2991,8 @@ git config diff.excel.textconv "powershell -NoProfile -ExecutionPolicy Bypass -F
 ## Measure-ReviewQuality.ps1
 
 レビューの**指摘管理表**（Excel・CSV）を集計し、品質報告に使う数字を出します。Excel は不要です。
+
+![設計書ごとの件数・密度と、基準から外れた設計書](gui/images/measure-reviewquality.png)
 
 - 設計書ごとの**指摘件数・未完了・期限切れ**と、**指摘密度**（ページ数や規模あたりの指摘件数）
 - 指摘密度を**基準値**と比べ、多すぎる設計書（品質に問題の疑い）と、少なすぎる設計書（レビュー不足の疑い）を知らせる
@@ -3071,6 +3135,8 @@ DD05_メッセージ一覧.pdf                0    0    0.00   3.00          1.5
 
 **テスト仕様書**（テストケースの結果）と**障害管理表**（Excel・CSV）を集計し、テスト工程の品質報告に使う数字を出します。Excel は不要です。
 
+![バグが出尽くしたか（収束）と、機能ごとのゾーン](gui/images/measure-testquality.png)
+
 - 機能ごとの**テストケース数・消化率**と、**テスト密度・バグ密度**（KLOC・規模あたり）を基準値と比べた判定
 - **ゾーン分析**（テスト密度 × バグ密度。テスト不足・品質に問題 などと対応の例）
 - 日ごとの**テストの消化**（予定・実施・OK の累計）と**バグの発見・完了**（未完了の残り）
@@ -3204,6 +3270,8 @@ SCR002,受注登録|受注登録画面,DD02_画面設計書_SCR002_受注登録
 
 画面設計書から、**テスト仕様書の下書き（単体テストのケース）**を作ります。必須・桁数・型・コード値・イベントのような、設計書を見れば決まるケースを機械で書き出すので、担当者は画面固有のケースと条件の書き足しに時間を使えます。Excel は不要です。
 
+![必須・桁数・型・コード値などから作ったテストケース](gui/images/new-testspecdraft.png)
+
 ```powershell
 # 画面設計書・コード定義書・メッセージ一覧のあるフォルダから、全画面の下書きを作る
 .\New-TestSpecDraft.ps1 D:\設計書 -OutXlsx D:\テスト\UT_テスト仕様書_下書き.xlsx
@@ -3243,6 +3311,8 @@ SCR002,受注登録|受注登録画面,DD02_画面設計書_SCR002_受注登録
 ## Test-TestSpec.ps1
 
 **テスト仕様書**（テストケースの一覧）を、テストの実施前に機械で確かめます。Excel は不要です。
+
+![期待結果の空欄・あいまいさと、足りないケースの一覧](gui/images/test-testspec.png)
 
 ```powershell
 .\Test-TestSpec.ps1 D:\テスト仕様書 -DesignPath D:\設計書 -OutXlsx D:\テスト仕様書のチェック.xlsx
@@ -3313,6 +3383,8 @@ Detail   : 「正しく」では、何を確かめれば合格かが分かりま
 
 テストの**エビデンス**（画面のハードコピー・ログなど）が実施したケースのぶんそろっているかを、テスト仕様書の結果と突き合わせて確かめます。Excel は不要です。
 監査で指摘されやすいエビデンスの抜け・同じ画面の使い回し・結果の書き忘れを、提出前に見つけます。
+
+![エビデンスの抜けと、同じ画像の使い回し](gui/images/test-testevidence.png)
 
 ```powershell
 .\Test-TestEvidence.ps1 D:\テスト仕様書 -EvidencePath D:\エビデンス -OutXlsx D:\エビデンスのチェック.xlsx
@@ -3395,6 +3467,8 @@ Detail   : 結果が空欄ですが、エビデンスがあります（UT-007.pn
 欠陥（テストのバグとレビューの指摘）を、**どの工程で入り（混入工程）、どの工程で見つかったか（摘出工程）**で数え、工程ごとの**摘出率**と、後の工程への**流出**を出します。Excel は不要です。
 「設計で入った誤りがテストまで残っている」「どの工程のレビューを強めるべきか」を数字で示せます。
 
+![どの工程で入った欠陥が、どこで見つかったか](gui/images/measure-defectremoval.png)
+
 ```powershell
 .\Measure-DefectRemoval.ps1 -BugList D:\テスト\障害管理表.xlsx -Findings D:\レビュー -OutXlsx D:\工程別の欠陥.xlsx
 ```
@@ -3470,6 +3544,8 @@ Phase      Injected FoundInTime Leaked RemovalRate Detected FromEarlier
 設計書ごとに、**レビューの指摘**と、**設計で入ったのにテストで見つかったバグ**を並べ、**レビューで見逃した設計書**を見つけます。Excel は不要です。
 指摘密度だけでは「指摘が少ない＝品質が良い」のか「レビューが見逃している」のかが分かりません。テストで見つかった設計起因のバグと突き合わせると、レビューの効き目が分かります。
 
+![レビューで見逃した疑いのある設計書](gui/images/measure-revieweffectiveness.png)
+
 ```powershell
 .\Measure-ReviewEffectiveness.ps1 -Findings D:\レビュー -BugList D:\テスト\障害管理表.xlsx -SizeCsv D:\pages.csv -OutXlsx D:\レビューの効き目.xlsx
 ```
@@ -3523,6 +3599,8 @@ DD02_画面設計書_SCR002_受注登録           1          2           0.10  
 
 AI のレビュー（Invoke-DesignReview.ps1 のレビュー結果）と、人のレビューの指摘管理表を突き合わせ、**一致・AI だけ・人だけ**に分けます。Excel は不要です。
 AI のレビューがどれだけ人の指摘と重なるか、観点表や `-TextFormat`（Rows / Markdown）を変えたときに良くなったかを、数字で確かめられます。
+
+![一致・AI だけ・人だけに分かれる](gui/images/compare-reviewfindings.png)
 
 ```powershell
 .\Compare-ReviewFindings.ps1 D:\design-review\レビュー結果.xlsx D:\レビュー\指摘管理表.xlsx -OutXlsx D:\AIと人の比較.xlsx
@@ -3589,6 +3667,8 @@ AI の指摘 5 件: 人と一致 2（40.0%）・AI だけ 3
 ソースコードの**ステップ数**（コメント・空行を除いた行数）を数えるステップカウンターです。Excel は不要です。
 機能（フォルダ）ごとの KLOC を、Measure-TestQuality.ps1 のテスト密度・バグ密度の分母にそのまま使えます。
 
+![機能ごとのステップ数と、増えた行数](gui/images/measure-codesize.png)
+
 ```powershell
 .\Measure-CodeSize.ps1 D:\src -OutCsv D:\規模.csv
 .\Measure-TestQuality.ps1 D:\テスト -BugList D:\障害管理表.xlsx -SizeCsv D:\規模.csv
@@ -3643,6 +3723,8 @@ order        2    18       7     1    10     3       1       0
 過去のプロジェクトの品質の実績から、**社内の基準値**（下限・上限）の CSV を作ります。Excel は不要です。
 作った CSV は、Measure-ReviewQuality.ps1（指摘密度・レビュー工数密度）と Measure-TestQuality.ps1（テスト密度・バグ密度）の `-Limits` にそのまま渡せます。サンプルの基準値（数値は例）を、自社の実績に置き換えるときに使います。
 
+![指標ごとの下限と上限](gui/images/new-qualitylimits.png)
+
 ```powershell
 .\New-QualityLimits.ps1 D:\品質実績\実績.csv -OutCsv D:\品質実績\基準値.csv
 .\Measure-ReviewQuality.ps1 D:\レビュー -SizeCsv D:\pages.csv -Limits D:\品質実績\基準値.csv
@@ -3691,6 +3773,8 @@ Metric   Unit     Process  Count  Mean  Low  High
 
 レビュー・テストの品質の各ツールをまとめて実行し、**工程完了判定（品質会議）に使う品質評価のブック**を作ります。Excel は不要です。
 指標ごとに実績・判定（○△×）・判定の考え方を 1 枚に並べ、「定性分析（原因）」「対策」の列は会議の前に記入できるよう空けておきます。各ツールの結果は「詳細」フォルダに保存し、リンクから開けます。
+
+![品質会議に使う、指標と判定（○△×）のブック](gui/images/new-qualityreport.png)
 
 ```powershell
 .\New-QualityReport.ps1 -OutDir D:\品質報告 -DesignPath D:\設計書 -Findings D:\レビュー -TestPath D:\テスト仕様書 -BugList D:\障害管理表.xlsx
@@ -3802,6 +3886,8 @@ Metric   Unit     Process  Count  Mean  Low  High
 ## Invoke-QualityAnalysis.ps1
 
 New-QualityReport.ps1 で作った品質評価のブックの、判定が **× と △ の指標**について、**定性分析（原因）と対策の下書き**を AI（Microsoft 365 Copilot など）に書かせ、品質評価のシートに書き込みます。Excel は不要です。
+
+![Copilot の回答（例）が、下書きとしてブックに入る](gui/images/invoke-qualityanalysis.png)
 
 ```powershell
 .\Invoke-QualityAnalysis.ps1 D:\案件\受注システム\品質報告
@@ -3950,6 +4036,8 @@ AI の下書きです。会議の前に、事実と合っているかを確か�
 
 フォルダ配下の Excel ファイル（.xls / .xlsx / .xlsm / .xlsb）を PDF に一括出力します（ファイルを 1 つだけ指定することもできます）。
 処理後に、ファイルごとの出力先PDFと**ページ数**の一覧を表示します。
+
+![同じ名前の PDF ができる](gui/images/export-exceltopdf.png)
 
 ### 要件
 
@@ -4198,6 +4286,8 @@ Get-ChildItem D:\Docs -Recurse -Include *.xlsx,*.xls,*.xlsm |
 納品物一覧・成果物一覧を手で書き写す代わりに使え、あわせて古い版の混入・版数の直し忘れ・未提出の成果物を見つけます。
 前回の提出の一覧と比べた変化（版数を上げずに直した文書・無くなった文書など）と、指摘管理表の未完了の指摘も知らせます。
 
+![版数・更新日の一覧。食い違いも分かる](gui/images/new-documentregister.png)
+
 ```powershell
 .\New-DocumentRegister.ps1 D:\納品物 -OutXlsx D:\成果物一覧.xlsx
 .\New-DocumentRegister.ps1 D:\納品物 -Planned D:\成果物の予定.xlsx -OutXlsx D:\成果物一覧.xlsx     # 予定と突き合わせる
@@ -4261,6 +4351,8 @@ Get-ChildItem D:\Docs -Recurse -Include *.xlsx,*.xls,*.xlsm |
 
 Excel・Word の設計書を、**観点表**の観点に沿って AI にレビューさせ、結果を指摘一覧（Excel）にまとめます。
 AI は **Microsoft 365 Copilot** を想定しています。Copilot はスクリプトから直接呼べないため、プロンプトと回答の受け渡しをクリップボードで行います。
+
+![観点ごとの指摘の一覧](gui/images/invoke-designreview.png)
 
 ```
 設計書（Excel 方眼紙） ─┐
