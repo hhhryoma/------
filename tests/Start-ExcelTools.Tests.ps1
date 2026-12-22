@@ -32,6 +32,55 @@ Test-Case 'Start-ExcelTools: ツールの一覧のすべての処理で入力欄
     }
 }
 
+Test-Case 'Start-ExcelTools: イメージ図のある処理は、図のファイルがそろっている。無い図は飛ばす' {
+    $data = Import-PowerShellDataFile -LiteralPath (Join-Path $script:ToolsDir 'gui/ツールの一覧.psd1')
+    $named = @($data.Tools | Where-Object { $_.ContainsKey('Image') } | ForEach-Object { $_.Image } | Sort-Object -Unique)
+    $files = @(Get-ChildItem -LiteralPath (Join-Path $script:ToolsDir 'gui/images') -File | ForEach-Object { $_.Name } | Sort-Object)
+    Assert-Equal $files $named 'gui\images の図と、ツールの一覧の Image'
+    $catalog = Get-GuiCatalog
+    foreach ($id in 'Merge', 'JoinTable', 'Compare') { Assert-True (Test-Path -LiteralPath (@($catalog.Tools | Where-Object Id -eq $id)[0].ImagePath)) "$id の図" }
+    Assert-Equal '' (@($catalog.Tools | Where-Object Id -eq 'Check')[0].ImagePath) '図の無い処理'
+    Assert-Equal '' (Get-GuiImagePath '無い図.png') '図のファイルが無くても止まらない'
+}
+
+Test-Case 'Start-ExcelTools: イメージ図のある処理だけに「イメージ図」のボタンを出し、「ツールの説明」でも図を見られる' -WindowsOnly {
+    $dir = New-TestDir
+    $form = New-GuiWindow -SettingsPath (Join-Path $dir '画面の設定.json') -Tool 'Merge' -Quiet
+    try {
+        $s = Get-GuiState
+        Assert-True $s.ImageShown '図のある処理'
+        Assert-Match (Show-GuiToolHelp -Image) 'Merge-Excel'
+
+        # イメージ図のボタンでは図を、ツールの説明のボタンでは説明を、先に見せる
+        $help = New-GuiHelpForm $s.Entry '説明の文' -Image
+        try {
+            $tabs = $help.Controls[0]
+            Assert-Equal '説明|イメージ図' (@($tabs.TabPages | ForEach-Object { $_.Text }) -join '|')
+            Assert-Equal 'イメージ図' $tabs.SelectedTab.Text
+            # 図は画面の幅に合わせて縮める（縦横の比は変えない）
+            $panel = $tabs.TabPages[1].Controls[0]
+            foreach ($width in 900, 500) {
+                $panel.Dock = [System.Windows.Forms.DockStyle]::None
+                $panel.Size = New-Object System.Drawing.Size($width, 400)
+                Update-GuiPicture $panel
+                $image = $panel.Controls[0].Image
+                Assert-True ($image.Width -le $width -and $image.Width -gt $width - 60) "図の幅 $($image.Width)（画面 $width）"
+                Assert-True ([Math]::Abs($image.Height / $image.Width - $panel.Tag.Height / $panel.Tag.Width) -lt 0.01) '縦横の比'
+            }
+        }
+        finally { $help.Dispose() }
+        $help = New-GuiHelpForm $s.Entry '説明の文'
+        try { Assert-Equal '説明' $help.Controls[0].SelectedTab.Text } finally { $help.Dispose() }
+
+        # 図の無い処理では、ボタンを出さず、説明だけを見せる
+        Select-GuiTool 'Check'
+        Assert-True (-not $s.ImageShown) '図の無い処理'
+        $help = New-GuiHelpForm $s.Entry '説明の文'
+        try { Assert-Equal '説明の文' $help.Controls[0].Text } finally { $help.Dispose() }
+    }
+    finally { $form.Dispose() }
+}
+
 Test-Case 'Start-ExcelTools: 入力欄の種類・名前・必須は、ツールの引数とヘルプとツールの一覧から決まる' {
     $search = Get-GuiFields (Get-TestEntry 'Search')
     Assert-Equal @('Pattern:Text*', 'Path:Path[]*', 'SimpleMatch:Switch', 'IncludeWord:Switch', 'OutXlsx:SaveFile') (Get-FieldKeys @($search | Where-Object Main))

@@ -3,4 +3,5 @@
 *.xlsx binary
 *.xlsm binary
 *.xls  binary
+*.png  binary
 *.cmd  text eol=crlf

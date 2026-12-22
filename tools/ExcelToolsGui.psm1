@@ -36,9 +36,19 @@ function Get-GuiCatalog {
             Output = $output; OutputName = [string](& $get 'OutputName' $t.Label); Open = $open
             WhatIf = [bool](& $get 'WhatIf' $false); Confirm = [string](& $get 'Confirm' ''); ConfirmWhen = [string](& $get 'ConfirmWhen' '')
             ConfirmArguments = (& $get 'ConfirmArguments' @{}); Console = [bool](& $get 'Console' $false)
+            ImagePath = (Get-GuiImagePath ([string](& $get 'Image' '')))
         }
     }
     return [pscustomobject]@{ Groups = $groups; Tools = @($tools) }
+}
+
+function Get-GuiImagePath {
+    #     イメージ図（gui\images の PNG）の場所。指定が無いか、ファイルが無ければ空（図のボタンを出さないだけで、画面はそのまま使える）
+    param([string] $Name)
+    if (-not $Name) { return '' }
+    $path = Join-Path (Join-Path (Join-Path $PSScriptRoot 'gui') 'images') $Name
+    if (Test-Path -LiteralPath $path -PathType Leaf) { return $path }
+    return ''
 }
 
 function Find-GuiTool {
@@ -742,9 +752,11 @@ function New-GuiWindow {
     $s.ShowAdvanced = New-GuiCheckBox '詳細な設定も表示する' $s.Settings.ShowAdvanced
     $s.WhatIf = New-GuiCheckBox '試しに実行（ファイルを書き換えない）' $true
     $s.OpenResult = New-GuiCheckBox '終わったら結果を開く' $s.Settings.OpenResult
+    $s.ImageButton = New-GuiButton 'イメージ図'
     $s.HelpButton = New-GuiButton 'ツールの説明'
     $s.CopyButton = New-GuiButton 'コマンドをコピー'
-    foreach ($c in @($s.ShowAdvanced, $s.WhatIf, $s.OpenResult, $s.HelpButton, $s.CopyButton)) { $options.Controls.Add($c) }
+    foreach ($c in @($s.ShowAdvanced, $s.WhatIf, $s.OpenResult, $s.ImageButton, $s.HelpButton, $s.CopyButton)) { $options.Controls.Add($c) }
+    $s.ToolTip.SetToolTip($s.ImageButton, '実行するとどうなるかを、図で見ます')
     $s.ToolTip.SetToolTip($s.CopyButton, '同じことをする PowerShell のコマンドをクリップボードに写します（くり返し使うときや、ほかの人に伝えるときに）')
 
     $runRow = New-Object System.Windows.Forms.FlowLayoutPanel
@@ -808,6 +820,7 @@ function New-GuiWindow {
     $s.Timer.Add_Tick({ Update-GuiRun })
     $s.OpenButton.Add_Click({ if ($script:Gui.ResultPath) { Open-GuiPath $script:Gui.ResultPath } })
     $s.FolderButton.Add_Click({ if ($script:Gui.ResultDir) { Open-GuiPath $script:Gui.ResultDir } })
+    $s.ImageButton.Add_Click({ Invoke-GuiSafe { Show-GuiToolHelp -Image } })
     $s.HelpButton.Add_Click({ Invoke-GuiSafe { Show-GuiToolHelp } })
     $s.CopyButton.Add_Click({ Invoke-GuiSafe { Copy-GuiCommand } })
     $host1.Add_Resize({ Update-GuiWrap })
@@ -1023,6 +1036,8 @@ function Select-GuiTool {
     # 表示する前の画面では Visible を読んでも false になるので、出しているかは WhatIfShown に覚える
     $s.WhatIf.Visible = $entry.WhatIf
     $s.WhatIfShown = $entry.WhatIf
+    $s.ImageShown = [bool]$entry.ImagePath
+    $s.ImageButton.Visible = $s.ImageShown
     $s.WhatIf.Checked = $true
     if ($entry.Console) { $s.RunButton.Text = 'PowerShell の画面で実行' } else { $s.RunButton.Text = '実行' }
     # 結果の欄は保存しないので、選び直したら画面が入れた保存先も忘れる
@@ -1676,13 +1691,60 @@ function Copy-GuiCommand {
     Write-GuiLog $text
 }
 
-function Show-GuiToolHelp {
-    #     ツールの説明（Get-Help）を別の画面で見せる
+function New-GuiPicture {
+    #     図を、画面の幅に合わせて縮めて見せる部品（縦にはスクロールする）。図をクリックすると、図のファイルを開く
+    param([string] $Path)
+    # ファイルを開いたままにしない（Install-ExcelTools の更新で書き換えられるように、写しを作ってから閉じる）
+    $file = [System.Drawing.Image]::FromFile($Path)
+    try { $source = New-Object System.Drawing.Bitmap($file) } finally { $file.Dispose() }
+    $panel = New-Object System.Windows.Forms.Panel
+    $panel.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $panel.AutoScroll = $true
+    $panel.BackColor = [System.Drawing.Color]::White
+    $panel.Tag = $source
+    $box = New-Object System.Windows.Forms.PictureBox
+    $box.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::AutoSize
+    $box.Tag = $Path
+    $box.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $box.Add_Click({ Open-GuiPath $this.Tag })
+    $box.Add_MouseEnter({ [void]$this.Parent.Focus() })
+    $script:Gui.ToolTip.SetToolTip($box, 'クリックすると、図のファイルを開きます（拡大して見るとき）')
+    $panel.Controls.Add($box)
+    $panel.Add_Resize({ Update-GuiPicture $this })
+    $panel.Add_Disposed({ if ($this.Tag) { $this.Tag.Dispose() } })
+    Update-GuiPicture $panel
+    return $panel
+}
+
+function Update-GuiPicture {
+    #     図の大きさを、画面の幅に合わせる（元の大きさより大きくはしない）。PictureBox に縮めさせると文字がつぶれるので、縮めた図を作って見せる
+    param($Panel)
+    $source = $Panel.Tag
+    if (-not $source -or $Panel.Controls.Count -eq 0) { return }
+    $box = $Panel.Controls[0]
+    $w = [Math]::Max(200, [Math]::Min($Panel.Width - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth - 4, $source.Width))
+    if ($box.Image -and $box.Image.Width -eq $w) { return }
+    $small = New-Object System.Drawing.Bitmap($w, [int]($w * $source.Height / $source.Width))
+    $g = [System.Drawing.Graphics]::FromImage($small)
+    try {
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $g.DrawImage($source, (New-Object System.Drawing.Rectangle(0, 0, $small.Width, $small.Height)))
+    }
+    finally { $g.Dispose() }
+    $old = $box.Image
+    $box.Image = $small
+    if ($old) { $old.Dispose() }
+}
+
+function New-GuiHelpForm {
+    #     ツールの説明の画面を作る（表示はしない）。イメージ図のある処理では、「説明」と「イメージ図」をタブで切り替える
+    param($Entry, [string] $Text, [switch] $Image)
     $s = $script:Gui
-    $text = (Get-Help -Name $s.Entry.ToolPath -Full | Out-String -Width 120).Trim()
     $f = New-Object System.Windows.Forms.Form
-    $f.Text = 'ツールの説明 - ' + $s.Entry.Label + '（' + $s.Entry.Tool + '）'
-    $f.Size = New-Object System.Drawing.Size(900, 700)
+    $f.Text = 'ツールの説明 - ' + $Entry.Label + '（' + $Entry.Tool + '）'
+    $f.Font = $s.Form.Font
+    $f.Size = New-Object System.Drawing.Size(1000, 760)
     $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
     $box = New-Object System.Windows.Forms.TextBox
     $box.Multiline = $true
@@ -1691,11 +1753,31 @@ function Show-GuiToolHelp {
     $box.WordWrap = $false
     $box.Dock = [System.Windows.Forms.DockStyle]::Fill
     $box.Font = New-Object System.Drawing.Font([System.Drawing.FontFamily]::GenericMonospace, $s.Form.Font.Size)
-    $box.Text = $text -replace '\r?\n', "`r`n"
-    $f.Controls.Add($box)
-    if ($s.Quiet) { $f.Dispose(); return $text }
-    [void]$f.ShowDialog($s.Form)
-    $f.Dispose()
+    $box.Text = $Text -replace '\r?\n', "`r`n"
+    if (-not $Entry.ImagePath) { $f.Controls.Add($box); return $f }
+    $tabs = New-Object System.Windows.Forms.TabControl
+    $tabs.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $textPage = New-Object System.Windows.Forms.TabPage
+    $textPage.Text = '説明'
+    $textPage.Controls.Add($box)
+    $imagePage = New-Object System.Windows.Forms.TabPage
+    $imagePage.Text = 'イメージ図'
+    $imagePage.Controls.Add((New-GuiPicture $Entry.ImagePath))
+    $tabs.TabPages.Add($textPage)
+    $tabs.TabPages.Add($imagePage)
+    $f.Controls.Add($tabs)
+    if ($Image) { $tabs.SelectedTab = $imagePage } else { $tabs.SelectedTab = $textPage }
+    return $f
+}
+
+function Show-GuiToolHelp {
+    #     ツールの説明（Get-Help）とイメージ図を別の画面で見せる。Image ならイメージ図を先に見せる
+    param([switch] $Image)
+    $s = $script:Gui
+    $text = (Get-Help -Name $s.Entry.ToolPath -Full | Out-String -Width 120).Trim()
+    if ($s.Quiet) { return $text }
+    $f = New-GuiHelpForm $s.Entry $text -Image:$Image
+    try { [void]$f.ShowDialog($s.Form) } finally { $f.Dispose() }
 }
 
 function Close-GuiWindow {
