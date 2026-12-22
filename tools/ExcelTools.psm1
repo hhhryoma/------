@@ -3045,6 +3045,41 @@ function Get-InputFiles {
     return [pscustomobject]@{ Excel = $excel; Csv = $csv }
 }
 
+function Get-MergeSourceFiles {
+    #     1 つにまとめる Excel のファイル（指定した順。フォルダの中はパスの順）。Merge-Excel.ps1・Join-ExcelTable.ps1 で使う
+    #       OutPath: 保存先。フォルダの中にあれば除き、ファイルとして指定されていればエラーにする
+    #       SkipTools: フォルダに残っている、このツールの出力（前にまとめたブック）は除く
+    #     戻り値: @{ Path; ReadPath（読むファイル。はじめは Path と同じ）; Name（フォルダからの相対パス。ファイルで指定したものはファイル名）; Modified; Extension（小文字） } の一覧
+    param([string[]] $Paths, [string] $OutPath, [string[]] $SkipTools, [switch] $NoRecurse)
+    $extensions = @('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb')
+    $files = New-Object System.Collections.Generic.List[object]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in $Paths) {
+        $items = @(Get-PathItem $p)
+        if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
+        foreach ($item in $items) {
+            $found = @($item)
+            if ($item.PSIsContainer) { $found = @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) | Where-Object { $extensions -contains $_.Extension.ToLowerInvariant() } | Sort-Object FullName) }
+            foreach ($f in $found) {
+                if ($f.Name.StartsWith('~$')) { continue }
+                if ($extensions -notcontains $f.Extension.ToLowerInvariant()) { Write-Warning "Excel のファイルではないので、まとめません: $($f.FullName)"; continue }
+                $isOutput = $OutPath -and [string]::Equals($f.FullName, $OutPath, [System.StringComparison]::OrdinalIgnoreCase)
+                $name = $f.Name
+                if ($item.PSIsContainer) {
+                    if ($isOutput) { continue }
+                    $kind = [string](Get-ToolOutputKind $f.FullName)
+                    if (@($SkipTools | Where-Object { $kind.StartsWith("$_ ") }).Count -gt 0) { Write-Warning "前にまとめたブックなので、まとめません: $($f.FullName)"; continue }
+                    $name = $f.FullName.Substring($item.FullName.TrimEnd('\', '/').Length).TrimStart('\', '/')
+                }
+                elseif ($isOutput) { throw "保存先と同じファイルは、まとめられません: $($f.FullName)" }
+                if (-not $seen.Add($f.FullName)) { continue }
+                $files.Add([pscustomobject]@{ Path = $f.FullName; ReadPath = $f.FullName; Name = $name; Modified = $f.LastWriteTime; Extension = $f.Extension.ToLowerInvariant() })
+            }
+        }
+    }
+    return , $files
+}
+
 function Get-FilePathSet {
     #     ファイル・フォルダの中のファイルのフルパス（大文字小文字を区別しない集合）
     param([string[]] $Paths, [switch] $NoRecurse)

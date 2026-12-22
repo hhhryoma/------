@@ -193,6 +193,13 @@
             Output = @('OutXlsx'); OutputName = 'まとめ'; Keywords = '結合 マージ 集約 まとめる 1 ファイル Copilot 添付'
         }
         @{
+            Id = 'JoinTable'; Label = '同じ形の一覧を 1 つの表につなげる'; Group = 'レビュー・提出'; Tool = 'Join-ExcelTable.ps1'
+            Summary = '担当者ごと・機能ごと・月ごとなどに分かれた課題一覧・指摘一覧の行を、フィルターや集計のできる 1 つの表につなげます。左に、元のファイル・元のシート・元の行の列が付きます。元のファイルは変えません。'
+            Main = @('Path', 'OutXlsx', 'Header', 'SheetNameExclude')
+            Labels = @{ Path = 'つなげるファイル・フォルダ（この順につなげる）'; OutXlsx = 'つなげた表の保存先'; Header = 'つなげる表の見出し（違う表が選ばれたときに。例: No, 指摘内容）'; SheetNameExclude = '読まないシートの名前（正規表現。例: ^(表紙|改訂履歴)$）'; SkipHiddenSheets = '非表示のシートを読まない' }
+            Output = @('OutXlsx'); OutputName = '一覧のまとめ'; Keywords = '結合 マージ 集約 統合 縦 連結 課題 一覧 まとめる'
+        }
+        @{
             Id = 'Pdf'; Label = 'PDF にする'; Group = 'レビュー・提出'; Tool = 'Export-ExcelToPdf.ps1'
             Summary = 'フォルダの中の Excel を PDF にします（Excel が必要です）。保存先を空欄にすると、元のファイルと同じ場所に保存します。'
             Main = @('Path', 'OutputRoot', 'PerSheet', 'FitToWidth')

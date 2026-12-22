@@ -35,7 +35,7 @@ function New-VersionBook {
 
 Test-Case 'Invoke-SendTo: -Action List で「送る」に登録する処理の一覧を返す' {
     $list = @(& $SendTo -Action List)
-    Assert-Equal @('Gui', 'Check', 'ResetView', 'Compare', 'SpVersion', 'Search', 'Terms', 'Consistency', 'TestDraft', 'Size', 'Estimate', 'Quality', 'Analysis', 'Weekly', 'Actions', 'Merge', 'Pdf') @($list | ForEach-Object { $_.Action })
+    Assert-Equal @('Gui', 'Check', 'ResetView', 'Compare', 'SpVersion', 'Search', 'Terms', 'Consistency', 'TestDraft', 'Size', 'Estimate', 'Quality', 'Analysis', 'Weekly', 'Actions', 'Merge', 'JoinTable', 'Pdf') @($list | ForEach-Object { $_.Action })
     Assert-True (@($list | Where-Object { -not $_.Label -or -not $_.Detail }).Count -eq 0) '名前・説明のない処理'
 }
 
@@ -191,6 +191,18 @@ Test-Case 'Invoke-SendTo: 品質評価は、案件のフォルダの品質評価
     Assert-Match $text '定性分析・対策が記入済みです'
     Assert-Match $text '結果: .*品質評価_20261020\.xlsx'
     Assert-Throws { & $SendTo -Action Analysis -NoOpen -NoPause $dir (Join-Path $dir 'レビュー') 6>$null } '1 つ選んでください'
+}
+
+Test-Case 'Invoke-SendTo: 1 つにまとめる・一覧をつなげるは、選んだ順でなく名前の順にする' {
+    $dir = New-TestDir
+    $a = Join-Path $dir 'a.xlsx'; $b = Join-Path $dir 'b.xlsx'
+    New-SheetsBook $a ([ordered]@{ '課題' = @(@('No', '件名', '状態'), @(1.0, '田中の課題', '完了')) })
+    New-SheetsBook $b ([ordered]@{ '課題' = @(@('No', '件名', '状態'), @(1.0, '鈴木の課題', '対応中')) })
+    Invoke-SendTo @{ Action = 'Merge'; OutDir = (Join-Path $dir 'まとめ') } @($b, $a)
+    Assert-Equal @('目次', '1_課題', '2_課題') (Read-XlsxSheet (Get-ResultFiles (Join-Path $dir 'まとめ'))[0]).Sheets
+    Assert-Equal '1|田中の課題|完了' (Get-SheetValues (Get-ResultFiles (Join-Path $dir 'まとめ'))[0])[1] '1_課題 は a.xlsx のシート'
+    Invoke-SendTo @{ Action = 'JoinTable'; OutDir = (Join-Path $dir '一覧') } @($b, $a)
+    Assert-Equal @('元ファイル|元シート|元の行|No|件名|状態', 'a.xlsx|課題|2|1|田中の課題|完了', 'b.xlsx|課題|2|1|鈴木の課題|対応中') (Get-SheetValues (Get-ResultFiles (Join-Path $dir '一覧'))[0])
 }
 
 Test-Case 'Invoke-SendTo: 表示を整えるは、選んだファイルを上書きする' {

@@ -1,7 +1,7 @@
 ﻿[CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('List', 'Gui', 'Check', 'ResetView', 'Compare', 'SpVersion', 'Search', 'Terms', 'Consistency', 'TestDraft', 'Size', 'Estimate', 'Quality', 'Analysis', 'Weekly', 'Actions', 'Merge', 'Pdf')]
+    [ValidateSet('List', 'Gui', 'Check', 'ResetView', 'Compare', 'SpVersion', 'Search', 'Terms', 'Consistency', 'TestDraft', 'Size', 'Estimate', 'Quality', 'Analysis', 'Weekly', 'Actions', 'Merge', 'JoinTable', 'Pdf')]
     [string] $Action,
 
     # 「送る」は選んだファイルを引数の最後に並べるため、名前の無い引数はすべてここに入れる（PositionalBinding = $false）
@@ -38,6 +38,7 @@ $actions = [ordered]@{
     Weekly      = @{ Label = '週次報告'; Tool = 'New-WeeklyReport.ps1'; Literal = $true; Detail = '案件のフォルダ（週次報告の設定.csv を置いたもの）を選ぶと、WBS・指摘管理表・障害管理表から週次報告（進捗・指摘・障害と担当者ごとのやること）を作って開き、報告の文章をクリップボードに写します' }
     Actions     = @{ Label = '議事録の宿題'; File = '議事録の宿題'; Tool = 'Export-ActionItems.ps1'; Detail = '議事録（Word・Excel・テキスト）かそのフォルダを選ぶと、宿題（担当・期限付き）と決定事項を抜き出し、課題管理表の形の Excel を開きます' }
     Merge       = @{ Label = '1 つにまとめる'; File = 'まとめ'; Tool = 'Merge-Excel.ps1'; Detail = '選んだ Excel（またはフォルダの中の Excel）のシートを、元のファイルとシートが分かる目次を付けて 1 つのブックにまとめ、開きます' }
+    JoinTable   = @{ Label = '一覧を 1 つの表につなげる'; File = '一覧のまとめ'; Tool = 'Join-ExcelTable.ps1'; Detail = '選んだ Excel（またはフォルダの中の Excel）にある同じ形の一覧の行を、元のファイル・シート・行の列を付けて 1 つの表につなげ、開きます' }
     Pdf         = @{ Label = 'PDF にする'; Tool = 'Export-ExcelToPdf.ps1'; Literal = $true; Detail = 'Excel を PDF にして、元のファイルと同じフォルダに保存します（Excel が必要）' }
 }
 
@@ -220,7 +221,7 @@ try {
                 $out = Find-QualityBook $targets[0]
             }
         }
-        'Merge' {
+        { $_ -in 'Merge', 'JoinTable' } {
             # 「送る」は、右クリックしたファイルを先頭にして渡すため、名前の順に並べ直す
             $null = & $tool -Path @($toolPaths | Sort-Object) -OutXlsx $out
         }
@@ -285,7 +286,7 @@ if ($failure) { throw $failure }
 #     実行する処理。Gui（ツールの画面で開く）・Check（提出前チェック）・ResetView（表示を整える）・Compare（差分）・SpVersion（SharePoint の版と比べる）・Search（検索）・
 #     Terms（表記ゆれ）・Consistency（設計書の整合性チェック）・TestDraft（テスト仕様書の下書き）・Size（規模の見積もり）・Estimate（見積書の検算）・
 #     Quality（品質評価。案件のフォルダの「品質評価の設定.csv」を読む）・Analysis（品質評価の定性分析の下書き）・
-#     Weekly（週次報告。案件のフォルダの「週次報告の設定.csv」を読む）・Actions（議事録の宿題）・Merge（1 つにまとめる）・Pdf（PDF にする）。
+#     Weekly（週次報告。案件のフォルダの「週次報告の設定.csv」を読む）・Actions（議事録の宿題）・Merge（1 つにまとめる）・JoinTable（一覧を 1 つの表につなげる）・Pdf（PDF にする）。
 #     List は処理の一覧を返します。
 #
 # .PARAMETER Path

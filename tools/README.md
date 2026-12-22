@@ -26,6 +26,7 @@
 | [Test-ExcelDeliverable.ps1](#test-exceldeliverableps1) | 社外へ提出する前に、体裁の崩れ・消し忘れ・情報漏れ・壊れた箇所・印刷のはみ出し・版数の食い違い・スクリーンショットの縦横比や拡大をまとめて確認する（プロパティの個人名など、機械で直せるものは `-Fix` で直す）。Word（.docx）の変更履歴・コメント・隠し文字の残りも見つける |
 | [Reset-ExcelView.ps1](#reset-excelviewps1) | 開いたときに先頭シートの A1 が倍率 100% で表示される状態に、一括で直す（Excel 不要） |
 | [Merge-Excel.ps1](#merge-excelps1) | 複数の Excel のシートを、書式・図形・画像ごと 1 つのブックにまとめる。目次に、シートごとの元のファイル・元のシート・更新日時・元の場所を残す |
+| [Join-ExcelTable.ps1](#join-exceltableps1) | 複数の Excel に分かれた同じ形の一覧（課題一覧・指摘一覧など）の行を、元のファイル・シート・行の列を付けて 1 つの表につなげる |
 | [Export-ExcelToPdf.ps1](#export-exceltopdfps1) | フォルダ配下の Excel を PDF に一括出力し、ページ数を数える |
 | [New-DocumentRegister.ps1](#new-documentregisterps1) | フォルダの成果物の表紙と改訂履歴から、文書番号・文書名・版数・更新日・最新の改訂の一覧（成果物一覧）を作り、古い版・版数の食い違い・未提出を見つける（Excel 不要） |
 | [New-TestSpecDraft.ps1](#new-testspecdraftps1) | 画面設計書（画面項目定義・イベント定義）とコード定義書・メッセージ一覧から、必須・桁数の境界・型・入力チェック・コード値・イベントのテストケースの下書きを、メッセージの文言付きで作る（Excel 不要） |
@@ -67,7 +68,7 @@
 
 **`tools` フォルダはまとめて配置してください。** 各スクリプトは同じフォルダの `ExcelTools.psm1`（Excel ファイルを読み書きする共通部品）を使います。
 `New-DesignDocument.ps1` は `Search-Excel.ps1` と `Replace-Excel.ps1` も使います。`Start-ExcelTools.ps1` は `ExcelToolsGui.psm1`・`gui\ツールの一覧.psd1` と各ツールを使います。
-`Test-ExcelDeliverable.ps1`・`Test-ExcelTerms.ps1`・`New-GlossaryDraft.ps1`・`Measure-Progress.ps1`・`Measure-ReviewQuality.ps1`・`Measure-TestQuality.ps1`・`Test-TestSpec.ps1`・`Test-TestEvidence.ps1`・`Measure-DefectRemoval.ps1`・`Compare-ReviewFindings.ps1`・`Find-SimilarDefects.ps1`・`Test-DesignConsistency.ps1`・`Test-ScreenNumbers.ps1`・`Test-Screenshots.ps1`・`Test-Traceability.ps1`・`Invoke-QualityAnalysis.ps1`・`Export-TableDdl.ps1`・`Export-DesignDiagram.ps1`・`New-TestData.ps1`・`Test-CodeTrace.ps1`・`Measure-DesignSize.ps1`・`Reset-ExcelView.ps1`・`Compare-Excel.ps1`・`Export-ExcelToMarkdown.ps1`・`Invoke-DesignReview.ps1`・`New-DocumentRegister.ps1` は `Search-Excel.ps1` も使い、`Reset-ExcelView.ps1` は `Test-ExcelDeliverable.ps1` も使います。`Select-RegressionTests.ps1`・`Compare-SharePointVersion.ps1` は `Compare-Excel.ps1` を、`New-WeeklyReport.ps1`・`Measure-Effort.ps1` は `Measure-Progress.ps1` と `Search-Excel.ps1` を、`New-WbsDraft.ps1` は `Measure-DesignSize.ps1` と `Search-Excel.ps1` を、`Export-ActionItems.ps1` は `Search-Excel.ps1` を、`New-TestSpecDraft.ps1` は `Search-Excel.ps1` を、`Invoke-SendTo.ps1` は各ツールと `Install-ExcelTools.ps1`（更新の確認）を、`Install-ExcelTools.ps1` は `Install-SendTo.ps1` を、`Measure-ReviewEffectiveness.ps1` は `Measure-ReviewQuality.ps1` を、`New-QualityReport.ps1` は品質の各ツールを呼び出します。
+`Test-ExcelDeliverable.ps1`・`Test-ExcelTerms.ps1`・`Join-ExcelTable.ps1`・`New-GlossaryDraft.ps1`・`Measure-Progress.ps1`・`Measure-ReviewQuality.ps1`・`Measure-TestQuality.ps1`・`Test-TestSpec.ps1`・`Test-TestEvidence.ps1`・`Measure-DefectRemoval.ps1`・`Compare-ReviewFindings.ps1`・`Find-SimilarDefects.ps1`・`Test-DesignConsistency.ps1`・`Test-ScreenNumbers.ps1`・`Test-Screenshots.ps1`・`Test-Traceability.ps1`・`Invoke-QualityAnalysis.ps1`・`Export-TableDdl.ps1`・`Export-DesignDiagram.ps1`・`New-TestData.ps1`・`Test-CodeTrace.ps1`・`Measure-DesignSize.ps1`・`Reset-ExcelView.ps1`・`Compare-Excel.ps1`・`Export-ExcelToMarkdown.ps1`・`Invoke-DesignReview.ps1`・`New-DocumentRegister.ps1` は `Search-Excel.ps1` も使い、`Reset-ExcelView.ps1` は `Test-ExcelDeliverable.ps1` も使います。`Select-RegressionTests.ps1`・`Compare-SharePointVersion.ps1` は `Compare-Excel.ps1` を、`New-WeeklyReport.ps1`・`Measure-Effort.ps1` は `Measure-Progress.ps1` と `Search-Excel.ps1` を、`New-WbsDraft.ps1` は `Measure-DesignSize.ps1` と `Search-Excel.ps1` を、`Export-ActionItems.ps1` は `Search-Excel.ps1` を、`New-TestSpecDraft.ps1` は `Search-Excel.ps1` を、`Invoke-SendTo.ps1` は各ツールと `Install-ExcelTools.ps1`（更新の確認）を、`Install-ExcelTools.ps1` は `Install-SendTo.ps1` を、`Measure-ReviewEffectiveness.ps1` は `Measure-ReviewQuality.ps1` を、`New-QualityReport.ps1` は品質の各ツールを呼び出します。
 
 ## 設計書を読むツールが読まないもの
 
@@ -320,7 +321,7 @@ Word は不要です。文書の中の XML を直接読みます。
 - ヘッダー・フッターは、フォントなどの書式を除いた文字で検索します。ページ番号などの項目は Excel の画面と同じ `&[ページ番号]` `&[日付]` のように表示します
 - 名前の定義は、Excel が内部で使う非表示の名前（フィルターの範囲など）を除きます。`-SheetNamePattern` を指定したときは、ブック全体の名前は対象外です
 - ヘッダー・フッター、名前の定義、入力規則は .xlsx / .xlsm だけが対象です（.xls / .xlsb では検索しません）
-- グラフ内の文字、フォームコントロール（ActiveX）、条件付き書式の数式は検索しません
+- ActiveX コントロールの文字と、条件付き書式の数式は検索しません。フォームコントロール（ボタン・ラベルなど）の文字は、Excel 2010 以降で保存した .xlsx / .xlsm だけで見つかります
 - .xls / .xlsb（Excel 経由）で読む場合、数式は英語版の関数名で検索されます。xlsx は保存されたとおり（英語の関数名）です
 - 行数の多いシートでは 1 ファイル数秒かかることがあります（目安: 6 万セルで約 2 秒）
 
@@ -3871,7 +3872,7 @@ AI の下書きです。会議の前に、事実と合っているかを確か�
 - パスワードの付いたファイル・壊れたファイル・「Strict Open XML ブック」の形式のファイルはまとめません。ほかのファイルはまとめ、まとめなかったファイルを警告で知らせます
 - フォルダの中に前にまとめたブックが残っていても、入れません
 - まとめたブックには印を付けるので、設計書のフォルダに置いても、設計書を読むツールは読みません（[設計書を読むツールが読まないもの](#設計書を読むツールが読まないもの)）
-- 同じ形の一覧の行を 1 つの表につなげる機能ではありません（シートは 1 枚ずつ残ります）
+- シートは 1 枚ずつ残ります。同じ形の一覧の行を 1 つの表につなげるときは [Join-ExcelTable](#join-exceltableps1) を使います
 
 ### 主なパラメーター
 
@@ -3884,6 +3885,58 @@ AI の下書きです。会議の前に、事実と合っているかを確か�
 | `-SkipHiddenSheets` | 非表示のシートをまとめない |
 | `-NoRecurse` | フォルダを指定したとき、サブフォルダを見ない |
 | `-NoExcel` | Excel を起動しない（.xls・.xlsb はまとめない） |
+
+## Join-ExcelTable.ps1
+
+担当者ごと・機能ごと・月ごとなどに分かれた**同じ形の一覧（課題一覧・指摘一覧・障害一覧など）の行を、1 つの表**につなげます。左に元のファイル・シート・行の列が付くので、フィルターや集計をしても、どこから来た行かが分かります。元のファイルは変えません。Excel は不要です（.xls・.xlsb を読むときだけ必要）。
+
+```powershell
+.\Join-ExcelTable.ps1 D:\課題一覧 D:\課題一覧_まとめ.xlsx                         # フォルダの中の一覧を 1 つの表にする
+.\Join-ExcelTable.ps1 D:\設計書 D:\画面項目_全画面.xlsx -Header 項目名, 項目ID   # つなげる表を見出しで決める
+.\Join-ExcelTable.ps1 D:\課題一覧 | Where-Object { $_.状態 -ne '完了' } | Export-Csv D:\残り.csv -NoTypeInformation -Encoding UTF8
+```
+
+| 元ファイル | 元シート | 元の行 | No | 件名 | 優先度 | 状態 | 期限 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 田中.xlsx | 課題一覧 | 6 | 1 | ログインできない | | 対応中 | 2026/12/05 |
+| 鈴木.xlsx | 課題一覧 | 6 | 1 | 検索が遅い | 高 | 未着手 | 2026/12/20 |
+
+元ファイルの名前をクリックすると、元のファイルのその行を開きます。シートを書式・図形ごと 1 枚ずつ残してまとめるときは [Merge-Excel](#merge-excelps1) を使います。
+
+### つなげる表の決まり方
+
+- 見出しが 3 つ以上並ぶ行の下に値の行があるところを表とみなし、**多くのシートにある、同じ形で行の多い表**を選びます。見出しの半分以上が同じなら、同じ形とみなします
+- 1 つのブックに、月ごとのシートのように同じ形の表がいくつあっても、全部つなげます
+- ほかにも同じ形の表が 2 つ以上あれば、その見出しを表示します。そちらをつなげたいとき、見出しが 2 つ以下の表のときは、`-Header` で見出しを指定します（指定した見出しが全部ある行を、表の見出しとみなします）
+- 「予定」の下に「開始」「終了」がある 2 行の見出しは、`予定 開始` `予定 終了` のような 1 行の見出しにします
+
+### 列と行のそろえ方
+
+- 列は見出しでそろえます。列の順番が違っていても、だれかが足した列があってもつながります。見出しの全角半角・空白・改行・後ろの「.」の違い（`No.` と `Ｎｏ` など）は区別しません
+- 見出しの文字が違う列（「担当」と「担当者」など）は、別の列になります。「読み取り結果」のシートの「この表に無い見出し」「この表にだけある見出し」で確かめられます
+- 番号だけの行（あらかじめ番号を振ってある空の行）・合計の行・「※」などの注記の行・くり返した見出しの行は除きます。除いた数は「読み取り結果」に書きます（くり返した見出しは数えません）
+- 空の行や「■」の行のあとは、番号が続く行か、表の数・日付の列に数・日付のある行だけを、表の続きとみなします。続きか分からない行があれば読まずに警告し、行の番号を「読み取り結果」に書きます
+- 非表示の行・フィルターで隠れた行もつなげます
+
+### 値の扱い
+
+- 数は数、年月日は日付のセルにします。`001` のような文字の番号は文字のままです。時刻の付いた日付は文字になります
+- 数式は、計算した値にします。「%」や桁区切りなどの表示の書式・色・リンクは引き継ぎません（25% は 0.25 になります）
+- 縦に結合したセルは、結合した各行の値にします（.xls・.xlsb は左上の行だけ）
+- フォルダの中に、前につなげた結果や Merge-Excel でまとめたブックが残っていても、読みません（同じ行が 2 回入るのを防ぐため）
+
+### 主なパラメーター
+
+| パラメーター | 説明 |
+| --- | --- |
+| `-Path` | つなげるファイル・フォルダ（複数・ワイルドカード可）。指定した順につなげる。フォルダの中はパスの順 |
+| `-OutXlsx` | つなげた表の保存先（.xlsx）。「まとめた表」と「読み取り結果」（ファイル・シートごとの、読んだ行数・見出しの違い・除いた行・更新日時・元の場所）のシートを作る。省略すると、行のオブジェクトを返すだけ |
+| `-Header` | つなげる表の見出し（例: `No, 指摘内容`）。指定した見出しが全部ある表をつなげる。2 行の見出しは `'予定 開始'` のように上下をつなげて書く |
+| `-SheetNamePattern` | 読むシートの名前（正規表現） |
+| `-SheetNameExclude` | 読まないシートの名前（正規表現。例: `'^(表紙\|改訂履歴)$'`） |
+| `-SkipHiddenSheets` | 非表示のシートを読まない |
+| `-NoRecurse` | フォルダを指定したとき、サブフォルダを見ない |
+| `-NoExcel` | Excel を起動しない（.xls・.xlsb は読まない） |
 
 ## Export-ExcelToPdf.ps1
 
@@ -4537,6 +4590,7 @@ Excel 差分（2 つ選ぶ）     作成   2 つのブック（またはフォ�
 | Excel 品質評価 | New-QualityReport.ps1 | 案件のフォルダ（`品質評価の設定.csv` を置いたもの）を選ぶ。品質の各ツールを実行し、設定の出力先に品質評価のブックを保存して開く |
 | Excel 品質評価の定性分析 | Invoke-QualityAnalysis.ps1 | 品質評価のブック（またはそれを置いたフォルダ）を選ぶ。依頼をクリップボードにコピーするので、Copilot に貼り付け、回答をコピーして Enter を押すと、定性分析・対策の下書きを書き込んで開く |
 | Excel 1 つにまとめる | Merge-Excel.ps1 | 選んだファイル（またはフォルダの中の Excel）を名前の順にまとめ、まとめたブックを開く |
+| Excel 一覧を 1 つの表につなげる | Join-ExcelTable.ps1 | 選んだファイル（またはフォルダの中の Excel）の同じ形の一覧を名前の順につなげ、結果の Excel を開く |
 | Excel PDF にする | Export-ExcelToPdf.ps1 | 元のファイルと同じフォルダに PDF を保存する（Excel が必要） |
 
 - 結果の Excel は「ドキュメント\Excel ツールの結果」に `提出前チェック_20261021_101500.xlsx` のような名前で保存します（`-OutDir` で変えられます）
