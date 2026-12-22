@@ -1485,37 +1485,6 @@ function Close-OutputBook {
 # ---------------------------------------------------------------- 入力のファイル
 
 
-function Get-SourceFiles {
-    #     まとめるファイル（指定した順。フォルダの中は、フォルダからの相対パスの順）
-    $extensions = @('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb')
-    $files = New-Object System.Collections.Generic.List[object]
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($p in $Path) {
-        $items = @(Get-PathItem $p)
-        if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
-        foreach ($item in $items) {
-            $found = @($item)
-            if ($item.PSIsContainer) { $found = @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) | Where-Object { $extensions -contains $_.Extension.ToLowerInvariant() } | Sort-Object FullName) }
-            foreach ($f in $found) {
-                if ($f.Name.StartsWith('~$')) { continue }
-                if ($extensions -notcontains $f.Extension.ToLowerInvariant()) { Write-Warning "Excel のファイルではないので、まとめません: $($f.FullName)"; continue }
-                $isOutput = [string]::Equals($f.FullName, $script:OutPath, [System.StringComparison]::OrdinalIgnoreCase)
-                $name = $f.Name
-                if ($item.PSIsContainer) {
-                    # フォルダに残っている、前にまとめたブックは入れない
-                    if ($isOutput) { continue }
-                    if ((Get-ToolOutputKind $f.FullName) -like ([System.IO.Path]::GetFileName($PSCommandPath) + ' *')) { Write-Warning "前にまとめたブックなので、まとめません: $($f.FullName)"; continue }
-                    $name = $f.FullName.Substring($item.FullName.TrimEnd('\', '/').Length).TrimStart('\', '/')
-                }
-                elseif ($isOutput) { throw "保存先と同じファイルは、まとめられません: $($f.FullName)" }
-                if (-not $seen.Add($f.FullName)) { continue }
-                $files.Add([pscustomobject]@{ Path = $f.FullName; ReadPath = $f.FullName; Name = $name; Modified = $f.LastWriteTime; Extension = $f.Extension.ToLowerInvariant() })
-            }
-        }
-    }
-    return , $files
-}
-
 function Convert-OldBooks {
     #     .xls・.xlsb を、Excel で .xlsx の写しにする（一時フォルダに保存する。元のファイルは変えない）
     param($Files, [string] $TempDir)
@@ -1630,7 +1599,7 @@ $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ('Merge-Excel_' + [guid]:
 $tempFile = $script:OutPath + '.~tmp' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $books = $null
 try {
-    $files = Get-SourceFiles
+    $files = Get-MergeSourceFiles -Paths $Path -OutPath $script:OutPath -SkipTools @([System.IO.Path]::GetFileName($PSCommandPath)) -NoRecurse:$NoRecurse
     if ($files.Count -eq 0) { throw 'まとめる Excel のファイルがありません' }
     Convert-OldBooks $files $tempDir
     New-Item -ItemType Directory -Force -Path $script:OutDir | Out-Null
