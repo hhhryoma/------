@@ -3,11 +3,12 @@
 
     python make_fixtures.py
 
-必要なもの: openpyxl、LibreOffice（soffice）。
+必要なもの: openpyxl、xlsxwriter、LibreOffice（soffice）。
 LibreOffice を通すのは、Excel と同じく共有文字列テーブル（sharedStrings.xml）や
 スタイル付きの日付を持つ xlsx にするため（openpyxl は文字列をインラインで書く）。
 """
 import datetime
+import io
 import os
 import re
 import shutil
@@ -794,6 +795,124 @@ def make_formula_fixtures():
     rewrite_zip(path, files)
 
 
+def make_merge_fixtures():
+    """Merge-Excel.ps1 用の 2 つのブック（pip install xlsxwriter が必要）。シート名・テーブル名・名前の定義は同じで、中身と書式が違う。
+
+    B は標準のフォント・テーマの色も違い、外部参照・ピボットテーブル・スレッド形式のコメント・セルの中の画像の印を足してある
+    """
+    import struct
+    import zlib
+    import xlsxwriter
+
+    out = os.path.join(HERE, "merge")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    main_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    def png(rgb):
+        raw = b"".join(b"\0" + bytes(rgb) * 40 for _ in range(30))
+
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        return io.BytesIO(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 40, 30, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+    def book(name, k, font, rgb):
+        wb = xlsxwriter.Workbook(os.path.join(out, name), {"default_format_properties": {"font_name": font, "font_size": 11}})
+        cover, table, quote, master = [wb.add_worksheet(n) for n in ("表紙", "一覧 表", "it's", "マスタ")]
+        master.hide()
+        fill = wb.add_format({"bg_color": "#FF0000" if k == 1 else "#00AA00", "font_color": "white", "bold": True, "border": 1})
+        number = wb.add_format({"num_format": '"¥"#,##0;[Red]-#,##0' if k == 1 else '#,##0.000"個"'})
+        cover.write("A1", "ブック%dの表紙" % k, fill)
+        cover.write("B2", 1234.5 * k, number)
+        for cell, formula, value in [
+                ("C1", "='一覧 表'!B2*2", 20 * k), ("C2", "=SUM('表紙:it''s'!B2)", 1), ("C3", "='it''s'!A1&\"表紙!A1\"", "文字%d表紙!A1" % k),
+                ("C4", "=税率*100", 10 * k), ("C5", "=SUM(売上[金額])", 60 * k), ("C6", '=INDIRECT("マスタ!A1")', "東京"),
+                ("C7", "=INDIRECT(\"'\"&A20&\"'!A1\")", "X"), ("C8", '=HYPERLINK("#表紙!A1","先頭へ")', "先頭へ"), ("C9", '=CELL("filename",A1)', "[x]表紙")]:
+            cover.write_formula(cell, formula, None, value)
+        cover.write_dynamic_array_formula("E1:E3", "=UNIQUE(マスタ!A1:A3)", None, "東京")
+        cover.write_rich_string("A5", "通常", fill, "赤文字", "終わり")
+        cover.write_url("A7", "internal:'一覧 表'!B2", string="一覧へ")
+        cover.write_url("A8", "external:other.xlsx#Sheet1!A1", string="外部")
+        cover.write_url("A9", "https://example.com/", string="web")
+        cover.write_comment("A1", "コメント%d" % k, {"author": "山田"})
+        cover.insert_image("G2", "a.png", {"image_data": png(rgb)})
+        cover.insert_textbox("G8", "文字", {"textlink": "='一覧 表'!$A$2"})
+        cover.insert_textbox("G14", "リンク", {"url": "internal:マスタ!A1"})
+        cover.insert_button("G20", {"macro": "Foo", "caption": "実行"})
+        cover.insert_checkbox("F1", True)
+        cover.set_header("&L&F&C&12&A&R&D")
+        cover.print_area("A1:H30")
+        table.add_table("A1:D4", {"name": "売上", "style": "Table Style Medium 9", "data": [["りんご", 10 * k, 1, 0], ["みかん", 20 * k, 2, 0], ["もも", 30 * k, 3, 0]],
+                                  "columns": [{"header": "名前"}, {"header": "金額", "format": number}, {"header": "数"}, {"header": "計", "formula": "=[@金額]*[@数]+マスタ!$B$1"}]})
+        table.conditional_format("B2:B4", {"type": "cell", "criteria": ">", "value": "=マスタ!$B$1", "format": fill})
+        table.conditional_format("C2:C4", {"type": "data_bar", "data_bar_2010": True})
+        table.data_validation("A10", {"validate": "list", "source": "=マスタ!$A$1:$A$3"})
+        table.data_validation("A11", {"validate": "list", "source": "=地域"})
+        table.add_sparkline("F2", {"range": "'一覧 表'!B2:C2"})
+        table.write_comment("B2", "2つめ")
+        chart = wb.add_chart({"type": "column"})
+        chart.add_series({"name": "='一覧 表'!$B$1", "categories": "='一覧 表'!$A$2:$A$4", "values": "='一覧 表'!$B$2:$B$4"})
+        table.insert_chart("H2", chart)
+        chart = wb.add_chart({"type": "line"})
+        chart.add_series({"name": "=マスタ!$A$1", "values": "=マスタ!$B$1:$B$3"})
+        wb.add_chartsheet("グラフ").set_chart(chart)
+        quote.write("A1", "文字%d" % k)
+        quote.write("B2", 1)
+        quote.autofilter("A1:B3")
+        quote.set_column("A:A", 20, fill)
+        for i, (n, v) in enumerate([("東京", 5), ("大阪", 6), ("福岡", 7)]):
+            master.write(i, 0, n)
+            master.write(i, 1, v * k)
+        wb.define_name("税率", "=0.%d" % k)
+        wb.define_name("地域", "=マスタ!$A$1:$A$3")
+        wb.define_name("共通", "=100")
+        wb.close()
+
+    book("A.xlsx", 1, "游ゴシック", (255, 0, 0))
+    book("B.xlsx", 2, "Calibri", (0, 128, 0))
+
+    files = read_zip(os.path.join(out, "B.xlsx"))
+
+    def change(name, old, new):
+        text = files[name].decode("utf-8")
+        assert old in text, (name, old)
+        files[name] = text.replace(old, new, 1).encode("utf-8")
+
+    def relation(rid, kind, target):
+        return '<Relationship Id="%s" Type="%s" Target="%s"/>' % (rid, kind if "://" in kind else rel_ns + "/" + kind, target)
+
+    person = "{11111111-1111-1111-1111-111111111111}"
+    threaded = "http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments"
+    office2017 = "http://schemas.microsoft.com/office/2017/10/relationships/"
+    change("xl/workbook.xml", "<definedNames>", '<externalReferences><externalReference r:id="rId90"/></externalReferences><definedNames>')
+    change("xl/workbook.xml", "</workbook>", '<pivotCaches><pivotCache cacheId="7" r:id="rId91"/></pivotCaches></workbook>')
+    change("xl/_rels/workbook.xml.rels", "</Relationships>", relation("rId90", "externalLink", "externalLinks/externalLink1.xml") + relation("rId91", "pivotCacheDefinition", "pivotCache/pivotCacheDefinition1.xml")
+           + relation("rId92", office2017 + "person", "persons/person.xml") + "</Relationships>")
+    sheet_type = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+    change("[Content_Types].xml", "</Types>", "".join('<Override PartName="/xl/%s" ContentType="%s"/>' % x for x in [
+        ("externalLinks/externalLink1.xml", sheet_type + "externalLink+xml"), ("pivotCache/pivotCacheDefinition1.xml", sheet_type + "pivotCacheDefinition+xml"),
+        ("pivotTables/pivotTable1.xml", sheet_type + "pivotTable+xml"), ("persons/person.xml", "application/vnd.ms-excel.person+xml"),
+        ("threadedComments/threadedComment1.xml", "application/vnd.ms-excel.threadedcomments+xml")]) + "</Types>")
+    change("xl/worksheets/sheet3.xml", "</sheetData>", '<row r="5"><c r="A5"><f>[1]Data!$A$1+\'[1]My Sheet\'!B2</f><v>5</v></c><c r="B5"><f>GETPIVOTDATA("x",$A$1)</f><v>9</v></c>'
+           '<c r="D5" t="e" vm="1"><v>#VALUE!</v></c></row></sheetData>')
+    files["xl/worksheets/_rels/sheet3.xml.rels"] = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + relation("rId70", "pivotTable", "../pivotTables/pivotTable1.xml")
+                                                    + relation("rId71", office2017 + "threadedComment", "../threadedComments/threadedComment1.xml") + "</Relationships>").encode("utf-8")
+    text = files["xl/theme/theme1.xml"].decode("utf-8")
+    files["xl/theme/theme1.xml"] = re.sub(r'(<a:accent1><a:srgbClr val=")[0-9A-F]{6}', r"\g<1>156082", text).encode("utf-8")
+    change("xl/styles.xml", '<fgColor rgb="FF00AA00"/>', '<fgColor theme="4" tint="0.4"/>')
+    change("xl/drawings/drawing1.xml", '<a:schemeClr val="lt1"/>', '<a:schemeClr val="accent1"><a:lumMod val="50000"/></a:schemeClr>')
+    for name, text in {
+            "xl/externalLinks/externalLink1.xml": '<externalLink xmlns="%s" xmlns:r="%s"><externalBook r:id="rId1"><sheetNames><sheetName val="Data"/><sheetName val="My Sheet"/></sheetNames></externalBook></externalLink>' % (main_ns, rel_ns),
+            "xl/externalLinks/_rels/externalLink1.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="%s/externalLinkPath" Target="other%%20book.xlsx" TargetMode="External"/></Relationships>' % rel_ns,
+            "xl/pivotCache/pivotCacheDefinition1.xml": '<pivotCacheDefinition xmlns="%s"><cacheSource type="worksheet"><worksheetSource ref="A1:B2" sheet="マスタ"/></cacheSource><cacheFields count="0"/></pivotCacheDefinition>' % main_ns,
+            "xl/pivotTables/pivotTable1.xml": '<pivotTableDefinition xmlns="%s" name="p" cacheId="7" dataCaption="x"><location ref="A1" firstHeaderRow="0" firstDataRow="0" firstDataCol="0"/></pivotTableDefinition>' % main_ns,
+            "xl/persons/person.xml": '<personList xmlns="%s"><person displayName="山田" id="%s" userId="a" providerId="None"/></personList>' % (threaded, person),
+            "xl/threadedComments/threadedComment1.xml": '<ThreadedComments xmlns="%s"><threadedComment ref="A1" dT="2026-01-01T00:00:00.00" personId="%s" id="{22222222-1111-1111-1111-111111111111}"><text>確認</text></threadedComment></ThreadedComments>' % (threaded, person)}.items():
+        files[name] = text.encode("utf-8")
+    rewrite_zip(os.path.join(out, "B.xlsx"), files)
+
+
 def main():
     tmp = tempfile.mkdtemp()
     try:
@@ -811,6 +930,7 @@ def main():
         make_size_fixtures()
         make_consistency_fixtures()
         make_formula_fixtures()
+        make_merge_fixtures()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("fixtures written to", HERE)
