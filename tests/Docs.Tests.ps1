@@ -117,6 +117,29 @@ Test-Case 'Docs: すべてのツールが README.md と tools\README.md に載�
     Assert-Equal @() @($missing) 'README に無いツール'
 }
 
+Test-Case 'Docs: README.md の一覧の「画面の名前」と「送る」は、画面・右クリックに出る名前と同じ' {
+    # 画面の名前 ← gui\ツールの一覧.psd1 の Label、「送る」 ← Invoke-SendTo.ps1 の処理の一覧の Label
+    $data = Import-PowerShellDataFile -LiteralPath (Join-Path $script:ToolsDir 'gui/ツールの一覧.psd1')
+    $sendTo = @{}
+    foreach ($m in [regex]::Matches((Read-Doc (Join-Path $script:ToolsDir 'Invoke-SendTo.ps1')), "(?m)^\s+\w+\s+= @\{ Label = '([^']+)';.*? Tool = '([^']+)'")) { $sendTo[$m.Groups[2].Value] = $m.Groups[1].Value }
+    Assert-True ($sendTo.Count -gt 10) "「送る」の名前を読めていない（$($sendTo.Count) 件）"
+    $wrong = New-Object System.Collections.Generic.List[string]
+    $listed = @{}
+    foreach ($line in (Get-DocLines (Read-Doc (Join-Path $script:RepoRoot 'README.md')))) {
+        $m = [regex]::Match($line.Text, '^\| (?<label>.+?) \| .+ \| (?<send>[^|]+) \| \[(?<tool>[\w-]+\.ps1)\]\(tools/README\.md#[^)]+\) \|$')
+        if (-not $m.Success) { continue }
+        $tool = $m.Groups['tool'].Value
+        $listed[$tool] = $true
+        $expected = @($data.Tools | Where-Object { $_.Tool -eq $tool } | ForEach-Object { $_.Label }) -join '<br>'
+        if ($m.Groups['label'].Value -cne $expected) { $wrong.Add(('{0}: 画面の名前は「{1}」' -f $tool, $expected)) }
+        $expected = '－'
+        if ($sendTo.ContainsKey($tool)) { $expected = $sendTo[$tool] }
+        if ($m.Groups['send'].Value.Trim() -cne $expected) { $wrong.Add(('{0}: 「送る」の名前は「{1}」' -f $tool, $expected)) }
+    }
+    Assert-Equal @() @($data.Tools | ForEach-Object { $_.Tool } | Sort-Object -Unique | Where-Object { -not $listed.ContainsKey($_) }) '一覧に無いツール'
+    Assert-Equal @() @($wrong) '名前の違い'
+}
+
 Test-Case 'Docs: ツールの引数は、ヘルプ（.PARAMETER）と tools\README.md のツールの節に書いてある' {
     # tools\README.md を「## ツール名.ps1」の節に分ける
     $sections = @{}

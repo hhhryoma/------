@@ -23,6 +23,7 @@
 #       Confirm      実際に書き換える前に出す確認の文。ConfirmWhen があれば、そのスイッチを選んだときだけ
 #       ConfirmArguments  確認で「はい」を選んだときに付ける引数（ツールの確認を省くため）
 #       Console      PowerShell の画面で実行する（Copilot とのやり取りなど、途中で入力が要るもの）
+#       Image        イメージ図（gui\images の PNG のファイル名）。書くと「イメージ図」のボタンを出し、「ツールの説明」でも見られる
 #       Keywords     探すときの言葉
 
 @{
@@ -136,6 +137,7 @@
         @{
             Id = 'Compare'; Label = '2 つを比べる（差分）'; Group = '変わったところを見る'; Tool = 'Compare-Excel.ps1'; Set = 'Pair'
             Summary = '2 つのブック・Word 文書（またはフォルダ）を比べ、差分をシートの方眼のまま色付けした画面（ブラウザー）を開きます。画面レイアウトのスクリーンショットの貼り替えや、重ねた図形の移動も出します。差分の一覧の Excel も保存します。'
+            Image = 'compare-excel.png'
             Main = @('Old', 'New', 'OutHtml', 'OutXlsx')
             Labels = @{ Old = '旧（変更前）のファイル・フォルダ'; New = '新（変更後）のファイル・フォルダ'; OutHtml = '差分の画面（HTML）の保存先'; OutXlsx = '差分の一覧の保存先' }
             Output = @('OutHtml', 'OutXlsx'); OutputName = '差分'; Keywords = '差分 比較 diff'
@@ -188,6 +190,7 @@
         @{
             Id = 'Merge'; Label = '1 つの Excel にまとめる'; Group = 'レビュー・提出'; Tool = 'Merge-Excel.ps1'
             Summary = '複数の Excel のシートを、書式・図形・画像ごと 1 つのブックにまとめます。先頭の「目次」に、シートごとの元のファイル・元のシート・更新日時・元の場所が残ります。元のファイルは変えません。'
+            Image = 'merge-excel.png'
             Main = @('Path', 'OutXlsx', 'SheetNameExclude', 'SkipHiddenSheets')
             Labels = @{ Path = 'まとめるファイル・フォルダ（この順にまとめる）'; OutXlsx = 'まとめたブックの保存先'; SheetNameExclude = 'まとめないシートの名前（正規表現。例: ^(表紙|改訂履歴)$）'; SkipHiddenSheets = '非表示のシートをまとめない' }
             Output = @('OutXlsx'); OutputName = 'まとめ'; Keywords = '結合 マージ 集約 まとめる 1 ファイル Copilot 添付'
@@ -195,6 +198,7 @@
         @{
             Id = 'JoinTable'; Label = '同じ形の一覧を 1 つの表につなげる'; Group = 'レビュー・提出'; Tool = 'Join-ExcelTable.ps1'
             Summary = '担当者ごと・機能ごと・月ごとなどに分かれた課題一覧・指摘一覧の行を、フィルターや集計のできる 1 つの表につなげます。左に、元のファイル・元のシート・元の行の列が付きます。元のファイルは変えません。'
+            Image = 'join-exceltable.png'
             Main = @('Path', 'OutXlsx', 'Header', 'SheetNameExclude')
             Labels = @{ Path = 'つなげるファイル・フォルダ（この順につなげる）'; OutXlsx = 'つなげた表の保存先'; Header = 'つなげる表の見出し（違う表が選ばれたときに。例: No, 指摘内容）'; SheetNameExclude = '読まないシートの名前（正規表現。例: ^(表紙|改訂履歴)$）'; SkipHiddenSheets = '非表示のシートを読まない' }
             Output = @('OutXlsx'); OutputName = '一覧のまとめ'; Keywords = '結合 マージ 集約 統合 縦 連結 課題 一覧 まとめる'
