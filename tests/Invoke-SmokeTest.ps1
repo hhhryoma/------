@@ -250,6 +250,7 @@ Invoke-Step 'Invoke-DesignReview（AI レビューの依頼）' '18_AIレビュ�
 Invoke-Step 'Reset-ExcelView（表示を整える）' '資料/書き換え用/表示を整える.xlsx' 'Excel で開いたとき、先頭シートの A1 が倍率 100% で表示される' { param($o) & (& $t 'Reset-ExcelView.ps1') -Path (Join-Path $copies '表示を整える.xlsx') -Force }
 Invoke-Step 'Replace-Excel（置換）' '19_置換.xlsx' '置換した箇所の一覧と、書き換えた写し（資料/書き換え用/置換.xlsx）が Excel で開ける' { param($o) & (& $t 'Replace-Excel.ps1') -Pattern 'TODO' -Replacement '対応済み' -SimpleMatch -Path (Join-Path $copies '置換.xlsx') -Force -OutXlsx $o }
 Invoke-Step 'Export-ExcelToPdf（PDF）' '20_PDF' 'PDF の向き・はみ出し' { param($o) & (& $t 'Export-ExcelToPdf.ps1') -Path (Join-Path $design "$scr1.xlsx") -OutputRoot $o } -NeedsExcel
+Invoke-Step 'Merge-Excel（1 つにまとめる）' '21_まとめ.xlsx' 'Excel で開いたときに修復を求められない。「目次」のリンクで各シートが開き、元のファイル・元のシートが合っている。画面レイアウトの図形・列の幅が元の設計書と同じ' { param($o) & (& $t 'Merge-Excel.ps1') -Path $design -OutXlsx $o }
 
 # ---------------------------------------------------------------- 確認リスト
 

@@ -35,7 +35,7 @@ function New-VersionBook {
 
 Test-Case 'Invoke-SendTo: -Action List で「送る」に登録する処理の一覧を返す' {
     $list = @(& $SendTo -Action List)
-    Assert-Equal @('Gui', 'Check', 'ResetView', 'Compare', 'SpVersion', 'Search', 'Terms', 'Consistency', 'TestDraft', 'Size', 'Estimate', 'Quality', 'Analysis', 'Weekly', 'Actions', 'Pdf') @($list | ForEach-Object { $_.Action })
+    Assert-Equal @('Gui', 'Check', 'ResetView', 'Compare', 'SpVersion', 'Search', 'Terms', 'Consistency', 'TestDraft', 'Size', 'Estimate', 'Quality', 'Analysis', 'Weekly', 'Actions', 'Merge', 'Pdf') @($list | ForEach-Object { $_.Action })
     Assert-True (@($list | Where-Object { -not $_.Label -or -not $_.Detail }).Count -eq 0) '名前・説明のない処理'
 }
 
@@ -211,7 +211,7 @@ Test-Case 'Install-SendTo: 「送る」にショートカットを作り、ほ�
     # -WhatIf では作らない（ショートカットを読み書きする型もここで読み込まれる）
     $results = @(& $InstallSendTo -SendToDir $linkDir -WhatIf 6>$null)
     Assert-Equal 0 @(Get-ChildItem -LiteralPath $linkDir -Filter '*.lnk').Count '-WhatIf で作った'
-    Assert-Equal 16 @($results | Where-Object Status -eq '作成予定').Count
+    Assert-Equal @(& $SendTo -Action List).Count @($results | Where-Object Status -eq '作成予定').Count '「送る」の処理の全部'
 
     # 同じ名前のほかのショートカット
     $notepad = Join-Path $env:SystemRoot 'notepad.exe'

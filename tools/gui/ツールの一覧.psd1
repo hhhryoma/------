@@ -186,6 +186,13 @@
             Required = @('Path', 'OutDir'); Open = @('OutDir'); Console = $true; Keywords = 'AI Copilot レビュー 前の版 再確認 Word'
         }
         @{
+            Id = 'Merge'; Label = '1 つの Excel にまとめる'; Group = 'レビュー・提出'; Tool = 'Merge-Excel.ps1'
+            Summary = '複数の Excel のシートを、書式・図形・画像ごと 1 つのブックにまとめます。先頭の「目次」に、シートごとの元のファイル・元のシート・更新日時・元の場所が残ります。元のファイルは変えません。'
+            Main = @('Path', 'OutXlsx', 'SheetNameExclude', 'SkipHiddenSheets')
+            Labels = @{ Path = 'まとめるファイル・フォルダ（この順にまとめる）'; OutXlsx = 'まとめたブックの保存先'; SheetNameExclude = 'まとめないシートの名前（正規表現。例: ^(表紙|改訂履歴)$）'; SkipHiddenSheets = '非表示のシートをまとめない' }
+            Output = @('OutXlsx'); OutputName = 'まとめ'; Keywords = '結合 マージ 集約 まとめる 1 ファイル Copilot 添付'
+        }
+        @{
             Id = 'Pdf'; Label = 'PDF にする'; Group = 'レビュー・提出'; Tool = 'Export-ExcelToPdf.ps1'
             Summary = 'フォルダの中の Excel を PDF にします（Excel が必要です）。保存先を空欄にすると、元のファイルと同じ場所に保存します。'
             Main = @('Path', 'OutputRoot', 'PerSheet', 'FitToWidth')

@@ -44,7 +44,7 @@ GitHub Actions の Windows 環境には Excel が無いため、Excel を使う�
 | `Invoke-Tests.ps1` | テストの実行と、`Test-Case` / `Assert-*` などの補助関数 |
 | `Invoke-SmokeTest.ps1` | Windows の手元での動作確認（全ツールを実行し、結果のファイルと確認リストを作る） |
 | `*.Tests.ps1` | ツールごとのテスト |
-| `fixtures/` | テスト用のファイル。`fixtures/make_fixtures.py` で生成（openpyxl と LibreOffice が必要。生成物はリポジトリに含めているので通常は実行不要） |
+| `fixtures/` | テスト用のファイル。`fixtures/make_fixtures.py` で生成（openpyxl・xlsxwriter と LibreOffice が必要。生成物はリポジトリに含めているので通常は実行不要） |
 
 ## テストの書き方
 

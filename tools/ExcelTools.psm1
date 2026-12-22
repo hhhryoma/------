@@ -1548,7 +1548,7 @@ function Export-Workbook {
     }
     foreach ($name in $chartParts.Keys) { $parts[$name] = $chartParts[$name] }
     if ($tool) {
-        $parts['docProps/custom.xml'] = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="2" name="{0}"><vt:lpwstr>{1}</vt:lpwstr></property></Properties>' -f $script:OutputMarkerName, (ConvertTo-XmlText $tool))
+        $parts['docProps/custom.xml'] = ConvertTo-OutputMarkerXml $tool
     }
 
     $utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -1836,6 +1836,12 @@ function Get-OutputToolName {
         if ([string]::Equals([System.IO.Path]::GetDirectoryName($s), $PSScriptRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return [System.IO.Path]::GetFileName($s) }
     }
     return $null
+}
+
+function ConvertTo-OutputMarkerXml {
+    #     ツールが書き出したブックに付ける印（docProps/custom.xml）の XML。Tool はツールのファイル名
+    param([string] $Tool)
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="2" name="{0}"><vt:lpwstr>{1}</vt:lpwstr></property></Properties>' -f $script:OutputMarkerName, (ConvertTo-XmlText $Tool))
 }
 
 function Get-ToolOutputKind {
@@ -3694,6 +3700,11 @@ $script:ColorNames = @{
     'C00000' = '濃い赤'; 'FF0000' = '赤'; 'FFC000' = 'オレンジ'; 'FFFF00' = '黄'; '92D050' = '薄い緑'
     '00B050' = '緑'; '00B0F0' = '薄い青'; '0070C0' = '青'; '002060' = '濃い青'; '7030A0' = '紫'
     '000000' = '黒'; 'FFFFFF' = '白'
+}
+
+function Get-IndexedColors {
+    #     番号で指定する色（indexed）の既定の並び（RRGGBB）
+    return $script:IndexedColors
 }
 
 function Get-ColorText {
