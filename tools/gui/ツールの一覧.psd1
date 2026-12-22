@@ -48,13 +48,13 @@
         }
         @{
             Id = 'Replace'; Label = '文字を置き換える（置換）'; Group = '設計書を作る・直す'; Tool = 'Replace-Excel.ps1'
-            Summary = '複数の Excel の文字をまとめて置き換えます（値・コメント・図形・ヘッダー／フッターなど）。最初は「試しに実行」で、置き換える箇所を確かめてください。'
+            Summary = '複数の Excel の文字をまとめて置き換えます（値・コメント・図形・グラフ・SmartArt・ヘッダー／フッターなど）。最初は「試しに実行」で、置き換える箇所を確かめてください。'
             Main = @('Pattern', 'Replacement', 'Path', 'SimpleMatch', 'ListPath', 'BackupDir', 'OutXlsx')
-            Labels = @{ Pattern = '置き換える文字'; Replacement = '置き換えた後の文字（空欄なら消す）'; Path = '対象のファイル・フォルダ'; SimpleMatch = '入力した文字そのものを置き換える（正規表現として扱わない）'; ListPath = '置換リスト（CSV。まとめて置き換えるとき）'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '置き換えた箇所の一覧の保存先' }
+            Labels = @{ Pattern = '置き換える文字'; Replacement = '置き換えた後の文字（空欄なら消す。正規表現なら \L$0 で小文字、\U$0 で大文字にする）'; Path = '対象のファイル・フォルダ'; SimpleMatch = '入力した文字そのものを置き換える（正規表現として扱わない）'; ListPath = '置換リスト（CSV。まとめて置き換えるとき）'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '置き換えた箇所の一覧の保存先' }
             Required = @('Path'); Hide = @('Force'); Defaults = @{ SimpleMatch = $true }; Verbatim = @('Pattern', 'Replacement'); AllowEmpty = @('Replacement')
             Output = @('OutXlsx'); OutputName = '置換'
             WhatIf = $true; Confirm = 'ファイルの文字を置き換えます（元に戻せません）。よろしいですか？'; ConfirmArguments = @{ Force = $true }
-            Keywords = '置換 一括'
+            Keywords = '置換 一括 小文字 大文字 グラフ'
         }
         @{
             Id = 'Terms'; Label = '表記ゆれを見つける'; Group = '設計書を作る・直す'; Tool = 'Test-ExcelTerms.ps1'

@@ -331,14 +331,100 @@ Test-Case 'Replace-Excel: セルの文字の _x000D_（CR）などのエスケ�
     Assert-WellFormed $file
 }
 
-Test-Case 'Replace-Excel: 図形の段落の中の改行（<a:br>。Shift+Enter の改行）をまたぐ文字は置換せず、改行の位置も変えない' {
+function Invoke-ShapeReplace {
+    #     図形の中身（<a:p> の並び）を置換して、置換後の <a:p> の並びと、記録（置換前 → 置換後）を返す
+    param([string] $Body, [hashtable] $Options)
     $file = Join-Path (New-TestDir) '図形.xlsx'
     New-SheetsBook $file ([ordered]@{ 'S' = @(@('項目'), @('x')) })
     Add-TestDrawing $file @(@{ Kind = 'sp'; Name = '図1'; Text = 'X'; From = @(1, 1); To = @(4, 4) })
-    Edit-ZipText $file 'xl/drawings/drawing1.xml' { param($x) $x.Replace('<a:p><a:r><a:t>X</a:t></a:r></a:p>', '<a:p><a:r><a:t>受注</a:t></a:r><a:br/><a:r><a:t>管理システム</a:t></a:r></a:p><a:p><a:r><a:t>受注管理</a:t></a:r></a:p>') }
-    $r = Invoke-Replace @{ Pattern = '受注管理'; Replacement = '販売管理'; Path = $file; SimpleMatch = $true; Force = $true }
-    Assert-Equal @('S!B2|受注↵管理システム↵受注管理 → 受注↵管理システム↵販売管理') @($r | ForEach-Object { '{0}|{1}' -f $_.Location, $_.Change })
-    Assert-Match (Read-PartText $file 'xl/drawings/drawing1.xml') '<a:p><a:r><a:t>受注</a:t></a:r><a:br ?/><a:r><a:t>管理システム</a:t></a:r></a:p><a:p><a:r><a:t>販売管理</a:t></a:r></a:p>'
+    Edit-ZipText $file 'xl/drawings/drawing1.xml' { param($x) $x.Replace('<a:p><a:r><a:t>X</a:t></a:r></a:p>', $Body) }
+    $r = Invoke-Replace (@{ Path = $file; Force = $true } + $Options)
+    $xml = [regex]::Match((Read-PartText $file 'xl/drawings/drawing1.xml'), '<a:bodyPr ?/>(.*)</xdr:txBody>').Groups[1].Value -replace ' />', '/>' -replace '<a:t></a:t>', '<a:t/>'
+    return [pscustomobject]@{ Xml = $xml; Changes = @($r | ForEach-Object { '{0}|{1}' -f $_.Location, $_.Change }) }
+}
+
+Test-Case 'Replace-Excel: 図形は、改行（段落・Shift+Enter の <a:br>）をまたぐ文字も置換し、改行の位置は変えない' {
+    $p = { param([string[]] $Lines) '<a:p>' + (@($Lines | ForEach-Object { "<a:r><a:t>$_</a:t></a:r>" }) -join '<a:br/>') + '</a:p>' }
+    $r = Invoke-ShapeReplace ((& $p '受注', '管理システム') + (& $p '受注管理')) @{ Pattern = '受注管理'; Replacement = '販売管理'; SimpleMatch = $true }
+    Assert-Equal @('S!B2|受注↵管理システム↵受注管理 → 販売↵管理システム↵販売管理') $r.Changes
+    Assert-Equal ((& $p '販売', '管理システム') + (& $p '販売管理')) $r.Xml
+
+    # 変わらない文字は元の行に残し、増えた文字は変わる文字の行に入れる。段落をまたぐときも同じ
+    $case = { param($Body, $From, $To, $Expected, $Name) Assert-Equal $Expected (Invoke-ShapeReplace $Body @{ Pattern = $From; Replacement = $To; SimpleMatch = $true }).Xml $Name }
+    & $case ((& $p '受注') + (& $p '一覧')) '受注一覧' '受注明細一覧' ((& $p '受注明細') + (& $p '一覧')) '足した文字'
+    & $case (& $p '基幹', 'システム') '基幹システム' '販売管理システム' (& $p '販売管理', 'システム') '前の行だけが変わる'
+    & $case (& $p '画面', '一覧表') '画面一覧' '帳票目録' (& $p '帳票', '目録表') '同じ位置の文字の行に入れる'
+    & $case (& $p '得', '意', '先') '得意先' '顧客' (& $p '顧', '客') '文字が無くなった行は、改行ごと消す'
+    & $case ((& $p '概要') + (& $p '（仮', '）') + (& $p '以上')) '（仮）' '' ((& $p '概要') + (& $p '以上')) '段落の全部の行が無くなったら、段落ごと消す'
+    & $case ((& $p '（') + (& $p '仮）')) '（仮）' '' '<a:p><a:r><a:t/></a:r></a:p>' '全部が無くなっても、段落は 1 つ残す'
+
+    # 行の中の一致があるところは、行の中だけを置換する（つないだ文字で重ねて置換しない）
+    Assert-Equal (& $p '「受注」', '「一覧」') (Invoke-ShapeReplace (& $p '受注', '一覧') @{ Pattern = '.+'; Replacement = '「$0」' }).Xml '行ごと'
+    Assert-Equal (& $p '第2', '版 改') (Invoke-ShapeReplace (& $p '第1', '版 改') @{ Pattern = '第\d+版'; Replacement = '第2版' }).Xml '正規表現'
+    # 置換後の文字の一部（改行をまたぐ「ユーザー」）は置換しない
+    Assert-Equal @() (Invoke-ShapeReplace (& $p 'ユーザ', 'ー管理') @{ Pattern = 'ユーザ'; Replacement = 'ユーザー'; SimpleMatch = $true }).Changes
+
+    # 部分ごとの書式は、変えていない文字ではそのまま
+    $r = Invoke-ShapeReplace '<a:p><a:r><a:rPr b="1"/><a:t>新受</a:t></a:r><a:r><a:t>注</a:t></a:r><a:br/><a:r><a:rPr i="1"/><a:t>一覧</a:t></a:r><a:r><a:t>画面</a:t></a:r></a:p>' @{ Pattern = '受注一覧'; Replacement = '発注一覧'; SimpleMatch = $true }
+    Assert-Equal '<a:p><a:r><a:rPr b="1"/><a:t>新発注</a:t></a:r><a:r><a:t/></a:r><a:br/><a:r><a:rPr i="1"/><a:t>一覧</a:t></a:r><a:r><a:t>画面</a:t></a:r></a:p>' $r.Xml
+}
+
+Test-Case 'Replace-Excel: グラフ（タイトル・軸ラベル・書き込んだ系列名・中のテキストボックス）・SmartArt・新しい種類のグラフ・グラフシートの文字も置換する' {
+    $dir = New-TestDir
+    $file = Join-Path $dir 'グラフ.xlsx'
+    New-ChartSearchBook $file
+    $csv = Join-Path $dir 'list.csv'
+    [System.IO.File]::WriteAllText($csv, "置換前,置換後,正規表現`n売上の推移,販売の推移,`n目標,計画,`n金額（千円）,金額（百万円）,`n見込み,予測,`n受付,受領,`n審査（2 日以内）,審査（3 日以内）,`n受領審査,×,`n利益,損益,`nグラフシートの,別シートの,`n実績,実際,`nこのグラフ,その図,`n", (New-Object System.Text.UTF8Encoding($true)))
+    $r = Invoke-Replace @{ ListPath = $csv; Path = $file; Force = $true }
+    Assert-Equal @(
+        'S!B1|値||実績 → 実際', 'S!D2|図形|グラフ 1|売上の推移 → 販売の推移', 'S!D2|図形|グラフ 1|目標 → 計画', 'S!D2|図形|グラフ 1|金額↵（千円） → 金額↵（百万円）', 'S!D2|図形|グラフ 1|4月は見込み → 4月は予測',
+        'S!D16|図形|図表 1|受付 → 受領', 'S!D16|図形|図表 1|審査↵（2 日以内） → 審査↵（3 日以内）', 'S!D31|図形|グラフ 2|利益の増減 → 損益の増減',
+        'グラフ1|図形|グラフ 3|グラフシートのタイトル → 別シートのタイトル', 'グラフ1|図形|テキスト ボックス 2|グラフシートの注記 → 別シートの注記') @($r | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Location, $_.Kind, $_.Name, $_.Change })
+    Assert-WellFormed $file
+    # 検索ツールで、置換後の文字が見つかる
+    $texts = Get-Texts $file
+    foreach ($t in 'S!D2=販売の推移↵計画↵月↵金額↵（百万円）↵4月は予測', 'S!D16=受領↵審査↵（3 日以内）↵承認', 'S!D31=損益の増減', 'グラフ1=別シートのタイトル', 'グラフ1=別シートの注記') { Assert-True ($texts -ccontains $t) "$t : $($texts -join ' / ')" }
+    # SmartArt の表示用の写しは、ノードの分の段落だけを同じように変える（2 つのノードをまたぐ「受領審査」は変えない）
+    Assert-Equal @('受領', '審査', '（3 日以内）', '承認') @([regex]::Matches((Read-PartText $file 'xl/diagrams/drawing1.xml'), '<a:t>([^<]*)</a:t>') | ForEach-Object { $_.Groups[1].Value })
+    # 新しい種類のグラフは、書式の中の写しも変える。系列名の写し（セルを参照）は変えない（Excel が開いたときに作り直す）
+    $cx = Read-PartText $file 'xl/charts/chartEx1.xml'
+    Assert-Match $cx '<cx:v>損益の増減</cx:v>.*<a:t>損益の増減</a:t>.*<cx:v>実績</cx:v>'
+    Assert-Match (Read-PartText $file 'xl/drawings/drawing1.xml') 'その図は、お使いの' '互換用の図形は、置換はするが記録はしない'
+
+    # -Target・シートの絞り込み
+    Assert-Equal 0 (Invoke-Replace @{ Pattern = '推移'; Replacement = 'x'; Path = $file; Target = 'Value'; Force = $true }).Count
+    Assert-Equal @('グラフ1') @(Invoke-Replace @{ Pattern = 'タイトル'; Replacement = '題'; Path = $file; SheetNamePattern = '^グラフ1$'; Force = $true } | ForEach-Object { $_.Location })
+    Assert-Equal 0 (Invoke-Replace @{ Pattern = '注記'; Replacement = 'x'; Path = $file; SheetNameExclude = '^グラフ1$'; Force = $true }).Count
+}
+
+Test-Case 'Replace-Excel: 正規表現の置換後の文字に \L$0（小文字）・\U$0（大文字）を書ける。後ろが $ でない \L・\U はただの文字' {
+    $dir = New-TestDir
+    $file = Join-Path $dir 'a.xlsx'
+    $texts = @('SELECT ORDER_ID FROM T_ORDER WHERE Order_Date = 1', 'PDF と order_id', 'user_name', 'server')
+    $new = { New-SheetsBook $file ([ordered]@{ 'S' = @($texts | ForEach-Object { , @($_) }) }) }
+    $values = { $s = Read-XlsxSheet $file; @(1..4 | ForEach-Object { $s.Rows[$_]['A'] }) }
+    & $new
+    $r = Invoke-Replace @{ Pattern = '[A-Z]+_[A-Z_]+'; Replacement = '\L$0'; Path = $file; Force = $true }
+    Assert-Equal @('S!A1') @($r | ForEach-Object { $_.Location }) 'もともと小文字の語は変えない'
+    Assert-Equal @('SELECT order_id FROM t_order WHERE order_date = 1', 'PDF と order_id', 'user_name', 'server') (& $values)
+    Assert-Equal 0 (Invoke-Replace @{ Pattern = '[A-Z]+_[A-Z_]+'; Replacement = '\L$0'; Path = $file; Force = $true }).Count '2 回目は変わらない'
+
+    & $new
+    $null = Invoke-Replace @{ Pattern = '^(?<a>[a-z])([a-z]+)_(\w)(\w+)$'; Replacement = '<\U${a}$1\U$2$3>\L'; Path = $file; Force = $true; CaseSensitive = $true }
+    Assert-Equal '<UserName>\L' (& $values)[2] '1 つの $ だけに効く'
+
+    & $new
+    $null = Invoke-Replace @{ Pattern = '^server$'; Replacement = 'D:\Users\Logs$$'; Path = $file; Force = $true }
+    Assert-Equal 'D:\Users\Logs$' (& $values)[3] 'フォルダの名前は変わらない'
+    $null = Invoke-Replace @{ Pattern = 'user_name'; Replacement = '\U$0'; Path = $file; Force = $true; SimpleMatch = $true }
+    Assert-Equal '\U$0' (& $values)[2] '-SimpleMatch ではただの文字'
+
+    # 置換リスト
+    & $new
+    $csv = Join-Path $dir 'list.csv'
+    [System.IO.File]::WriteAllText($csv, "置換前,置換後,正規表現`n[A-Z]+_[A-Z_]+,\L`$0,○`nserver,\U`$0,○`n", (New-Object System.Text.UTF8Encoding($true)))
+    $null = Invoke-Replace @{ ListPath = $csv; Path = $file; Force = $true }
+    Assert-Equal @('SELECT order_id FROM t_order WHERE order_date = 1', 'PDF と order_id', 'user_name', 'SERVER') (& $values)
 }
 
 Test-Case 'Replace-Excel: -BackupDir の中のファイルは置換しないが、名前の先頭が -BackupDir と同じだけのフォルダ（旧版_設計書資料 など）のファイルは置換する' {
@@ -357,7 +443,7 @@ Test-Case 'Replace-Excel: -BackupDir の中のファイルは置換しないが�
 
 Test-Case 'Replace-Excel: ヘルプの注意書き（.NOTES）は、既定で置換するヘッダー・フッターを「置換しません」に挙げず、README と同じく名前の定義を挙げる' {
     $notes = (Get-Help $ReplaceExcel -Full).alertSet.alert.Text -join "`n"
-    Assert-Match $notes 'シート名、グラフの文字、名前の定義は置換しません'
+    Assert-Match $notes 'シート名、名前の定義、数値・日付のセルは置換しません'
     Assert-NotMatch $notes 'ヘッダー[^。]*置換しません'
 }
 
