@@ -59,7 +59,33 @@ function New-ReplaceRule {
     if ($To -and ($Literal -or $To.IndexOf('$') -lt 0)) {
         $protect = New-Object System.Text.RegularExpressions.Regex([regex]::Escape($To), $regexOptions)
     }
-    return [pscustomobject]@{ Find = $Find; Rx = $rx; To = $To; Literal = $Literal; Protect = $protect }
+    # \L$1（小文字にする）・\U$1（大文字にする）。すぐ後ろの $ だけに効く。\L・\U の後ろが $ でなければただの文字（D:\Users など）
+    $parts = $null
+    if (-not $Literal -and $To -cmatch '\\[LU]\$(?:\d+|\{\w+\}|&)') {
+        $parts = New-Object System.Collections.Generic.List[object]
+        $pos = 0
+        foreach ($m in [regex]::Matches($To, '\\([LU])(\$(?:\d+|\{\w+\}|&))')) {
+            if ($m.Index -gt $pos) { $parts.Add(@('', $To.Substring($pos, $m.Index - $pos))) }
+            $parts.Add(@($m.Groups[1].Value, $m.Groups[2].Value))
+            $pos = $m.Index + $m.Length
+        }
+        if ($pos -lt $To.Length) { $parts.Add(@('', $To.Substring($pos))) }
+    }
+    return [pscustomobject]@{ Find = $Find; Rx = $rx; To = $To; Literal = $Literal; Protect = $protect; Parts = $parts }
+}
+
+function Get-RuleReplacement {
+    #     一致した箇所を置き換える文字（$1 などと、\L$1・\U$1 を展開したもの）
+    param($Rule, $Match)
+    if ($Rule.Literal) { return $Rule.To }
+    if (-not $Rule.Parts) { return $Match.Result($Rule.To) }
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($p in $Rule.Parts) {
+        $text = $Match.Result($p[1])
+        if ($p[0] -eq 'L') { $text = $text.ToLowerInvariant() } elseif ($p[0] -eq 'U') { $text = $text.ToUpperInvariant() }
+        [void]$sb.Append($text)
+    }
+    return $sb.ToString()
 }
 
 # 置換の規則: -Pattern / -Replacement の 1 つ、または -ListPath の CSV（置換前・置換後・正規表現）の行
@@ -152,6 +178,16 @@ function Test-AnyRuleMatch {
     return $false
 }
 
+function Test-ProtectedMatch {
+    #     一致した箇所が、置換後の文字（Protected: その一致の並び）の一部か（置換しない）。
+    #     置換後の文字と大文字・小文字だけが違う語は、その全体に一致した箇所なら置換する（「Javascript」→「JavaScript」）
+    param($Rule, $Protected, [int] $Index, [int] $Length)
+    foreach ($p in $Protected) {
+        if ($Index -ge $p.Index -and $Index + $Length -le $p.Index + $p.Length -and ($Length -lt $p.Length -or $p.Value -ceq $Rule.To)) { return $true }
+    }
+    return $false
+}
+
 function Invoke-RuleReplace {
     #     文字の部分（<t> 要素）の並びをつなげた文字列で 1 つの規則の置換をし、置換後の文字を元の部分に配り直す。
     #     置換した文字は一致した箇所の先頭がある部分に入れるので、ほかの文字の書式（部分ごとの太字・色など）は変わらない。
@@ -165,13 +201,7 @@ function Invoke-RuleReplace {
     $full = -join $texts
     $protected = @()
     if ($Rule.Protect) { $protected = @($Rule.Protect.Matches($full)) }
-    $matches_ = @($Rule.Rx.Matches($full) | Where-Object {
-        $m = $_
-        $inside = $false
-        # 置換後の文字と大文字・小文字だけが違う語は、その全体に一致した箇所なら置換する（「Javascript」→「JavaScript」）
-        foreach ($p in $protected) { if ($m.Index -ge $p.Index -and $m.Index + $m.Length -le $p.Index + $p.Length -and ($m.Length -lt $p.Length -or $p.Value -ceq $Rule.To)) { $inside = $true; break } }
-        $m.Length -gt 0 -and -not $inside
-    })
+    $matches_ = @($Rule.Rx.Matches($full) | Where-Object { $_.Length -gt 0 -and -not (Test-ProtectedMatch $Rule $protected $_.Index $_.Length) })
     if ($matches_.Count -eq 0) { return $false }
 
     $starts = New-Object 'int[]' ($nodes.Count + 1)
@@ -187,8 +217,7 @@ function Invoke-RuleReplace {
     $pos = 0
     foreach ($m in $matches_) {
         & $copy $pos $m.Index
-        $rep = $Rule.To
-        if (-not $Rule.Literal) { $rep = $m.Result($Rule.To) }
+        $rep = Get-RuleReplacement $Rule $m
         $owner = $nodes.Count - 1
         for ($k = 0; $k -lt $nodes.Count; $k++) { if ($m.Index -ge $starts[$k] -and $m.Index -lt $starts[$k + 1]) { $owner = $k; break } }
         [void]$out[$owner].Append($rep)
@@ -380,24 +409,180 @@ function Get-TableHeaderCells {
 }
 
 function Get-ShapeTextLines {
-    #     図形の段落（<a:p>）の文字の部分（<a:r> と <a:fld> の <a:t>）を、段落の中の改行（<a:br>。Shift+Enter の改行）で区切った行ごとの配列にする
-    param([System.Xml.XmlElement] $Paragraph)
+    #     図形の段落（<a:p>）の並びを、段落と、段落の中の改行（<a:br>。Shift+Enter の改行）で区切った行にする。
+    #     返り値: 行ごとの @{ Paragraph; Br（行の前の <a:br>。段落の先頭の行は $null）; Nodes（<a:r> と <a:fld> の <a:t>） }
+    param($Paragraphs)
     $lines = New-Object System.Collections.Generic.List[object]
-    $line = New-Object System.Collections.Generic.List[object]
-    foreach ($n in $Paragraph.ChildNodes) {
-        if ($n.LocalName -eq 'br') { $lines.Add($line.ToArray()); $line.Clear() }
-        elseif ($n.LocalName -eq 'r' -or $n.LocalName -eq 'fld') { foreach ($t in $n.SelectNodes("*[local-name()='t']")) { $line.Add($t) } }
+    foreach ($p in $Paragraphs) {
+        $line = [pscustomobject]@{ Paragraph = $p; Br = $null; Nodes = (New-Object System.Collections.Generic.List[object]) }
+        foreach ($n in $p.ChildNodes) {
+            if ($n.LocalName -eq 'br') {
+                $lines.Add($line)
+                $line = [pscustomobject]@{ Paragraph = $p; Br = $n; Nodes = (New-Object System.Collections.Generic.List[object]) }
+            }
+            elseif ($n.LocalName -eq 'r' -or $n.LocalName -eq 'fld') { foreach ($t in $n.SelectNodes("*[local-name()='t']")) { $line.Nodes.Add($t) } }
+        }
+        $lines.Add($line)
     }
-    $lines.Add($line.ToArray())
     return , $lines
 }
 
-function Get-ShapeText {
-    #     図形の文字。段落と、段落の中の改行（<a:br>）を改行にしてつなぐ（Search-Excel と同じ）
-    param($Paragraphs)
-    $texts = foreach ($p in $Paragraphs) {
-        -join @(foreach ($n in $p.SelectNodes(".//*[local-name()='t' or local-name()='br']")) { if ($n.LocalName -eq 'br') { "`n" } else { $n.InnerText } })
+function Split-TextByLine {
+    #     改行をまたいで一致した文字（Old）を New に置き換えるとき、New を元の行に分ける。
+    #     前後の変わらない文字は元の行に残し、変わる文字は同じ位置の文字の行に入れる（「受注↵管理システム」→「販売↵管理システム」。改行の位置が変わらない）。
+    #     LineOf: Old の文字ごとの行の番号。返り値: 行の番号 → 文字
+    param([string] $Old, [string] $New, [int[]] $LineOf)
+    $max = [math]::Min($Old.Length, $New.Length)
+    $head = 0
+    while ($head -lt $max -and $Old[$head] -ceq $New[$head]) { $head++ }
+    $tail = 0
+    while ($tail -lt $max - $head -and $Old[$Old.Length - 1 - $tail] -ceq $New[$New.Length - 1 - $tail]) { $tail++ }
+    $middle = $Old.Length - $head - $tail
+    $result = @{}
+    $at = $LineOf[0]
+    for ($i = 0; $i -lt $New.Length; $i++) {
+        if ($i -lt $head) { $pos = $i }
+        elseif ($i -ge $New.Length - $tail) { $pos = $Old.Length - ($New.Length - $i) }
+        elseif ($middle -gt 0) { $pos = $head + [math]::Min($i - $head, $middle - 1) }
+        else { $pos = [math]::Max($head - 1, 0) }
+        # サロゲートペアの 2 文字目は、1 文字目と同じ行にする
+        if ($i -eq 0 -or -not [char]::IsLowSurrogate($New[$i])) { $at = $LineOf[$pos] }
+        $result[$at] = [string]$result[$at] + $New[$i]
     }
+    return $result
+}
+
+function Invoke-LinesRuleReplace {
+    #     図形の文字の行の並びに、1 つの規則の置換をする。行ごとの一致に加えて、改行を除いてつないだ文字で改行をまたぐ一致も置換する
+    #     （枠に収めるための改行で語が分かれていることが多いため。Search-Excel と同じ）。行の中の一致と重なるものは、行の中の一致だけを置換する。
+    #     返り値: @{ Changed; Emptied（改行をまたぐ置換で、文字が無くなった行の番号） }
+    param($Lines, $Rule)
+
+    $result = [pscustomobject]@{ Changed = $false; Emptied = @() }
+    $nodes = New-Object System.Collections.Generic.List[object]    # @{ Node; Line; Start; Text; Out }
+    $lineStart = New-Object 'int[]' ($Lines.Count + 1)
+    $sb = New-Object System.Text.StringBuilder
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        $lineStart[$i] = $sb.Length
+        foreach ($n in $Lines[$i].Nodes) {
+            $text = [string]$n.InnerText
+            $nodes.Add([pscustomobject]@{ Node = $n; Line = $i; Start = $sb.Length; Text = $text; Out = (New-Object System.Text.StringBuilder) })
+            [void]$sb.Append($text)
+        }
+    }
+    $lineStart[$Lines.Count] = $sb.Length
+    $full = $sb.ToString()
+    if (-not $full) { return $result }
+    $lineAt = New-Object 'int[]' $full.Length
+    for ($i = 0; $i -lt $Lines.Count; $i++) { for ($c = $lineStart[$i]; $c -lt $lineStart[$i + 1]; $c++) { $lineAt[$c] = $i } }
+
+    $protected = New-Object System.Collections.Generic.List[object]
+    if ($Rule.Protect) { foreach ($p in $Rule.Protect.Matches($full)) { $protected.Add($p) } }
+    $inLine = New-Object System.Collections.Generic.List[object]
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        $text = $full.Substring($lineStart[$i], $lineStart[$i + 1] - $lineStart[$i])
+        if (-not $text) { continue }
+        if ($Rule.Protect) { foreach ($p in $Rule.Protect.Matches($text)) { $protected.Add([pscustomobject]@{ Index = $p.Index + $lineStart[$i]; Length = $p.Length; Value = $p.Value }) } }
+        foreach ($m in $Rule.Rx.Matches($text)) { if ($m.Length -gt 0) { $inLine.Add([pscustomobject]@{ Index = $m.Index + $lineStart[$i]; Length = $m.Length; Match = $m; Cross = $false }) } }
+    }
+    $hits = New-Object System.Collections.Generic.List[object]
+    foreach ($h in $inLine) { if (-not (Test-ProtectedMatch $Rule $protected $h.Index $h.Length)) { $hits.Add($h) } }
+    if ($Lines.Count -gt 1) {
+        foreach ($m in $Rule.Rx.Matches($full)) {
+            if ($m.Length -eq 0 -or $lineAt[$m.Index] -eq $lineAt[$m.Index + $m.Length - 1]) { continue }
+            if (Test-ProtectedMatch $Rule $protected $m.Index $m.Length) { continue }
+            $overlap = $false
+            foreach ($h in $inLine) { if ($h.Index -lt $m.Index + $m.Length -and $m.Index -lt $h.Index + $h.Length) { $overlap = $true; break } }
+            if (-not $overlap) { $hits.Add([pscustomobject]@{ Index = $m.Index; Length = $m.Length; Match = $m; Cross = $true }) }
+        }
+    }
+    if ($hits.Count -eq 0) { return $result }
+
+    # 置換した文字は、その行で一致した先頭の文字がある部分に入れる（ほかの文字の書式は変わらない）
+    $copy = {
+        param([int] $From, [int] $To)
+        foreach ($n in $nodes) {
+            $a = [math]::Max($From, $n.Start); $b = [math]::Min($To, $n.Start + $n.Text.Length)
+            if ($b -gt $a) { [void]$n.Out.Append($full.Substring($a, $b - $a)) }
+        }
+    }
+    $touched = @{}
+    $pos = 0
+    foreach ($h in @($hits | Sort-Object Index)) {
+        & $copy $pos $h.Index
+        $new = [string](Get-RuleReplacement $Rule $h.Match)
+        $end = $h.Index + $h.Length
+        $first = $lineAt[$h.Index]; $last = $lineAt[$end - 1]
+        $pieces = @{ $first = $new }
+        if ($h.Cross) { $pieces = Split-TextByLine $full.Substring($h.Index, $h.Length) $new $lineAt[$h.Index..($end - 1)] }
+        for ($i = $first; $i -le $last; $i++) {
+            if ($h.Cross) { $touched[$i] = $true }
+            if (-not $pieces[$i]) { continue }
+            $from = [math]::Max($h.Index, $lineStart[$i])
+            foreach ($n in $nodes) { if ($from -ge $n.Start -and $from -lt $n.Start + $n.Text.Length) { [void]$n.Out.Append($pieces[$i]); break } }
+        }
+        $pos = $end
+    }
+    & $copy $pos $full.Length
+
+    $left = New-Object 'int[]' $Lines.Count
+    foreach ($n in $nodes) {
+        $t = $n.Out.ToString()
+        $left[$n.Line] += $t.Length
+        if ($t -ceq $n.Text) { continue }
+        $n.Node.InnerText = $t
+        $result.Changed = $true
+    }
+    $result.Emptied = @($touched.Keys | Where-Object { $lineStart[$_ + 1] -gt $lineStart[$_] -and $left[$_] -eq 0 } | Sort-Object)
+    return $result
+}
+
+function Remove-ShapeLine {
+    #     文字が無くなった行を、改行（<a:br>）か段落ごと消す
+    param($Lines, [int] $Index)
+    $line = $Lines[$Index]
+    $next = $null
+    if ($Index + 1 -lt $Lines.Count -and $Lines[$Index + 1].Paragraph -eq $line.Paragraph) { $next = $Lines[$Index + 1] }
+    if (-not $line.Br -and -not $next) { [void]$line.Paragraph.ParentNode.RemoveChild($line.Paragraph) }
+    else {
+        foreach ($n in $line.Nodes) { [void]$n.ParentNode.ParentNode.RemoveChild($n.ParentNode) }
+        if ($line.Br) { [void]$line.Paragraph.RemoveChild($line.Br) }
+        else { [void]$line.Paragraph.RemoveChild($next.Br); $next.Br = $null }
+    }
+    $Lines.RemoveAt($Index)
+}
+
+function Invoke-ShapeTextReplace {
+    #     図形・グラフ・SmartArt の文字（段落 <a:p> の並び）に、置換の規則を順に当てる。返り値: 置換したら @(置換前, 置換後)、変わらなければ $null
+    param($Paragraphs)
+    $lines = Get-ShapeTextLines $Paragraphs
+    $before = Get-ShapeText $lines
+    if (-not $before) { return $null }
+    $changed = $false
+    $texts = $null
+    foreach ($rule in $script:Rules) {
+        # 一致する行も、改行をまたぐ一致も無い規則は飛ばす（置換リストが長いときのため）
+        if ($null -eq $texts) { $texts = @($lines | ForEach-Object { -join @($_.Nodes | ForEach-Object { $_.InnerText }) }); $texts += (-join $texts) }
+        $any = $false
+        foreach ($t in $texts) { if ($rule.Rx.IsMatch($t)) { $any = $true; break } }
+        if (-not $any) { continue }
+        $r = Invoke-LinesRuleReplace $lines $rule
+        if (-not $r.Changed) { continue }
+        $changed = $true
+        $texts = $null
+        # 後ろの行から消す。全部の行が空になったときは、1 行は残す（文字の入れ物には段落が 1 つ要る）
+        foreach ($i in @($r.Emptied | Sort-Object -Descending)) { if ($lines.Count -gt 1) { Remove-ShapeLine $lines $i } }
+    }
+    if (-not $changed) { return $null }
+    $after = Get-ShapeText $lines
+    if ($after -ceq $before) { return $null }
+    return @($before, $after)
+}
+
+function Get-ShapeText {
+    #     図形の文字（Get-ShapeTextLines の行）を、改行でつなぐ（Search-Excel と同じ）
+    param($Lines)
+    $texts = foreach ($line in $Lines) { -join @($line.Nodes | ForEach-Object { $_.InnerText }) }
     return (@($texts) -join "`n").TrimEnd("`n")
 }
 
@@ -418,6 +603,146 @@ function New-ReplaceItem {
     $location = $Sheet
     if ($Cell) { $location = '{0}!{1}' -f $Sheet, $Cell }
     return [pscustomobject]@{ Sheet = $Sheet; Cell = $Cell; Location = $location; Kind = $Kind; Before = (ConvertTo-OneLine $Before); After = (ConvertTo-OneLine $After); Name = $Name }
+}
+
+# ---------------------------------------------------------------- 図形・グラフ・SmartArt
+
+
+function Get-BodyParagraphs {
+    param($Body)
+    return , @($Body.SelectNodes("*[local-name()='p']"))
+}
+
+function Update-ChartText {
+    #     グラフの部品（chartN.xml・chartExN.xml）に書き込んだ文字（タイトル・軸ラベル・データラベル・セルを参照しない系列名）と、
+    #     グラフの中に置いた図形（userShapes）の文字を置換する。セルを参照する文字はセルの置換で変わるので、ここでは変えない。
+    #     返り値: 置換した箇所ごとの @(置換前, 置換後)
+    param($Package, [string] $PartName, [hashtable] $Changes)
+
+    $result = New-Object System.Collections.Generic.List[object]
+    $doc = Read-PartXmlForEdit -Package $Package -PartName $PartName
+    if ($null -eq $doc) { return , $result }
+    $edited = $false
+    # どの文字かの決め方は Search-Excel と同じ
+    foreach ($n in @($doc.SelectNodes("//*[local-name()='rich'] | //*[local-name()='ser']/*[local-name()='tx']/*[local-name()='v'] | //*[local-name()='txData'][not(*[local-name()='f'])]/*[local-name()='v']"))) {
+        if ($n.LocalName -eq 'rich') { $res = Invoke-ShapeTextReplace (Get-BodyParagraphs $n) } else { $res = Invoke-TextReplace @($n) }
+        if ($res) { $result.Add($res); $edited = $true }
+    }
+    if ($edited) {
+        # 新しい種類のグラフ（chartEx）のタイトルは、書式（cx:txPr）の中にも同じ文字の写しがある
+        foreach ($n in @($doc.SelectNodes("//*[local-name()='txPr'][.//*[local-name()='t']]"))) { [void](Invoke-ShapeTextReplace (Get-BodyParagraphs $n)) }
+        $Changes[$PartName.ToLowerInvariant()] = ConvertTo-XmlString $doc
+    }
+    foreach ($u in @((Get-PartRelationships -Package $Package -PartName $PartName) | Where-Object { $_.Kind -eq 'chartUserShapes' })) {
+        $userDoc = Read-PartXmlForEdit -Package $Package -PartName $u.Target
+        if ($null -eq $userDoc) { continue }
+        $edited = $false
+        foreach ($body in @($userDoc.SelectNodes("//*[local-name()='sp']/*[local-name()='txBody']"))) {
+            $res = Invoke-ShapeTextReplace (Get-BodyParagraphs $body)
+            if ($res) { $result.Add($res); $edited = $true }
+        }
+        if ($edited) { $Changes[$u.Target.ToLowerInvariant()] = ConvertTo-XmlString $userDoc }
+    }
+    return , $result
+}
+
+function Update-SmartArtText {
+    #     SmartArt の文字（ノードごと）を置換する。Excel が表示に使う絵の写し（diagrams/drawingN.xml）の同じ文字も、同じように置換する。
+    #     返り値: 置換したノードごとの @(置換前, 置換後)
+    param($Package, [string] $PartName, $DrawingRels, [hashtable] $Changes)
+
+    $result = New-Object System.Collections.Generic.List[object]
+    $doc = Read-PartXmlForEdit -Package $Package -PartName $PartName
+    if ($null -eq $doc) { return , $result }
+    $nodes = @{}    # 置換前の文字 → 段落の数（同じ文字のノードは、同じように置換される）
+    foreach ($t in @($doc.SelectNodes("//*[local-name()='pt']/*[local-name()='t']"))) {
+        $paras = Get-BodyParagraphs $t
+        $res = Invoke-ShapeTextReplace $paras
+        if ($res) { $result.Add($res); $nodes[('{0}|{1}' -f $paras.Count, $res[0])] = $paras.Count }
+    }
+    if ($result.Count -eq 0) { return , $result }
+    $Changes[$PartName.ToLowerInvariant()] = ConvertTo-XmlString $doc
+
+    $ext = $doc.SelectSingleNode("//*[local-name()='dataModelExt']")
+    if ($null -eq $ext) { return , $result }
+    $rel = @($DrawingRels | Where-Object { $_.Id -eq $ext.GetAttribute('relId') })[0]
+    if ($null -eq $rel) { return , $result }
+    $picture = Read-PartXmlForEdit -Package $Package -PartName $rel.Target
+    if ($null -eq $picture) { return , $result }
+    $counts = @($nodes.Values | Sort-Object -Unique -Descending)
+    $edited = $false
+    foreach ($body in @($picture.SelectNodes("//*[local-name()='sp']/*[local-name()='txBody']"))) {
+        # 1 つの図形に、いくつかのノードの文字が段落で並ぶことがあるので、ノードの分の段落ごとに置換する
+        $paras = Get-BodyParagraphs $body
+        $i = 0
+        while ($i -lt $paras.Count) {
+            $step = 1
+            foreach ($n in $counts) {
+                if ($i + $n -gt $paras.Count) { continue }
+                $group = @($paras[$i..($i + $n - 1)])
+                if (-not $nodes.ContainsKey(('{0}|{1}' -f $n, (Get-ShapeText (Get-ShapeTextLines $group))))) { continue }
+                if (Invoke-ShapeTextReplace $group) { $edited = $true }
+                $step = $n
+                break
+            }
+            $i += $step
+        }
+    }
+    if ($edited) { $Changes[$rel.Target.ToLowerInvariant()] = ConvertTo-XmlString $picture }
+    return , $result
+}
+
+function Update-SheetShapes {
+    #     シートの描画（drawingN.xml）の図形・テキストボックスと、グラフ・SmartArt の文字を置換する。返り値: 置換した箇所の記録（グラフ・SmartArt は、タイトルやノードごと）
+    param($Package, $Rels, [string] $SheetName, [hashtable] $Changes)
+
+    $items = New-Object System.Collections.Generic.List[object]
+    foreach ($rel in @($Rels | Where-Object { $_.Kind -eq 'drawing' })) {
+        $doc = Read-PartXmlForEdit -Package $Package -PartName $rel.Target
+        if ($null -eq $doc) { continue }
+        $edited = $false
+        $drawingRels = $null
+        foreach ($node in @($doc.SelectNodes("//*[local-name()='sp' or local-name()='graphicFrame']"))) {
+            $found = @()
+            if ($node.LocalName -eq 'sp') {
+                $body = $node.SelectSingleNode("*[local-name()='txBody']")
+                if ($null -eq $body) { continue }
+                $res = Invoke-ShapeTextReplace (Get-BodyParagraphs $body)
+                if (-not $res) { continue }
+                $edited = $true
+                $found = @(, $res)
+            }
+            else {
+                $data = $node.SelectSingleNode(".//*[local-name()='graphicData']")
+                if ($null -eq $data) { continue }
+                $chart = $data.SelectSingleNode("*[local-name()='chart']")
+                $smartArt = $data.SelectSingleNode("*[local-name()='relIds']")
+                $id = $null
+                if ($chart) { $id = Get-RelationshipIdAttribute $chart }
+                elseif ($smartArt) { foreach ($a in $smartArt.Attributes) { if ($a.LocalName -eq 'dm') { $id = $a.Value } } }
+                if (-not $id) { continue }
+                if ($null -eq $drawingRels) { $drawingRels = Get-PartRelationships -Package $Package -PartName $rel.Target }
+                $target = @($drawingRels | Where-Object { $_.Id -eq $id })[0]
+                if ($null -eq $target) { continue }
+                if ($chart) { $found = Update-ChartText $Package $target.Target $Changes } else { $found = Update-SmartArtText $Package $target.Target $drawingRels $Changes }
+                if ($found.Count -eq 0) { continue }
+            }
+            # 互換用の代替表示（mc:Fallback）は同じ図形の写しなので、置換はするが記録はしない
+            if ($node.SelectSingleNode("ancestor::*[local-name()='Fallback']")) { continue }
+            $shapeName = $null
+            $nv = $node.SelectSingleNode("*[local-name()='nvSpPr' or local-name()='nvGraphicFramePr']/*[local-name()='cNvPr']")
+            if ($nv) { $shapeName = $nv.GetAttribute('name') }
+            $cell = $null
+            $from = $node.SelectSingleNode("ancestor::*[local-name()='twoCellAnchor' or local-name()='oneCellAnchor'][1]/*[local-name()='from']")
+            if ($from) {
+                $col = $from.SelectSingleNode("*[local-name()='col']"); $row = $from.SelectSingleNode("*[local-name()='row']")
+                if ($col -and $row) { $cell = (ConvertTo-ColumnName ([int]$col.InnerText + 1)) + ([int]$row.InnerText + 1) }
+            }
+            foreach ($res in $found) { $items.Add((New-ReplaceItem $SheetName $cell '図形' $res[0] $res[1] $shapeName)) }
+        }
+        if ($edited) { $Changes[$rel.Target.ToLowerInvariant()] = ConvertTo-XmlString $doc }
+    }
+    return , $items
 }
 
 # ---------------------------------------------------------------- 1 ファイルの置換の計画
@@ -446,7 +771,7 @@ function Get-ReplacePlan {
         $sheets = New-Object System.Collections.Generic.List[object]
         foreach ($s in $wbDoc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) {
             $rel = $relById[(Get-RelationshipIdAttribute $s)]
-            if ($null -eq $rel -or ($rel.Kind -ne 'worksheet' -and $rel.Kind -notmatch 'macrosheet')) { continue }
+            if ($null -eq $rel -or ($rel.Kind -ne 'worksheet' -and $rel.Kind -ne 'chartsheet' -and $rel.Kind -notmatch 'macrosheet')) { continue }
             $name = $s.GetAttribute('name')
             $state = $s.GetAttribute('state')
             $included = $true
@@ -454,8 +779,8 @@ function Get-ReplacePlan {
             if ($SheetNamePattern -and $name -notmatch $SheetNamePattern) { $included = $false }
             if ($SheetNameExclude -and $name -match $SheetNameExclude) { $included = $false }
             $headers = @{}
-            if ($included) { $headers = Get-TableHeaderCells $pkg $rel.Target }
-            $sheets.Add([pscustomobject]@{ Name = $name; Part = $rel.Target; Included = $included; Headers = $headers })
+            if ($included -and $rel.Kind -ne 'chartsheet') { $headers = Get-TableHeaderCells $pkg $rel.Target }
+            $sheets.Add([pscustomobject]@{ Name = $name; Part = $rel.Target; Included = $included; Headers = $headers; IsChart = ($rel.Kind -eq 'chartsheet') })
         }
         $skippedHeaders = New-Object System.Collections.Generic.List[string]
 
@@ -473,6 +798,7 @@ function Get-ReplacePlan {
             }
             if ($sstChanged.Count -gt 0) {
                 foreach ($sh in $sheets) {
+                    if ($sh.IsChart) { continue }
                     $reader = New-PartXmlReader -Package $pkg -PartName $sh.Part
                     if ($null -eq $reader) { continue }
                     try {
@@ -530,6 +856,11 @@ function Get-ReplacePlan {
         $formulaChanged = $false
         foreach ($sh in $sheets) {
             if (-not $sh.Included) { continue }
+            if ($sh.IsChart) {
+                # グラフシートは、グラフとグラフに置いた図形の文字だけ（Search-Excel と同じ）
+                if ($wantShape) { foreach ($it in (Update-SheetShapes $pkg (Get-PartRelationships -Package $pkg -PartName $sh.Part) $sh.Name $changes)) { $items.Add($it) } }
+                continue
+            }
             $entry = Get-PackageEntry -Package $pkg -PartName $sh.Part
             if ($null -eq $entry) { continue }
             $sr = New-Object System.IO.StreamReader($entry.Open())
@@ -612,39 +943,7 @@ function Get-ReplacePlan {
                     if ($edited) { $changes[$rel.Target.ToLowerInvariant()] = ConvertTo-XmlString $doc }
                 }
             }
-            if ($wantShape) {
-                foreach ($rel in @($rels | Where-Object { $_.Kind -eq 'drawing' })) {
-                    $doc = Read-PartXmlForEdit -Package $pkg -PartName $rel.Target
-                    if ($null -eq $doc) { continue }
-                    $edited = $false
-                    foreach ($sp in $doc.SelectNodes("//*[local-name()='sp']")) {
-                        $paras = @($sp.SelectNodes("*[local-name()='txBody']/*[local-name()='p']"))
-                        if ($paras.Count -eq 0) { continue }
-                        $before = Get-ShapeText $paras
-                        $hit = $false
-                        foreach ($p in $paras) {
-                            # 段落の中の文字（<a:r> と <a:fld> の <a:t>）を、改行（<a:br>）で区切った行ごとにつなげて置換する。改行をまたぐ一致は置換しない
-                            foreach ($line in (Get-ShapeTextLines $p)) { if (Invoke-TextReplace $line) { $hit = $true } }
-                        }
-                        if (-not $hit) { continue }
-                        $edited = $true
-                        # 互換用の代替表示（mc:Fallback）は同じ図形の写しなので、置換はするが記録はしない
-                        if ($sp.SelectSingleNode("ancestor::*[local-name()='Fallback']")) { continue }
-                        $after = Get-ShapeText $paras
-                        $shapeName = $null
-                        $nv = $sp.SelectSingleNode("*[local-name()='nvSpPr']/*[local-name()='cNvPr']")
-                        if ($nv) { $shapeName = $nv.GetAttribute('name') }
-                        $cell = $null
-                        $from = $sp.SelectSingleNode("ancestor::*[local-name()='twoCellAnchor' or local-name()='oneCellAnchor'][1]/*[local-name()='from']")
-                        if ($from) {
-                            $col = $from.SelectSingleNode("*[local-name()='col']"); $row = $from.SelectSingleNode("*[local-name()='row']")
-                            if ($col -and $row) { $cell = (ConvertTo-ColumnName ([int]$col.InnerText + 1)) + ([int]$row.InnerText + 1) }
-                        }
-                        $items.Add((New-ReplaceItem $sh.Name $cell '図形' $before $after $shapeName))
-                    }
-                    if ($edited) { $changes[$rel.Target.ToLowerInvariant()] = ConvertTo-XmlString $doc }
-                }
-            }
+            if ($wantShape) { foreach ($it in (Update-SheetShapes $pkg $rels $sh.Name $changes)) { $items.Add($it) } }
         }
 
         # ---- 数式を変えたら、開いたときに再計算させる（保存されている計算結果は古いため）
@@ -887,7 +1186,7 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #     複数の Excel ファイルの文字を一括で置換します（Excel 不要）。
 #
 # .DESCRIPTION
-#     Search-Excel.ps1 と同じ指定で、セルの値・コメント・図形の文字・ヘッダー／フッター・入力規則のリスト
+#     Search-Excel.ps1 と同じ指定で、セルの値・コメント・図形（グラフ・SmartArt も）の文字・ヘッダー／フッター・入力規則のリスト
 #     （-Target Formula で数式も）を置換します。
 #     システム名・版数・旧称の書き換えなどに使えます。
 #
@@ -905,6 +1204,7 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #
 # .PARAMETER Replacement
 #     置換後の文字。正規表現のときは $1 などで一致した部分を使えます（-SimpleMatch のときはそのままの文字）。空文字なら削除します。
+#     正規表現のときは、\L$0 で一致した文字を小文字に、\U$0 で大文字にできます（\L$1・\U$1 なども可。すぐ後ろの $ の 1 つだけに効きます）。
 #
 # .PARAMETER ListPath
 #     置換リストの CSV。複数の置換をまとめて行います（-Pattern / -Replacement の代わり）。
@@ -921,12 +1221,13 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #     英字の大文字と小文字を区別します。
 #
 # .PARAMETER Target
-#     置換する対象。Value（セルの文字列）/ Formula（数式）/ Comment（コメント）/ Shape（図形の文字）
-#     / HeaderFooter（ヘッダー・フッター）/ Validation（入力規則のリストとメッセージ）。
+#     置換する対象。Value（セルの文字列）/ Formula（数式）/ Comment（コメント）
+#     / Shape（図形・テキストボックスの文字と、グラフのタイトルなどに書き込んだ文字・SmartArt の文字）/ HeaderFooter（ヘッダー・フッター）/ Validation（入力規則のリストとメッセージ）。
 #     既定は Formula 以外のすべて。数式を置換すると、開いたときに再計算されるようにします。
 #     共有数式（コピーした数式）は、写しのセルもそれぞれの位置の数式で置換します。一部のセルだけが変わるときは、
 #     各セルに数式を書いて共有をやめます。入力規則のうち、ほかのシートの範囲を参照するリストや条件の数式は
 #     Formula を指定したときに置換します。ヘッダー・フッターの書式（フォントなど）とページ番号などの項目はそのままです。
+#     図形・グラフ・SmartArt は、改行をまたぐ文字も置換します（「受注↵管理」の「受注管理」を「販売管理」にすると「販売↵管理」）。
 #
 # .PARAMETER NoRecurse
 #     フォルダを指定したとき、サブフォルダを見ません。
@@ -968,7 +1269,11 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #     # 正規表現: 「第1.0版」→「第1.1版」のように版数だけを書き換える（表紙シートだけ）
 #     .\Replace-Excel.ps1 '第(\d+)\.0版' '第$1.1版' D:\設計書 -SheetNamePattern '^表紙$'
 #
+# .EXAMPLE
+#     # ORDER_ID・T_ORDER のような語を小文字にする（\U$0 なら大文字）
+#     .\Replace-Excel.ps1 '[A-Z][A-Z0-9]*_[A-Z0-9_]+' '\L$0' D:\設計書 -WhatIf
+#
 # .NOTES
 #     要件: PowerShell 5.1 以降。.xlsx / .xlsm（.xltx / .xltm）が対象で、.xls / .xlsb は置換できません。
-#     数値・日付のセル、シート名、グラフの文字、名前の定義は置換しません。改行をまたぐ図形の文字も置換しません。
+#     シート名、名前の定義、数値・日付のセルは置換しません。改行をまたぐ文字を置換するのは、図形・グラフ・SmartArt だけです（セルでは改行も含めて指定してください）。
 #     同じフォルダに ExcelTools.psm1 が必要です。
