@@ -30,7 +30,8 @@ Import-Module "$work\tools\ExcelToolsGui.psm1" -DisableNameChecking
 
 function Wait-Paint([int] $Ms = 700) { $end = (Get-Date).AddMilliseconds($Ms); while ((Get-Date) -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 30 } }
 function Save-Shot($Form, [string] $Name, $Marks) {
-    $Form.Activate(); Wait-Paint
+    [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(1900, 1060)
+    $Form.Activate(); Wait-Paint 1200
     $r = New-Object Shot.Native+RECT
     [void][Shot.Native]::DwmGetWindowAttribute($Form.Handle, 9, [ref]$r, 16)
     $w = $r.R - $r.L; $h = $r.B - $r.T
@@ -73,6 +74,7 @@ Set-GuiValue 'Pattern' '顧客コード'
 Set-GuiValue 'Replacement' '得意先コード'
 Set-GuiValue 'Path' @($docs)
 Set-GuiValue 'BackupDir' 'D:\受注管理システム\置換前'
+Set-GuiValue 'OutXlsx' 'D:\受注管理システム\置換の一覧.xlsx'
 $marks2 = [ordered]@{ whatif = $s.WhatIf }; foreach ($k in $marks.Keys) { $marks2[$k] = $marks[$k] }
 Invoke-GuiRun; Wait-GuiRun -TimeoutSeconds 120
 Save-Shot $form 'replace-try' $marks2
@@ -80,6 +82,10 @@ Save-Shot $form 'replace-try' $marks2
 # 3. 絞り込み
 $s.Find.Text = '差分'
 Select-GuiTool 'Compare'
+$old = 'D:\受注管理システム\詳細設計_v1.0'; $new = 'D:\受注管理システム\詳細設計_v1.1'
+Set-GuiValue 'Old' $old
+Set-GuiValue 'New' $new
+$s.Log.Clear(); $s.Status.Text = ''
 Save-Shot $form 'filter' $marks
 
 # 4. イメージ図
