@@ -90,27 +90,6 @@ function Read-DesignBooks {
 
 $books = Read-DesignBooks $Path
 
-function Get-IfDirection {
-    #     IF の向き。「送受信区分」などに 受信／送信 があればそれ、無ければ「送信元」がこのシステム（システム名）なら送信
-    param($Book)
-    $system = $null; $from = $null; $kind = $null
-    foreach ($sheet in $Book.Sheets.Values) {
-        if (-not $system) { $system = Find-LabelValue $sheet 'システム名' }
-        if (-not $from) { $from = Find-LabelValue $sheet '送信元' }
-        if (-not $kind) {
-            foreach ($l in @('送受信区分', '連携区分', '方向', '区分')) {
-                $v = Find-LabelValue $sheet $l
-                if ($v -match '受信|入力|取込') { $kind = '受信'; break }
-                if ($v -match '送信|出力') { $kind = '送信'; break }
-            }
-        }
-    }
-    if ($kind) { return $kind }
-    if ($from -and $system -and $from.Contains($system)) { return '送信' }
-    if ($from -and $system) { return '受信' }
-    return '送信'
-}
-
 # ---------------------------------------------------------------- 数える
 
 

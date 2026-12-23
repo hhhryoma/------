@@ -59,50 +59,14 @@ $screens = [ordered]@{}
 $screenFlow = $Kind -contains 'ScreenFlow'
 if ($screenFlow) {
     $design = Read-ScreenDesign $books
-    foreach ($book in $books.Values) {
-        foreach ($sheetName in $book.Sheets.Keys) {
-            $grid = $book.Sheets[$sheetName]
-            foreach ($t in (Find-DesignTables $grid @('画面ID', '画面名') '画面ID')) {
-                $labels = @($grid.Cols[$t.HeaderRow] | ForEach-Object { $grid.Labels[$t.HeaderRow][$_] })
-                $at = [array]::IndexOf($labels, '画面ID')
-                if ($at -lt 0 -or $at + 1 -ge $labels.Count -or $labels[$at + 1] -ne '画面名') { continue }
-                foreach ($dr in $t.Rows) {
-                    $id = ([string]$dr.Cells[$t.ColumnOf['画面ID']]).Normalize($nfkc).Trim()
-                    if ($id -match '^[A-Za-z][A-Za-z0-9_\-]*\d' -and -not $screens.Contains($id.ToUpperInvariant())) {
-                        $screens[$id.ToUpperInvariant()] = [pscustomobject]@{ Id = $id; Name = ([string]$dr.Cells[$t.ColumnOf['画面名']]).Trim(); Missing = $false }
-                    }
-                }
-            }
-        }
-    }
-    # 画面設計書のヘッダの画面 ID も、画面一覧と同じく全角・半角をそろえる
-    foreach ($x in @($design.Items.ToArray()) + @($design.Events.ToArray())) {
-        $sid = ([string]$x.Screen).Normalize($nfkc).Trim()
-        if ($sid -and -not $screens.Contains($sid.ToUpperInvariant())) { $screens[$sid.ToUpperInvariant()] = [pscustomobject]@{ Id = $sid; Name = ([string]$x.ScreenName).Trim(); Missing = $false } }
-    }
-    # 画面名 → 画面 ID（遷移先に画面名だけを書いたとき）
-    $byName = @{}
-    foreach ($s in $screens.Values) { if ($s.Name) { $byName[(ConvertTo-Label $s.Name)] = $s } }
+    $screens = Read-ScreenList $books $design
     foreach ($ev in $design.Events) {
-        $next = ([string]$ev.Next).Normalize($nfkc).Trim()
-        # 遷移しないことを表す書き方（-・なし・N/A など）
-        if (-not $next -or $next -match '^(?i)(-|－|ー|―|‐|−|×|なし|無し|N/A)$' -or -not $ev.Screen) { continue }
+        if (-not $ev.Screen) { continue }
         $from = $screens[([string]$ev.Screen).Normalize($nfkc).Trim().ToUpperInvariant()]
-        $targets = New-Object System.Collections.Generic.List[object]
-        foreach ($m in [regex]::Matches($next, '(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9_\-]*\d[A-Za-z0-9_\-]*')) {
-            $id = $m.Value.ToUpperInvariant()
-            if (-not $screens.Contains($id)) {
-                $findings.Add(('{0} の{1}（{2}）の遷移先「{3}」が、画面一覧にありません' -f $ev.Screen, $ev.Name, $ev.Id, $m.Value))
-                $screens[$id] = [pscustomobject]@{ Id = $m.Value; Name = ''; Missing = $true }
-            }
-            if (-not $targets.Contains($screens[$id])) { $targets.Add($screens[$id]) }
-        }
-        if ($targets.Count -eq 0) {
-            $label = ConvertTo-Label $next
-            $match = @($byName.Keys | Where-Object { $label.Contains($_) } | Sort-Object Length -Descending | Select-Object -First 1)
-            if ($match.Count -gt 0) { $targets.Add($byName[$match[0]]) }
-            else { $findings.Add(('{0} の{1}（{2}）の遷移先「{3}」の画面が分かりません（画面 ID を書いてください）' -f $ev.Screen, $ev.Name, $ev.Id, $next)) }
-        }
+        $next = Find-ScreenTargets $ev.Next $screens
+        foreach ($id in $next.Missing) { $findings.Add(('{0} の{1}（{2}）の遷移先「{3}」が、画面一覧にありません' -f $ev.Screen, $ev.Name, $ev.Id, $id)) }
+        if ($next.Unknown) { $findings.Add(('{0} の{1}（{2}）の遷移先「{3}」の画面が分かりません（画面 ID を書いてください）' -f $ev.Screen, $ev.Name, $ev.Id, $next.Unknown)) }
+        $targets = $next.Screens
         foreach ($to in $targets) { Add-Edge '画面遷移' $from $to $ev.Name ('{0} {1}' -f $ev.Id, $ev.Name).Trim() $ev }
     }
 }

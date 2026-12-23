@@ -506,7 +506,7 @@
         # ---------------------------------------------------------------- テスト
         @{
             Id = 'TestDraft'; Label = 'テスト仕様書の下書きを作る'; Group = 'テスト'; Tool = 'New-TestSpecDraft.ps1'
-            Summary = '画面設計書の必須・桁数・入力チェック・イベントから、テスト仕様書の下書きを作ります。'
+            Summary = '画面設計書の必須・桁数・入力チェック・イベントから、単体テストの仕様書の下書きを作ります。'
             Image = 'new-testspecdraft.png'
             Main = @('DesignPath', 'Screen', 'OutXlsx')
             Labels = @{ DesignPath = '設計書のファイル・フォルダ'; Screen = '画面 ID'; OutXlsx = '下書きの保存先' }
@@ -515,6 +515,22 @@
                 Screen = '空欄なら、すべての画面の分を作ります。選ぶときは、カンマで区切って入れます（例: SCR001, SCR002）。'; OutXlsx = '同じ名前のファイルがあると、作らずに止まります。'
             }
             Output = @('OutXlsx'); OutputName = 'テスト仕様書の下書き'; Keywords = 'テストケース 単体テスト コード値 メッセージ 期待結果 文言'
+            Details = @{
+                Force = '同じ名前の下書きを上書きする', 'チェックを入れると、前の下書きに書き足した内容も消えます。'
+            }
+        }
+        @{
+            Id = 'ITDraft'; Label = '結合テスト仕様書の下書きを作る'; Group = 'テスト'; Tool = 'New-IntegrationTestDraft.ps1'
+            Summary = '画面の遷移先・使うテーブル・IF 定義書から、画面や IF のつながりを確かめるテストケースの下書きを作ります。'
+            Image = 'new-integrationtestdraft.png'
+            Main = @('DesignPath', 'Target', 'OutXlsx')
+            Labels = @{ DesignPath = '設計書のファイル・フォルダ'; Target = '画面 ID・IF ID など'; OutXlsx = '下書きの保存先' }
+            Notes = @{
+                DesignPath = '画面設計書・画面一覧・テーブル定義書・メッセージ一覧・IF 定義書などを、フォルダごと入れます。'
+                Target = '空欄なら、すべて作ります。入れると、その画面や IF に関係するケースだけを作ります（例: SCR002, IF001）。'
+                OutXlsx = '同じ名前のファイルがあると、作らずに止まります。'
+            }
+            Output = @('OutXlsx'); OutputName = '結合テスト仕様書の下書き'; Keywords = 'テストケース 画面遷移 インターフェース 連携 シナリオ 業務の流れ 排他 バッチ 帳票 期待結果'
             Details = @{
                 Force = '同じ名前の下書きを上書きする', 'チェックを入れると、前の下書きに書き足した内容も消えます。'
             }
