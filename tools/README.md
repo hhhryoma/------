@@ -93,7 +93,7 @@ PowerShell を使わずに、画面（ウィンドウ）から各ツールを使
 
 ### 開き方
 
-- `tools` フォルダの `Start-ExcelTools.cmd` をダブルクリックします。`tools` フォルダはまるごと置いてください（`Start-ExcelTools.cmd` だけを写すと動きません）
+- `tools` フォルダの `Start-ExcelTools.cmd` をダブルクリックします。`tools` フォルダはまるごと置いてください（`Start-ExcelTools.cmd` だけを写すと動きません）。デスクトップに置きたいときは、ショートカットを作ります
 - Install-ExcelTools で入れた PC では、スタートメニューの「Excel ツール」からも開けます
 - 「送る」に登録してあれば、右クリック →「送る」→「Excel ツールの画面で開く」で、選んだファイルを入れた状態で開けます
 - PowerShell からも開けます
