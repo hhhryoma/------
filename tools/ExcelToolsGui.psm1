@@ -1058,7 +1058,6 @@ function Select-GuiTool {
     $s.FolderButton.Enabled = $false
     $s.ResultLabel.Text = ''
     Update-GuiAdvanced
-    Update-GuiWrap
     Select-GuiTreeNode
     $s.Settings.LastTool = $entry.Id
 }
@@ -1290,6 +1289,7 @@ function Update-GuiAdvanced {
     if (-not $show) { $count = @($s.Bindings | Where-Object { -not $_.Field.Main -and $s.Entry.Output -notcontains $_.Field.Name -and -not (Test-GuiEmpty (Get-GuiControlValue $_)) }).Count }
     $s.AdvancedCount = $count
     if ($count -gt 0) { $s.ShowAdvanced.Text = '詳細な設定も表示する（{0} 件入れています）' -f $count } else { $s.ShowAdvanced.Text = '詳細な設定も表示する' }
+    Update-GuiWrap
 }
 
 function Update-GuiWrap {
@@ -1300,7 +1300,7 @@ function Update-GuiWrap {
         if ($l -eq $s.Summary) { $l.MaximumSize = New-Object System.Drawing.Size(([Math]::Max(300, $s.FieldsHost.ClientSize.Width - 10)), 0) }
         else { $l.MaximumSize = New-Object System.Drawing.Size($w, 0) }
     }
-    # 折り返して増えた高さを、スクロールの範囲に入れる（入れ直さないと、いちばん下の欄までスクロールできないことがある）
+    # 欄を出し入れしたり折り返したりして変わった高さを、スクロールの範囲に入れる（入れ直さないと、いちばん下の欄までスクロールできないことがある）
     $s.FieldsHost.PerformLayout()
 }
 
