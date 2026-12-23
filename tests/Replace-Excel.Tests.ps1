@@ -441,6 +441,43 @@ Test-Case 'Replace-Excel: -BackupDir の中のファイルは置換しないが�
     Assert-Equal @('S!A2=受注管理システム') @(Get-Texts (Join-Path $root '旧版/仕様書.xlsx') '受注') '-BackupDir の中の（前に残した）ファイルは元のまま'
 }
 
+Test-Case 'Replace-Excel: 前に書き換える前のファイルを残したフォルダ（印のあるフォルダ）の中は置換せずに知らせる。そのフォルダを指定したときは置換する' {
+    $root = New-TestDir
+    New-SheetsBook (Join-Path $root '仕様書.xlsx') ([ordered]@{ 'S' = @(@('項目'), @('受注管理システム')) })
+    $first = Join-Path $root '結果/書き換える前_1'
+    $null = Invoke-Replace @{ Pattern = '受注'; Replacement = '販売'; Path = $root; Force = $true; BackupDir = $first }
+    $second = Join-Path $root '結果/書き換える前_2'
+    $r = @(& $ReplaceExcel -Pattern '受注|販売' -Replacement '購買' -Path $root -Force -BackupDir $second 6>&1)
+    Assert-Match (@($r | Where-Object { $_ -is [System.Management.Automation.InformationRecord] }) -join "`n") '書き換えません: 結果[\\/]書き換える前_1'
+    Assert-Equal @('仕様書.xlsx') @($r | Where-Object { $_ -isnot [System.Management.Automation.InformationRecord] } | ForEach-Object { $_.File })
+    Assert-Equal @('S!A2=受注管理システム') @(Get-Texts (Join-Path $first '仕様書.xlsx') '.*管理システム') '前の日に残したファイル'
+    Assert-Equal @('S!A2=販売管理システム') @(Get-Texts (Join-Path $second '仕様書.xlsx') '.*管理システム') '今回残したファイル'
+    Assert-Equal @('S!A2=購買管理システム') @(Get-Texts (Join-Path $root '仕様書.xlsx') '.*管理システム')
+    $null = Invoke-Replace @{ Pattern = '受注'; Replacement = '購買'; Path = $first; Force = $true }
+    Assert-Equal @('S!A2=購買管理システム') @(Get-Texts (Join-Path $first '仕様書.xlsx') '.*管理システム') 'そのフォルダを指定したとき'
+}
+
+Test-Case 'Replace-Excel・Reset-ExcelView・Test-ExcelDeliverable: 書き換える前のファイルを残せないときは、書き換えずに理由を知らせる' {
+    $dir = New-TestDir
+    $file = Join-Path $dir 'bad.xlsx'
+    Copy-Item -LiteralPath (Join-Path $script:Fixtures 'deliverable/bad.xlsx') -Destination $file
+    $hash = (Get-FileHash -LiteralPath $file).Hash
+    # 同じ名前のファイルがあって、フォルダを作れない保存先
+    $blocked = Join-Path $dir '保存先'
+    [System.IO.File]::WriteAllText($blocked, 'x')
+    $runs = [ordered]@{
+        'Replace-Excel.ps1'         = @{ Pattern = '.'; Replacement = 'x'; Force = $true }
+        'Reset-ExcelView.ps1'       = @{}
+        'Test-ExcelDeliverable.ps1' = @{ Fix = $true }
+    }
+    foreach ($tool in $runs.Keys) {
+        $a = $runs[$tool]
+        $out = @(& (Join-Path $script:ToolsDir $tool) -Path $file -BackupDir $blocked @a 6>$null 3>&1)
+        Assert-Match (@($out | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }) -join "`n") '書き換える前のファイルを残せないため、書き換えていません: .+残す場所: .*保存先' $tool
+        Assert-Equal $hash (Get-FileHash -LiteralPath $file).Hash "${tool}: 書き換えない"
+    }
+}
+
 Test-Case 'Replace-Excel: ヘルプの注意書き（.NOTES）は、既定で置換するヘッダー・フッターを「置換しません」に挙げず、README と同じく名前の定義を挙げる' {
     $notes = (Get-Help $ReplaceExcel -Full).alertSet.alert.Text -join "`n"
     Assert-Match $notes 'シート名、名前の定義、数値・日付のセルは置換しません'

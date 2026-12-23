@@ -101,11 +101,11 @@
                 Path = 'フォルダを入れると、中のフォルダも全部置き換えます。いくつでも入れられます。'
                 SimpleMatch = 'ふだんはチェックを入れたままにします。外すと、正規表現で置き換えます（置き換えた後の文字を \L$0 にすると小文字、\U$0 にすると大文字になります）。'
                 ListPath = 'いくつもの言葉を一度に置き換えるときに使います。「置換前」「置換後」の列がある CSV です。'
-                BackupDir = 'フォルダを入れると、書き換える前のファイルをそこに残します。'; OutXlsx = ''
+                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えても、そこから元に戻せます。'; OutXlsx = ''
             }
             Required = @('Path'); Hide = @('Force'); Defaults = @{ SimpleMatch = $true }; Verbatim = @('Pattern', 'Replacement'); AllowEmpty = @('Replacement')
             Output = @('OutXlsx'); OutputName = '置換'
-            WhatIf = $true; Confirm = 'ファイルの文字を置き換えます（元に戻せません）。よろしいですか？'; ConfirmArguments = @{ Force = $true }
+            WhatIf = $true; Confirm = 'ファイルの文字を置き換えます。よろしいですか？'; ConfirmArguments = @{ Force = $true }
             Keywords = '置換 一括 小文字 大文字 グラフ 図形 SmartArt コメント ヘッダー フッター 正規表現'
             Details = @{
                 Target = '置き換えるところ', '選ばなければ、数式のほかを全部置き換えます。Value はセルの文字、Formula は数式、Comment はコメント、Shape は図形やグラフの文字、HeaderFooter はヘッダーとフッター、Validation は入力規則です。'
@@ -354,7 +354,7 @@
             Notes = @{
                 Path = 'フォルダを入れると、中のフォルダも全部調べます。いくつでも入れられます。'
                 Fix = 'ファイルに残った作成者の名前や、開いたときの表示などを直します。先にチェックを外したまま実行して、指摘を見てください。'
-                BackupDir = '「直す」を選んだときに、書き換える前のファイルをこのフォルダに残します。'; OutXlsx = ''
+                BackupDir = '「直す」を選んだときに使います。空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。'; OutXlsx = ''
             }
             Output = @('OutXlsx'); OutputName = '提出前チェック'
             Confirm = '機械で直せる指摘を直します（ファイルを書き換えます）。よろしいですか？'; ConfirmWhen = 'Fix'; Keywords = '提出 納品 チェック 個人情報 情報漏れ 版数 スクリーンショット 変更履歴 コメント 隠し文字 プロパティ Word 機械 指摘 縦横比 拡大 表示 状態'
@@ -378,7 +378,7 @@
                 Path = 'フォルダを入れると、中のフォルダも全部直します。いくつでも入れられます。'
                 Zoom = '空欄なら、100% にします。'
                 NormalView = 'チェックを入れないと、改ページプレビューのまま残します。'
-                BackupDir = 'フォルダを入れると、書き換える前のファイルをそこに残します。'
+                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えても、そこから元に戻せます。'
             }
             WhatIf = $true; Confirm = 'ファイルの表示の状態を書き換えます。よろしいですか？'; Keywords = '体裁 A1 倍率'
             Details = @{

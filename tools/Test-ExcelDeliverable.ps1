@@ -969,6 +969,10 @@ function Get-FileKind {
 
 $files = New-Object System.Collections.Generic.List[object]
 $seen = @{}
+# -BackupDir の中（前に残したファイル）はチェックしない。名前の先頭が同じだけのフォルダ（「旧版」に対する「旧版_資料」など）はチェックする
+$backupPrefix = $null
+if ($BackupDir) { $backupPrefix = $BackupDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar }
+$markerOf = @{}
 foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
     if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
@@ -984,11 +988,14 @@ foreach ($p in $Path) {
         foreach ($f in $found) {
             if (@('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx', '.docm') -notcontains $f.Extension.ToLowerInvariant()) { continue }
             if ($f.Name.StartsWith('~$')) { continue }
-            if ($BackupDir -and $f.FullName.StartsWith($BackupDir, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($backupPrefix -and $f.FullName.StartsWith($backupPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($seen.ContainsKey($f.FullName)) { continue }
             $seen[$f.FullName] = $true
-            $files.Add([pscustomobject]@{ Info = $f; Root = $root; Relative = $f.FullName.Substring($root.Length).TrimStart('\', '/') })
+            # 前に書き換える前のファイルを残したフォルダの中は、チェックはするが直さない
+            $kept = $null
+            if ($item.PSIsContainer) { $kept = Get-BackupFolderOf $f.FullName $root $markerOf }
+            $files.Add([pscustomobject]@{ Info = $f; Root = $root; Relative = $f.FullName.Substring($root.Length).TrimStart('\', '/'); Kept = $kept })
         }
     }
 }
@@ -1141,6 +1148,10 @@ foreach ($entry in $files) {
         $script:Fixes.Add([pscustomobject]@{ File = $entry.Relative; Result = 'スキップ'; Detail = '読み取り専用のファイルです' })
         continue
     }
+    if ($entry.Kept) {
+        $script:Fixes.Add([pscustomobject]@{ File = $entry.Relative; Result = 'スキップ'; Detail = '前に残した「書き換える前のファイル」です' })
+        continue
+    }
     if (-not $PSCmdlet.ShouldProcess($entry.Relative, "指摘を直す（$what）")) {
         $script:Fixes.Add([pscustomobject]@{ File = $entry.Relative; Result = '修正予定'; Detail = $what })
         continue
@@ -1148,14 +1159,8 @@ foreach ($entry in $files) {
     try {
         if (Test-FileLocked $path) { throw 'ファイルを開いているため書き換えられません（Excel で閉じてから実行してください）' }
         if ($BackupDir) {
-            $dest = Join-Path $BackupDir $entry.Relative
-            if ($backupFolders.Count -gt 0) { $dest = Join-Path (Join-Path $BackupDir $backupFolders[$entry.Root]) $entry.Relative }
-            $backupPath = Get-BackupPath $dest
-            if ($backupPath -ne $dest) { $renamed.Add($backupPath.Substring($BackupDir.Length).TrimStart('\', '/')) }
-            New-Item -ItemType Directory -Force -Path (Split-Path $backupPath -Parent) | Out-Null
-            Copy-Item -LiteralPath $path -Destination $backupPath -Force
-            # 設計書を読むツールが、残したファイルを設計書として読まないように、印のファイルを置く
-            Add-BackupMarker $BackupDir 'Test-ExcelDeliverable.ps1'
+            $numbered = Save-BackupFile $entry $BackupDir $backupFolders 'Test-ExcelDeliverable.ps1'
+            if ($numbered) { $renamed.Add($numbered) }
         }
         $done = Repair-Deliverable $entry $fixable
         # 直したあとの状態でチェックし直す（出力するのは残っている指摘）

@@ -201,6 +201,25 @@ Test-Case 'Reset-ExcelView: -BackupDir に前に残したファイルは上書�
     Assert-Match $text '番号を付けて残し.*bad \(2\)\.xlsx'
 }
 
+Test-Case 'Reset-ExcelView・Test-ExcelDeliverable: 前に書き換える前のファイルを残したフォルダの中は直さない。名前の先頭が -BackupDir と同じだけのフォルダは対象にする' {
+    $bad = Join-Path $script:Fixtures 'deliverable/bad.xlsx'
+    $original = (Get-FileHash -LiteralPath $bad).Hash
+    foreach ($tool in 'Reset-ExcelView.ps1', 'Test-ExcelDeliverable.ps1') {
+        $root = New-TestDir
+        foreach ($sub in '今回', '今回_資料', '前回') {
+            New-Item -ItemType Directory -Path (Join-Path $root $sub) | Out-Null
+            Copy-Item -LiteralPath $bad -Destination (Join-Path $root "$sub/$sub.xlsx")
+        }
+        [System.IO.File]::WriteAllText((Join-Path $root '前回/書き換える前のファイル.txt'), 'x')
+        $a = @{ Path = $root; BackupDir = (Join-Path $root '今回') }
+        if ($tool -eq 'Test-ExcelDeliverable.ps1') { $a.Fix = $true }
+        $text = Get-HostText { $null = & (Join-Path $script:ToolsDir $tool) @a }
+        Assert-Match $text '前に残した「書き換える前のファイル」' $tool
+        foreach ($sub in '今回', '前回') { Assert-Equal $original (Get-FileHash -LiteralPath (Join-Path $root "$sub/$sub.xlsx")).Hash "${tool}: $sub" }
+        Assert-True ($original -ne (Get-FileHash -LiteralPath (Join-Path $root '今回_資料/今回_資料.xlsx')).Hash) "${tool}: 今回_資料 は直す"
+    }
+}
+
 Test-Case 'Reset-ExcelView: スクロールした状態でウィンドウ枠を固定したシートは、固定した行・列を変えずにスクロール領域の左上に戻す' {
     # 固定した部分の左上は sheetView の topLeftCell。固定していない向き（列だけを固定したときの行など）は、スクロールの位置
     $views = [ordered]@{

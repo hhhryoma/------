@@ -294,6 +294,82 @@ Test-Case 'Start-ExcelTools: 結果の既定の保存先（名前_日時。同�
     Assert-Equal 0 @($errors).Count 'PowerShell のスクリプトとして読める'
 }
 
+Test-Case 'Start-ExcelTools: 書き換える前のファイルの保存先が空欄なら、既定の保存先を使う（入れてあるとき・直さないとき・欄の無い処理では使わない）' {
+    $dir = New-TestDir
+    $now = Get-Date '2026-10-23 10:15:00'
+    $get = { param($Id, $Values) $e = Get-TestEntry $Id; $f = Get-GuiFields $e; Get-GuiDefaultBackupDir $e $f (ConvertTo-GuiArguments $e $f $Values).Arguments -Dir $dir -Now $now }
+    $expected = Join-Path $dir '書き換える前_20261023_101500'
+    Assert-Equal $expected (& $get 'Replace' @{ Pattern = 'a'; Replacement = 'b'; Path = @('D:'); BackupDir = '' })
+    Assert-Equal $expected (& $get 'ResetView' @{ Path = @('D:') })
+    Assert-Equal $expected (& $get 'Check' @{ Path = @('D:'); Fix = $true })
+    Assert-Equal '' (& $get 'Check' @{ Path = @('D:') }) 'チェックだけのとき'
+    Assert-Equal '' (& $get 'Replace' @{ Pattern = 'a'; Path = @('D:'); BackupDir = 'D:\控え' }) '入れてあるとき'
+    Assert-Equal '' (& $get 'Search' @{ Pattern = 'a'; Path = @('D:') }) '欄の無い処理'
+    New-Item -ItemType Directory -Path $expected | Out-Null
+    Assert-Equal ($expected + '(2)') (& $get 'ResetView' @{ Path = @('D:') }) '同じ名前があれば連番'
+    # 書き換える前のファイルを残せるツールは、どれも実行の前に確認を出す（確認のときに保存先を決めて見せるため）
+    foreach ($t in (Get-GuiCatalog).Tools) {
+        if (@(Get-GuiFields $t | Where-Object Name -eq 'BackupDir').Count -gt 0) { Assert-True ([bool]$t.Confirm) "$($t.Id): 確認の文が無い" }
+    }
+}
+
+Test-Case 'Start-ExcelTools: 書き換える処理を実行すると、保存先が空欄でも書き換える前のファイルを残し、確認で場所を見せる' -WindowsOnly {
+    $dir = New-TestDir
+    $results = Join-Path $dir '結果'
+    # 利用者の「ドキュメント」に書かないように、既定の保存先を一時フォルダに替える
+    $module = Get-Module ExcelToolsGui
+    $original = & $module { ${function:Get-GuiResultDir} }
+    & $module { param($d) $script:TestResultDir = $d; Set-Item -Path function:script:Get-GuiResultDir -Value { $script:TestResultDir } } $results
+    $form = New-GuiWindow -SettingsPath (Join-Path $dir '画面の設定.json') -Tool 'Replace' -Quiet
+    try {
+        $s = Get-GuiState
+        $book = Join-Path $dir '仕様書.xlsx'
+        New-SheetsBook $book ([ordered]@{ 'S' = @(@('項目'), @('受注管理')) })
+        $before = (Get-FileHash -LiteralPath $book).Hash
+        Set-GuiValue 'Pattern' '受注'
+        Set-GuiValue 'Replacement' '販売'
+        Set-GuiValue 'Path' @($book)
+
+        # 試しに実行: 何も残さない
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-True (-not $s.RunArguments.Contains('BackupDir')) '試しに実行'
+        Assert-Equal 0 @(Get-ChildItem -LiteralPath $results -Directory).Count '試しに実行では残さない'
+
+        # 確認で「いいえ」なら書き換えない
+        $s.WhatIf.Checked = $false
+        $s.QuietAnswer = $false
+        Invoke-GuiRun
+        Assert-Match $s.LastMessage ('よろしいですか？\s+書き換える前のファイルは、次のフォルダに残します。\s+' + [regex]::Escape((Join-Path $results '書き換える前_')))
+        Assert-True ($null -eq $s.Run) '取りやめ'
+        Assert-Equal $before (Get-FileHash -LiteralPath $book).Hash
+
+        $s.QuietAnswer = $true
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        $backup = $s.RunArguments['BackupDir']
+        Assert-Equal $results (Split-Path -Parent $backup)
+        Assert-Equal $before (Get-FileHash -LiteralPath (Join-Path $backup '仕様書.xlsx')).Hash '書き換える前のファイル'
+        Assert-True ($before -ne (Get-FileHash -LiteralPath $book).Hash) '書き換えた'
+        Assert-Match $s.Log.Text ('置換前のファイル: ' + [regex]::Escape($backup))
+        Assert-Equal '' @($s.Bindings | Where-Object { $_.Field.Name -eq 'BackupDir' })[0].Input.Text '欄は空のまま（次は新しいフォルダに残す）'
+
+        # 保存先を入れたときは、そこに残す
+        $own = Join-Path $dir '控え'
+        Set-GuiValue 'Pattern' '販売'
+        Set-GuiValue 'Replacement' '購買'
+        Set-GuiValue 'BackupDir' $own
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.LastMessage ([regex]::Escape($own))
+        Assert-True (Test-Path -LiteralPath (Join-Path $own '仕様書.xlsx')) '入れた保存先'
+    }
+    finally {
+        $form.Dispose()
+        & $module { param($b) Set-Item -Path function:script:Get-GuiResultDir -Value $b } $original
+    }
+}
+
 Test-Case 'Start-ExcelTools: 品質評価・週次報告を設定ファイルだけで作ったときは、設定ファイルの出力先にできたブックを開く（「送る」と同じ）' {
     $dir = Join-Path (New-TestDir) '受注システム'
     New-Item -ItemType Directory -Path (Join-Path $dir '品質報告'), (Join-Path $dir '報告') | Out-Null
