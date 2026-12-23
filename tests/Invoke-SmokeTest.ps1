@@ -252,6 +252,12 @@ Invoke-Step 'Replace-Excel（置換）' '19_置換.xlsx' '置換した箇所の�
 Invoke-Step 'Export-ExcelToPdf（PDF）' '20_PDF' 'PDF の向き・はみ出し' { param($o) & (& $t 'Export-ExcelToPdf.ps1') -Path (Join-Path $design "$scr1.xlsx") -OutputRoot $o } -NeedsExcel
 Invoke-Step 'Merge-Excel（1 つにまとめる）' '21_まとめ.xlsx' 'Excel で開いたときに修復を求められない。「目次」のリンクで各シートが開き、元のファイル・元のシートが合っている。画面レイアウトの図形・列の幅が元の設計書と同じ' { param($o) & (& $t 'Merge-Excel.ps1') -Path $design -OutXlsx $o }
 Invoke-Step 'Join-ExcelTable（一覧をつなげる）' '21b_一覧のまとめ.xlsx' '4 つの画面の画面項目定義が 1 つの表につながっている。元ファイルのリンクで、設計書のその行が開く' { param($o) & (& $t 'Join-ExcelTable.ps1') -Path $design -OutXlsx $o }
+Invoke-Step 'Copy-ListedFile（一覧のファイルを取り出す）' '21c_取り出した結果.xlsx' 'ファイルの列のリンクで、21c_取り出し にコピーしたファイルが開く。結果はコピーした 3・見つからない 1' {
+    param($o)
+    $list = Join-Path $data '取り出すファイル.csv'
+    [System.IO.File]::WriteAllText($list, ("ファイル名`r`n$scr1.xlsx`r`nDD03_テーブル定義書`r`nDD04_*.xlsx`r`n無いファイル.xlsx`r`n"), (New-Object System.Text.UTF8Encoding($true)))
+    & (& $t 'Copy-ListedFile.ps1') -ListPath $list -Path $design -OutDir (Join-Path $OutDir '21c_取り出し') -OutXlsx $o
+}
 
 # ---------------------------------------------------------------- 確認リスト
 

@@ -328,6 +328,25 @@
             Output = @('OutXlsx'); OutputName = '一覧のまとめ'; Keywords = '結合 マージ 集約 統合 縦 連結 課題 一覧 まとめる 集計 フィルター 機能 シート'
         }
         @{
+            Id = 'CopyListed'; Label = '一覧のファイルをまとめて取り出す'; Group = 'レビュー・提出'; Tool = 'Copy-ListedFile.ps1'
+            Summary = 'ファイル名の一覧にあるファイルを探して、1 つのフォルダにコピーします。SharePoint からも取り出せます。元のファイルは変えません。'
+            Image = 'copy-listedfile.png'
+            Main = @('ListPath', 'Path', 'OutDir', 'KeepFolder', 'Overwrite', 'OutXlsx')
+            Labels = @{ ListPath = 'ファイル名の一覧'; Path = '探すフォルダ'; OutDir = '取り出したファイルの保存先'; KeepFolder = 'フォルダの分け方を残す'; Overwrite = '同じ名前のファイルを上書きする'; OutXlsx = '結果の保存先' }
+            Notes = @{
+                ListPath = '「ファイル名」の列がある Excel か CSV です。1 行に 1 つ書いたテキストでもかまいません。'
+                Path = 'SharePoint は、「同期」を押してエクスプローラーにできたフォルダを入れます。中のフォルダも全部探します。'
+                OutDir = '探すフォルダとは別のフォルダにします。'
+                KeepFolder = '同じ名前のファイルが別々のフォルダにあるときに、チェックを入れると全部取り出します。'
+                Overwrite = 'チェックを入れないと、保存先にある違う中身のファイルは残します。'
+                OutXlsx = ''
+            }
+            Kinds = @{ ListPath = 'File'; Path = 'Folder' }
+            Required = @('ListPath', 'Path', 'OutDir'); Output = @('OutXlsx'); OutputName = '取り出した結果'; Open = @('OutDir')
+            Confirm = '保存先に同じ名前のファイルがあれば、上書きします。よろしいですか？'; ConfirmWhen = 'Overwrite'
+            Keywords = 'ダウンロード SharePoint OneDrive 共有フォルダ ファイル名 リスト 一括 まとめて 集める 抜き出す コピー 納品'
+        }
+        @{
             Id = 'Pdf'; Label = 'PDF にする'; Group = 'レビュー・提出'; Tool = 'Export-ExcelToPdf.ps1'
             Summary = 'フォルダの中の Excel を、まとめて PDF にします。Excel の入ったパソコンで使います。'
             Image = 'export-exceltopdf.png'
