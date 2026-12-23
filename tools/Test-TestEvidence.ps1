@@ -338,7 +338,7 @@ foreach ($p in $EvidencePath) {
     if ($items.Count -eq 0) { Write-Warning "エビデンスの置き場所が見つかりません: $p"; continue }
     foreach ($item in $items) {
         $list = @($item)
-        if ($item.PSIsContainer) { $list = @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue) }
+        if ($item.PSIsContainer) { $list = @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse) }
         foreach ($f in $list) {
             $ext = $f.Extension.ToLowerInvariant()
             if ($f.Name.StartsWith('~$') -or ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase))) { continue }

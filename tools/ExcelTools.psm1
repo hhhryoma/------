@@ -1978,7 +1978,7 @@ function Select-DesignFiles {
         foreach ($item in $items) {
             if ($item.PSIsContainer) {
                 $root = $item.FullName.TrimEnd('\', '/')
-                $found = @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue)
+                $found = @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse)
             }
             else {
                 $root = [System.IO.Path]::GetDirectoryName($item.FullName)
@@ -3045,11 +3045,18 @@ function Get-DesignPhase {
     return ''
 }
 
+# 開けないことを知らせたフォルダ（ツールを実行するたびにモジュールを読み直すので、空から始まる）
+$script:ReportedFolders = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
 function Get-FolderFile {
     #     フォルダの中のファイル。開けないフォルダ（アクセス権が無い・パスが長すぎるなど）があれば、その中のファイルを見ていないことを警告で知らせる
-    param([string] $Folder, [switch] $NoRecurse)
+    #     （同じフォルダを 2 回読むツールでも、知らせるのは 1 回）
+    param([string] $Folder, [string] $Filter, [switch] $NoRecurse)
+    $narrow = @{}
+    if ($Filter) { $narrow.Filter = $Filter }
     $problems = @()
-    Get-ChildItem -LiteralPath $Folder -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue -ErrorVariable problems
+    Get-ChildItem -LiteralPath $Folder -File @narrow -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue -ErrorVariable problems
+    $problems = @($problems | Where-Object { $script:ReportedFolders.Add(('{0}|{1}' -f $_.TargetObject, $_.Exception.Message)) })
     $shown = 0
     foreach ($e in $problems) {
         if ($shown -ge 10) { Write-Warning ('開けないフォルダが、ほかに {0} か所あります' -f ($problems.Count - $shown)); break }
@@ -3078,8 +3085,8 @@ function Get-InputFiles {
         if ($items.Count -eq 0) { Write-Warning "${What}が見つかりません: $p"; continue }
         foreach ($item in $items) {
             if ($item.PSIsContainer) {
-                if (@(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.xls[xmb]?$' -and -not $_.Name.StartsWith('~$') }).Count -gt 0) { $excel.Add($item.FullName) }
-                foreach ($c in @(Get-ChildItem -LiteralPath $item.FullName -File -Filter '*.csv' -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue)) { $csv.Add($c) }
+                if (@(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse | Where-Object { $_.Extension -match '^\.xls[xmb]?$' -and -not $_.Name.StartsWith('~$') }).Count -gt 0) { $excel.Add($item.FullName) }
+                foreach ($c in @(Get-FolderFile $item.FullName -Filter '*.csv' -NoRecurse:$NoRecurse)) { $csv.Add($c) }
             }
             elseif ($item.Extension -eq '.csv') { $csv.Add($item) }
             else { $excel.Add([System.Management.Automation.WildcardPattern]::Escape($item.FullName)) }
@@ -3129,7 +3136,7 @@ function Get-FilePathSet {
     $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($p in $Paths) {
         foreach ($item in @(Get-PathItem $p)) {
-            if ($item.PSIsContainer) { foreach ($f in @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue)) { [void]$set.Add($f.FullName) } }
+            if ($item.PSIsContainer) { foreach ($f in @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse)) { [void]$set.Add($f.FullName) } }
             else { [void]$set.Add($item.FullName) }
         }
     }

@@ -463,7 +463,7 @@ foreach ($p in $Path) {
     foreach ($item in $found) {
         if ($item.PSIsContainer) {
             $root = $item.FullName.TrimEnd('\', '/')
-            $list = Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue
+            $list = Get-FolderFile $item.FullName -NoRecurse:$NoRecurse
         }
         else {
             $root = [System.IO.Path]::GetDirectoryName($item.FullName)

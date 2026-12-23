@@ -143,8 +143,8 @@ foreach ($p in $Path) {
     if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
     foreach ($item in $items) {
         if ($item.PSIsContainer) {
-            if (@(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.xls[xmb]?$' -and -not $_.Name.StartsWith('~$') }).Count -gt 0) { $excelFiles.Add($item.FullName) }
-            foreach ($c in @(Get-ChildItem -LiteralPath $item.FullName -File -Filter '*.csv' -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue)) { $csvFiles.Add($c) }
+            if (@(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse | Where-Object { $_.Extension -match '^\.xls[xmb]?$' -and -not $_.Name.StartsWith('~$') }).Count -gt 0) { $excelFiles.Add($item.FullName) }
+            foreach ($c in @(Get-FolderFile $item.FullName -Filter '*.csv' -NoRecurse:$NoRecurse)) { $csvFiles.Add($c) }
         }
         elseif ($item.Extension -eq '.csv') { $csvFiles.Add($item) }
         else { $excelFiles.Add([System.Management.Automation.WildcardPattern]::Escape($item.FullName)) }
@@ -304,8 +304,8 @@ if ($ReviewLog) {
         if ($items.Count -eq 0) { Write-Warning "レビュー記録が見つかりません: $p"; continue }
         foreach ($item in $items) {
             if ($item.PSIsContainer) {
-                if (@(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.xls[xmb]?$' -and -not $_.Name.StartsWith('~$') }).Count -gt 0) { $logExcel.Add($item.FullName) }
-                foreach ($c in @(Get-ChildItem -LiteralPath $item.FullName -File -Filter '*.csv' -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue)) { $logCsv.Add($c) }
+                if (@(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse | Where-Object { $_.Extension -match '^\.xls[xmb]?$' -and -not $_.Name.StartsWith('~$') }).Count -gt 0) { $logExcel.Add($item.FullName) }
+                foreach ($c in @(Get-FolderFile $item.FullName -Filter '*.csv' -NoRecurse:$NoRecurse)) { $logCsv.Add($c) }
             }
             elseif ($item.Extension -eq '.csv') { $logCsv.Add($item) }
             else { $logExcel.Add([System.Management.Automation.WildcardPattern]::Escape($item.FullName)) }
@@ -473,7 +473,7 @@ if ($DesignPath) {
     foreach ($p in $DesignPath) {
         foreach ($item in @(Get-PathItem $p)) {
             $files = @($item)
-            if ($item.PSIsContainer) { $files = @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue) }
+            if ($item.PSIsContainer) { $files = @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse) }
             foreach ($f in $files) {
                 if ($f.Extension -notmatch '^\.xls[xmb]?$' -or $f.Name.StartsWith('~$')) { continue }
                 if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }

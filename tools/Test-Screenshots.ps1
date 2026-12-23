@@ -54,7 +54,7 @@ function Get-ExcelFilePaths {
         $items = @(Get-PathItem $p)
         if ($items.Count -eq 0) { Write-Warning "${What}が見つかりません: $p"; continue }
         foreach ($item in $items) {
-            if ($item.PSIsContainer) { $files = @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue | Sort-Object FullName) }
+            if ($item.PSIsContainer) { $files = @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse | Sort-Object FullName) }
             else { $files = @($item) }
             foreach ($f in $files) {
                 $ext = $f.Extension.ToLowerInvariant()

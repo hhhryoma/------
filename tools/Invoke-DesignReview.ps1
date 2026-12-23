@@ -279,7 +279,7 @@ function Find-BaselineFiles {
         $found = @($item)
         $root = [System.IO.Path]::GetDirectoryName($item.FullName)
         if ($item.PSIsContainer) {
-            $found = @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue)
+            $found = @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse)
             $root = $item.FullName.TrimEnd('\', '/')
         }
         foreach ($o in $found) {

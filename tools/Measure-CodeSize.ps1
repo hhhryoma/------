@@ -42,7 +42,7 @@ function Get-SourceFiles {
         return $result
     }
     $rootPath = $rootItem.FullName.TrimEnd('\', '/')
-    foreach ($f in @(Get-ChildItem -LiteralPath $rootPath -File -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName)) {
+    foreach ($f in @(Get-FolderFile $rootPath | Sort-Object FullName)) {
         if (-not (Get-SourceLanguage $f.Extension)) { continue }
         $rel = $f.FullName.Substring($rootPath.Length).TrimStart('\', '/')
         $excluded = Get-ExcludedSourceFolder $rel $Exclude
