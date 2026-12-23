@@ -35,6 +35,7 @@
 | [Reset-ExcelView.ps1](#reset-excelviewps1) | 開いたときに先頭シートの A1 が倍率 100% で表示される状態に、一括で直す（Excel 不要） |
 | [Merge-Excel.ps1](#merge-excelps1) | 複数の Excel のシートを、書式・図形・画像ごと 1 つのブックにまとめる。目次に、シートごとの元のファイル・元のシート・更新日時・元の場所を残す |
 | [Join-ExcelTable.ps1](#join-exceltableps1) | 複数の Excel に分かれた同じ形の一覧（課題一覧・指摘一覧など）の行を、元のファイル・シート・行の列を付けて 1 つの表につなげる |
+| [Copy-ListedFile.ps1](#copy-listedfileps1) | ファイル名の一覧（Excel・CSV・テキスト）にあるファイルを、OneDrive で同期した SharePoint のフォルダや共有フォルダから探して、まとめてコピーする（ダウンロードする） |
 | [Export-ExcelToPdf.ps1](#export-exceltopdfps1) | フォルダ配下の Excel を PDF に一括出力し、ページ数を数える |
 | [New-DocumentRegister.ps1](#new-documentregisterps1) | フォルダの成果物の表紙と改訂履歴から、文書番号・文書名・版数・更新日・最新の改訂の一覧（成果物一覧）を作り、古い版・版数の食い違い・未提出を見つける（Excel 不要） |
 | [New-TestSpecDraft.ps1](#new-testspecdraftps1) | 画面設計書（画面項目定義・イベント定義）とコード定義書・メッセージ一覧から、必須・桁数の境界・型・入力チェック・コード値・イベントのテストケースの下書きを、メッセージの文言付きで作る（Excel 不要） |
@@ -68,7 +69,7 @@
 
 **`tools` フォルダはまとめて配置してください。** 各スクリプトは同じフォルダの `ExcelTools.psm1`（Excel ファイルを読み書きする共通部品）を使います。
 `New-DesignDocument.ps1` は `Search-Excel.ps1` と `Replace-Excel.ps1` も使います。`Start-ExcelTools.ps1` は `ExcelToolsGui.psm1`・`gui\ツールの一覧.psd1` と各ツールを使います。
-`Test-ExcelDeliverable.ps1`・`Test-ExcelTerms.ps1`・`Join-ExcelTable.ps1`・`New-GlossaryDraft.ps1`・`Measure-Progress.ps1`・`Measure-ReviewQuality.ps1`・`Measure-TestQuality.ps1`・`Test-TestSpec.ps1`・`Test-TestEvidence.ps1`・`Measure-DefectRemoval.ps1`・`Compare-ReviewFindings.ps1`・`Find-SimilarDefects.ps1`・`Test-DesignConsistency.ps1`・`Test-ScreenNumbers.ps1`・`Test-Screenshots.ps1`・`Test-Traceability.ps1`・`Invoke-QualityAnalysis.ps1`・`Export-TableDdl.ps1`・`Export-DesignDiagram.ps1`・`New-TestData.ps1`・`Test-CodeTrace.ps1`・`Measure-DesignSize.ps1`・`Reset-ExcelView.ps1`・`Compare-Excel.ps1`・`Export-ExcelToMarkdown.ps1`・`Invoke-DesignReview.ps1`・`New-DocumentRegister.ps1` は `Search-Excel.ps1` も使い、`Reset-ExcelView.ps1` は `Test-ExcelDeliverable.ps1` も使います。`Select-RegressionTests.ps1`・`Compare-SharePointVersion.ps1` は `Compare-Excel.ps1` を、`New-WeeklyReport.ps1`・`Measure-Effort.ps1` は `Measure-Progress.ps1` と `Search-Excel.ps1` を、`New-WbsDraft.ps1` は `Measure-DesignSize.ps1` と `Search-Excel.ps1` を、`Export-ActionItems.ps1` は `Search-Excel.ps1` を、`New-TestSpecDraft.ps1` は `Search-Excel.ps1` を、`Invoke-SendTo.ps1` は各ツールと `Install-ExcelTools.ps1`（更新の確認）を、`Install-ExcelTools.ps1` は `Install-SendTo.ps1` を、`Measure-ReviewEffectiveness.ps1` は `Measure-ReviewQuality.ps1` を、`New-QualityReport.ps1` は品質の各ツールを呼び出します。
+`Test-ExcelDeliverable.ps1`・`Test-ExcelTerms.ps1`・`Join-ExcelTable.ps1`・`Copy-ListedFile.ps1`・`New-GlossaryDraft.ps1`・`Measure-Progress.ps1`・`Measure-ReviewQuality.ps1`・`Measure-TestQuality.ps1`・`Test-TestSpec.ps1`・`Test-TestEvidence.ps1`・`Measure-DefectRemoval.ps1`・`Compare-ReviewFindings.ps1`・`Find-SimilarDefects.ps1`・`Test-DesignConsistency.ps1`・`Test-ScreenNumbers.ps1`・`Test-Screenshots.ps1`・`Test-Traceability.ps1`・`Invoke-QualityAnalysis.ps1`・`Export-TableDdl.ps1`・`Export-DesignDiagram.ps1`・`New-TestData.ps1`・`Test-CodeTrace.ps1`・`Measure-DesignSize.ps1`・`Reset-ExcelView.ps1`・`Compare-Excel.ps1`・`Export-ExcelToMarkdown.ps1`・`Invoke-DesignReview.ps1`・`New-DocumentRegister.ps1` は `Search-Excel.ps1` も使い、`Reset-ExcelView.ps1` は `Test-ExcelDeliverable.ps1` も使います。`Select-RegressionTests.ps1`・`Compare-SharePointVersion.ps1` は `Compare-Excel.ps1` を、`New-WeeklyReport.ps1`・`Measure-Effort.ps1` は `Measure-Progress.ps1` と `Search-Excel.ps1` を、`New-WbsDraft.ps1` は `Measure-DesignSize.ps1` と `Search-Excel.ps1` を、`Export-ActionItems.ps1` は `Search-Excel.ps1` を、`New-TestSpecDraft.ps1` は `Search-Excel.ps1` を、`Invoke-SendTo.ps1` は各ツールと `Install-ExcelTools.ps1`（更新の確認）を、`Install-ExcelTools.ps1` は `Install-SendTo.ps1` を、`Measure-ReviewEffectiveness.ps1` は `Measure-ReviewQuality.ps1` を、`New-QualityReport.ps1` は品質の各ツールを呼び出します。
 
 ## 設計書を読むツールが読まないもの
 
@@ -4117,6 +4118,72 @@ AI の下書きです。会議の前に、事実と合っているかを確か�
 | `-SkipHiddenSheets` | 非表示のシートを読まない |
 | `-NoRecurse` | フォルダを指定したとき、サブフォルダを見ない |
 | `-NoExcel` | Excel を起動しない（.xls・.xlsb は読まない） |
+
+## Copy-ListedFile.ps1
+
+**ファイル名の一覧（Excel・CSV・テキスト）にあるファイルを、フォルダから探して、まとめてコピー**します。SharePoint のファイルをまとめてダウンロードするとき、納品するファイルだけを集めるときに使います。元のファイルは変えません。
+
+```powershell
+# OneDrive で同期した SharePoint のフォルダから、一覧にあるファイルを D:\取り出し にダウンロードする
+.\Copy-ListedFile.ps1 D:\一覧.xlsx "C:\Users\自分\会社名\受注システム - ドキュメント" D:\取り出し
+
+.\Copy-ListedFile.ps1 D:\一覧.xlsx D:\設計書 D:\取り出し -WhatIf                                # コピーせずに、見つかるかだけを確かめる
+.\Copy-ListedFile.ps1 D:\納品物.csv D:\設計書, D:\報告書 D:\納品 -KeepFolder -OutXlsx D:\結果.xlsx   # フォルダの分け方を残し、結果の一覧も保存する
+```
+
+![一覧にある 5 つのファイルのうち、見つかった 4 つが 1 つのフォルダに集まり、見つからない 1 つは似た名前が分かる](gui/images/copy-listedfile.png)
+
+### SharePoint から取り出すとき
+
+1. ブラウザーで SharePoint のドキュメントライブラリを開き、「同期」を押します（はじめの 1 回だけ）
+2. エクスプローラーにできたフォルダ（「会社名」の下の「サイト名 - ドキュメント」）を `-Path` に指定します
+
+- まだパソコンに無いファイル（雲のマーク）は、コピーするときに OneDrive がダウンロードします。ツールが SharePoint に直接つなぐことはないので、アプリの登録や管理者の申請は要りません
+- SharePoint の URL（`https://…`）は `-Path` に指定できません。「同期」が使えないサイトからは取り出せません
+- 保存先は、同期しているフォルダの外にしてください。中にすると、コピーしたファイルも SharePoint に上がります（探すフォルダの中を指定したときは、警告で知らせます）
+
+### 一覧の書き方
+
+| 書き方 | 探し方 |
+| --- | --- |
+| `画面設計書.xlsx` | 同じ名前のファイル。大文字・小文字は区別しない |
+| `画面設計書` | 拡張子を除いた名前が同じファイル。`.xlsx` と `.pdf` のように拡張子が違うものがあれば、全部 |
+| `画面設計書_*.xlsx` | `*` は何文字でも、`?` は 1 文字。当てはまるファイル全部 |
+| `設計\画面設計書.xlsx`、SharePoint の URL | 同じ名前のファイルが複数あるときは、フォルダも合うもの。共有リンク（`/:x:/s/…`）は、名前が分からないので使えない |
+
+- 「ファイル名」「名前」「成果物名」「文書名」などの見出しの列を読みます。ほかの見出しの列なら `-Column` で指定します。見出しの無い一覧は、列が 1 つか、`.xlsx` などの付いた名前の列が 1 つだけのときに読めます
+- 「フォルダ」「パス」「格納先」などの列があれば、同じ名前のファイルが複数あるときに、どれかを決めるために使います。SharePoint の「Excel にエクスポート」で作った一覧（「名前」「パス」の列）も、そのまま使えます
+- 「※」で始まる行は読みません。1 つのセルに改行で並べた名前は、1 つずつ探します
+
+### コピーしないもの
+
+次のものはコピーせず、画面と `-OutXlsx` の「備考」で知らせます。
+
+| 結果 | 意味と直し方 |
+| --- | --- |
+| 見つからない | 探すフォルダに無い。全角・半角や、後ろに付いた版数（`_v1.1` など）だけが違うファイルがあれば、「似た名前」に出る |
+| 同じ名前が複数ある | 別々のフォルダに同じ名前のファイルがある。一覧にフォルダも書くか、`-KeepFolder` で全部コピーする |
+| 上書きしていない | 保存先に、同じ名前で中身の違うファイルがある。`-Overwrite` を付けると上書きする |
+| コピーできない | 読めない、ダウンロードできないなど。理由を「備考」に書く |
+
+- 保存先にある同じファイル（大きさと更新日時が同じもの）は「保存済み」とし、コピーし直しません。途中で止まっても、もう一度実行すれば残りだけをコピーします
+- コピーしたファイルの更新日時は、元のファイルと同じにします
+- 一覧に書いたフォルダとは違う場所に 1 つだけあったときは、コピーして「備考」で知らせます
+
+### 主なパラメーター
+
+| パラメーター | 説明 |
+| --- | --- |
+| `-ListPath` | ファイル名の一覧（.xlsx・.xlsm・.xls・.xlsb・.csv・.txt）。テキストは 1 行に 1 つ |
+| `-Path` | ファイルを探すフォルダ（複数・ワイルドカード可）。サブフォルダも探す |
+| `-OutDir` | コピーしたファイルの保存先のフォルダ。無ければ作る |
+| `-Column` | 一覧のファイル名の列の見出し（省略すると「ファイル名」などを探す） |
+| `-KeepFolder` | 元のフォルダの分け方のまま保存する。同じ名前のファイルが複数あれば、全部コピーする |
+| `-Overwrite` | 保存先に同じ名前で中身の違うファイルがあれば、上書きする |
+| `-OutXlsx` | 結果の一覧を xlsx に保存する（コピーしたファイルへのリンク付き） |
+| `-NoRecurse` | サブフォルダを探さない |
+| `-NoExcel` | Excel を起動しない（一覧が .xls・.xlsb のときは読めない） |
+| `-WhatIf` | コピーせずに、見つかるかどうかだけを確かめる |
 
 ## Export-ExcelToPdf.ps1
 
