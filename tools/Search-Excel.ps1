@@ -711,7 +711,7 @@ function Search-SheetComments {
     $threadedCells = @{}
 
     foreach ($rel in @($Rels | Where-Object { $_.Kind -eq 'threadedComment' })) {
-        $doc = Read-PartXml -Package $Package -PartName $rel.Target
+        $doc = Read-PartXml -Package $Package -PartName $rel.Target -KeepSpace
         if ($null -eq $doc) { continue }
         foreach ($tc in $doc.SelectNodes("//*[local-name()='threadedComment']")) {
             $cell = $tc.GetAttribute('ref')
@@ -724,7 +724,7 @@ function Search-SheetComments {
     }
 
     foreach ($rel in @($Rels | Where-Object { $_.Kind -eq 'comments' })) {
-        $doc = Read-PartXml -Package $Package -PartName $rel.Target
+        $doc = Read-PartXml -Package $Package -PartName $rel.Target -KeepSpace
         if ($null -eq $doc) { continue }
 
         $authors = @($doc.SelectNodes("//*[local-name()='authors']/*[local-name()='author']") | ForEach-Object { $_.InnerText })
@@ -780,14 +780,14 @@ function Get-GraphicFrameTexts {
         $id = Get-RelationshipIdAttribute $chartRef
         $rel = @($DrawingRels | Where-Object { $_.Id -eq $id })[0]
         if ($null -eq $rel) { return ,$texts }
-        $doc = Read-PartXml -Package $Package -PartName $rel.Target
+        $doc = Read-PartXml -Package $Package -PartName $rel.Target -KeepSpace
         if ($null -eq $doc) { return ,$texts }
         # c:rich は書き込んだ文字（c:txPr は書式だけ）。系列名は c:tx の直下の c:v、chartEx は cx:f の無い cx:txData の cx:v が書き込んだ文字
         foreach ($n in $doc.SelectNodes("//*[local-name()='rich'] | //*[local-name()='ser']/*[local-name()='tx']/*[local-name()='v'] | //*[local-name()='txData'][not(*[local-name()='f'])]/*[local-name()='v']")) {
             if ($n.LocalName -eq 'rich') { & $add (Get-TextBodyText $n) } else { & $add $n.InnerText }
         }
         foreach ($u in @((Get-PartRelationships -Package $Package -PartName $rel.Target) | Where-Object { $_.Kind -eq 'chartUserShapes' })) {
-            $userDoc = Read-PartXml -Package $Package -PartName $u.Target
+            $userDoc = Read-PartXml -Package $Package -PartName $u.Target -KeepSpace
             if ($null -eq $userDoc) { continue }
             foreach ($body in $userDoc.SelectNodes("//*[local-name()='sp']/*[local-name()='txBody']")) { & $add (Get-TextBodyText $body) }
         }
@@ -800,7 +800,7 @@ function Get-GraphicFrameTexts {
         foreach ($a in $relIds.Attributes) { if ($a.LocalName -eq 'dm') { $dataId = $a.Value } }
         $rel = @($DrawingRels | Where-Object { $_.Id -eq $dataId })[0]
         if ($null -eq $rel) { return ,$texts }
-        $doc = Read-PartXml -Package $Package -PartName $rel.Target
+        $doc = Read-PartXml -Package $Package -PartName $rel.Target -KeepSpace
         if ($null -eq $doc) { return ,$texts }
         foreach ($t in $doc.SelectNodes("//*[local-name()='pt']/*[local-name()='t']")) { & $add (Get-TextBodyText $t) }
     }
@@ -814,7 +814,7 @@ function Search-SheetShapes {
     param($Package, $Rels, [string] $SheetName)
 
     foreach ($rel in @($Rels | Where-Object { $_.Kind -eq 'drawing' })) {
-        $doc = Read-PartXml -Package $Package -PartName $rel.Target
+        $doc = Read-PartXml -Package $Package -PartName $rel.Target -KeepSpace
         if ($null -eq $doc) { continue }
         $drawingRels = $null
 
@@ -826,7 +826,7 @@ function Search-SheetShapes {
                 $body = $node.SelectSingleNode("*[local-name()='txBody']")
                 if ($null -eq $body) { continue }
                 $text = Get-TextBodyText $body
-                if (-not (Test-ShapeTextMatch $text)) { continue }
+                if (-not $text.Trim([char[]]" `t`r`n") -or -not (Test-ShapeTextMatch $text)) { continue }   # 空白だけの図形は出さない
                 $nv = $node.SelectSingleNode("*[local-name()='nvSpPr']/*[local-name()='cNvPr']")
             }
             else {
@@ -1455,7 +1455,7 @@ foreach ($p in $Path) {
     foreach ($item in $items) {
         if ($item.PSIsContainer) {
             $root  = $item.FullName.TrimEnd('\', '/')
-            $found = Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue
+            $found = Get-FolderFile $item.FullName -NoRecurse:$NoRecurse
         }
         else {
             $root  = [System.IO.Path]::GetDirectoryName($item.FullName)

@@ -931,6 +931,7 @@ function Get-ReplacePlan {
 
         # ---- シートごと: セル内の文字列・共有文字列の付け替え・数式、コメント、図形
         $formulaChanged = $false
+        $valueChanged = $items.Count -gt 0
         foreach ($sh in $sheets) {
             if (-not $sh.Included) { continue }
             if ($sh.IsChart) {
@@ -966,7 +967,7 @@ function Get-ReplacePlan {
                         }
                         elseif ($is -and (Test-RichTextMatch $is)) {
                             $res = Invoke-RichTextReplace $is
-                            if ($res) { $items.Add((New-ReplaceItem $sh.Name $ref '値' $res[0] $res[1])); $edited = $true }
+                            if ($res) { $items.Add((New-ReplaceItem $sh.Name $ref '値' $res[0] $res[1])); $edited = $true; $valueChanged = $true }
                         }
                     }
                     if ($wantFormula) {
@@ -1024,8 +1025,13 @@ function Get-ReplacePlan {
             if ($wantShape) { foreach ($it in (Update-SheetShapes $pkg $rels $sh.Name $changes)) { $items.Add($it) } }
         }
 
-        # ---- 数式を変えたら、開いたときに再計算させる（保存されている計算結果は古いため）
-        if ($formulaChanged) {
+        # ---- 数式を変えたとき・数式のあるブックでセルの文字を変えたときは、開いたときに再計算させる。
+        #      保存されている計算結果は古く、指定しないと、置換したセルを参照する数式（=表紙!C3 など）が古い文字のまま表示されるため
+        $recalculate = $formulaChanged
+        if (-not $recalculate -and $valueChanged) {
+            foreach ($sh in $sheets) { if (-not $sh.IsChart -and (Get-SheetText $pkg $sh) -match '<(\w+:)?f[ />]') { $recalculate = $true; break } }
+        }
+        if ($recalculate) {
             $entry = Get-PackageEntry -Package $pkg -PartName $wbPart
             $sr = New-Object System.IO.StreamReader($entry.Open())
             try { $wbXml = $sr.ReadToEnd() } finally { $sr.Dispose() }
@@ -1095,7 +1101,7 @@ foreach ($p in $Path) {
     foreach ($item in $found) {
         if ($item.PSIsContainer) {
             $root = $item.FullName.TrimEnd('\', '/')
-            $list = Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue
+            $list = Get-FolderFile $item.FullName -NoRecurse:$NoRecurse
         }
         else {
             $root = [System.IO.Path]::GetDirectoryName($item.FullName)
@@ -1277,6 +1283,7 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #     置換後の文字の一部として一致した箇所は置換しません（「ユーザ」→「ユーザー」を何度実行しても「ユーザーー」にならない）。
 #     -ListPath で、CSV の置換リストに沿って複数の置換をまとめて行えます。
 #     書き換えるのは置換した文字を含むパーツだけで、ほかの部分はそのままです。
+#     数式のあるブックは、開いたときに再計算されるようにします（置換したセルを参照する数式が、古い文字のまま表示されないように）。
 #
 #     読み取り専用のファイル、パスワード付きのファイルは書き換えません。Excel で開いているファイルは失敗として知らせます。
 #     確認を待つあいだなどにファイルが更新されたとき（ほかの人の保存や OneDrive・SharePoint の同期）も、書き換えずに失敗として知らせます。

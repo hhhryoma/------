@@ -136,13 +136,15 @@ function New-PartXmlReader {
 }
 
 function Read-PartXml {
-    param($Package, [string] $PartName)
+    #     KeepSpace: 空白だけの要素（図形の文字の <a:t> </a:t> など）の空白も残す。付けないと空の要素になる
+    param($Package, [string] $PartName, [switch] $KeepSpace)
 
     $reader = New-PartXmlReader -Package $Package -PartName $PartName
     if ($null -eq $reader) { return $null }
     try {
         $doc = New-Object System.Xml.XmlDocument
         $doc.XmlResolver = $null
+        $doc.PreserveWhitespace = [bool]$KeepSpace
         $doc.Load($reader)
         return $doc
     }
@@ -3018,6 +3020,20 @@ function Get-DesignPhase {
     return ''
 }
 
+function Get-FolderFile {
+    #     フォルダの中のファイル。開けないフォルダ（アクセス権が無い・パスが長すぎるなど）があれば、その中のファイルを見ていないことを警告で知らせる
+    param([string] $Folder, [switch] $NoRecurse)
+    $problems = @()
+    Get-ChildItem -LiteralPath $Folder -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue -ErrorVariable problems
+    $shown = 0
+    foreach ($e in $problems) {
+        if ($shown -ge 10) { Write-Warning ('開けないフォルダが、ほかに {0} か所あります' -f ($problems.Count - $shown)); break }
+        $place = [string]$e.TargetObject
+        if (-not $place) { $place = $Folder }
+        Write-Warning ('開けないため、中のファイルを見ていません: {0} : {1}' -f $place, $e.Exception.Message)
+        $shown++
+    }
+}
 function Get-PathItem {
     #     引数のパスのファイル・フォルダ。その名前のものがあればそれ（「設計書[旧].xlsx」のように [ ] を含む名前のため）、
     #     無ければワイルドカード（*.xlsx など）として探す。見つからなければ空
