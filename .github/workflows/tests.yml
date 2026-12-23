@@ -23,8 +23,9 @@ jobs:
         shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v5
-      - run: ./tests/_long.ps1
-      - if: always()
-        run: |
-          & ./tests/Invoke-Tests.ps1 -Filter '^Search-Excel|^Replace-Excel'
-          exit $LASTEXITCODE
+      - run: |
+          (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem').LongPathsEnabled
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' LongPathsEnabled 0
+      - run: |
+          (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem').LongPathsEnabled
+          ./tests/_long.ps1

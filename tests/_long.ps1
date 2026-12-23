@@ -17,3 +17,8 @@ foreach ($d in $root, 'C:\lp2') {
   $o | Where-Object { $_ -is [Management.Automation.InformationRecord] } | ForEach-Object { 'HOST ' + $_ }
   ($o | Where-Object { $_.PSObject.Properties['Location'] } | Group-Object File | ForEach-Object { 'HIT ' + $_.Count + ' len=' + $_.Name.Length }) 
 }
+
+"== replace"
+$o = @(& (Join-Path $PSScriptRoot '..\tools\Replace-Excel.ps1') '.' 'x' 'C:\lp2' -Target Value -WhatIf 6>&1 3>&1)
+$o | Where-Object { $_ -is [Management.Automation.WarningRecord] } | ForEach-Object { 'WARN ' + $_ }
+$o | Where-Object { $_.PSObject.Properties['Result'] } | Group-Object Result | ForEach-Object { 'HIT ' + $_.Count + ' ' + $_.Name + ' ' + $_.Group[0].Detail }
