@@ -152,7 +152,7 @@ foreach ($p in $Path) {
     if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
     foreach ($item in $items) {
         $files = @($item)
-        if ($item.PSIsContainer) { $files = @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue) }
+        if ($item.PSIsContainer) { $files = @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse) }
         foreach ($f in $files) {
             if ($f.Name.StartsWith('~$')) { continue }
             if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }

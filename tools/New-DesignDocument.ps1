@@ -536,7 +536,7 @@ foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
     if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
     foreach ($item in $items) {
-        if ($item.PSIsContainer) { $found = @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue) } else { $found = @($item) }
+        if ($item.PSIsContainer) { $found = @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse) } else { $found = @($item) }
         foreach ($f in $found) { if (@('.xlsx', '.xlsm') -contains $f.Extension.ToLowerInvariant() -and -not $f.Name.StartsWith('~$')) { $files.Add($f) } }
     }
 }

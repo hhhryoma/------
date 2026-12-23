@@ -2,6 +2,54 @@
 
 Import-Module (Join-Path $script:ToolsDir 'ExcelTools.psm1') -Force -DisableNameChecking
 
+Test-Case 'ExcelTools: フォルダの中を読むツールは、開けないフォルダを黙って飛ばさない（Get-FolderFile を使うか、自分で知らせる）' {
+    $silent = New-Object System.Collections.Generic.List[string]
+    foreach ($file in @(Get-ChildItem -LiteralPath $script:ToolsDir -File | Where-Object { @('.ps1', '.psm1') -contains $_.Extension })) {
+        $n = 0
+        foreach ($l in [System.IO.File]::ReadAllLines($file.FullName)) {
+            $n++
+            if ($l -match 'Get-ChildItem .*-Recurse.*-ErrorAction SilentlyContinue' -and $l -notmatch '-ErrorVariable') { $silent.Add(('{0}:{1}' -f $file.Name, $n)) }
+        }
+    }
+    # 旧・新の順を決めるだけで、読んだファイルを比べる・数えるわけではないところ（Get-OldNewOrder）
+    Assert-Equal 1 @($silent | Where-Object { $_ -like 'ExcelTools.psm1:*' }).Count ($silent -join ', ')
+    Assert-Equal @() @($silent | Where-Object { $_ -notlike 'ExcelTools.psm1:*' })
+}
+
+Test-Case 'ExcelTools: 開けないフォルダがあれば、チェック・書き出し・集計のツールも、中のファイルを見ていないことを 1 回だけ知らせる' {
+    # 管理者（root）はどのフォルダも開けるので、確かめられない
+    if (-not $script:OnWindows -and (& id -u) -eq '0') { return }
+    $dir = New-TestDir
+    foreach ($n in '開ける', '開けない') {
+        New-Item -ItemType Directory -Path (Join-Path $dir $n) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $script:Fixtures 'deliverable/bad.xlsx') -Destination (Join-Path (Join-Path $dir $n) "$n.xlsx")
+    }
+    $closed = Join-Path $dir '開けない'
+    $out = New-TestDir
+    $runs = [ordered]@{
+        'Test-ExcelDeliverable.ps1'   = @{ Path = $dir }
+        'Reset-ExcelView.ps1'         = @{ Path = $dir; WhatIf = $true }
+        'Export-ExcelToMarkdown.ps1'  = @{ Path = $dir; OutDir = $out; NoExcel = $true }
+        'New-DocumentRegister.ps1'    = @{ Path = $dir }
+        'Export-ActionItems.ps1'      = @{ Path = $dir }
+        'Test-ExcelEstimate.ps1'      = @{ Path = $dir }
+        'Test-DesignConsistency.ps1'  = @{ Path = $dir }
+    }
+    if ($script:OnWindows) { & icacls $closed /deny '*S-1-1-0:(RD)' | Out-Null } else { & chmod 000 $closed }
+    try {
+        $counts = foreach ($tool in $runs.Keys) {
+            $a = $runs[$tool]
+            # 対象の表が無いなどで止まるツールでも、止まる前の警告を見る
+            $all = New-Object System.Collections.Generic.List[object]
+            try { & (Join-Path $script:ToolsDir $tool) @a 6>$null 3>&1 | ForEach-Object { $all.Add($_) } } catch { }
+            $lines = @($all | Where-Object { $_ -is [System.Management.Automation.WarningRecord] -and "$_" -match '開けないため、中のファイルを見ていません: .*開けない' })
+            '{0}={1}' -f $tool, $lines.Count
+        }
+    }
+    finally { if ($script:OnWindows) { & icacls $closed /remove:d '*S-1-1-0' | Out-Null } else { & chmod 755 $closed } }
+    Assert-Equal @($runs.Keys | ForEach-Object { "$_=1" }) $counts
+}
+
 Test-Case 'ExcelTools: Group-InOrder は、まとまりを最初に出てきた順に返す（PowerShell の版によらない）' {
     $items = @(
         [pscustomobject]@{ Process = '結合テスト'; No = 1 },

@@ -144,7 +144,7 @@ foreach ($p in $SourcePath) {
     foreach ($item in $items) {
         $root = $item.FullName
         $list = @($item)
-        if ($item.PSIsContainer) { $list = @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue) }
+        if ($item.PSIsContainer) { $list = @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse) }
         else { $root = $item.DirectoryName }
         foreach ($f in $list) {
             $language = Get-SourceLanguage $f.Extension
