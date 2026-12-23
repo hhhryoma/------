@@ -613,6 +613,24 @@
             }
         }
         @{
+            Id = 'ReqImpact'; Label = '要件の変更から、見直すものを選ぶ'; Group = 'テスト'; Tool = 'Select-RequirementImpact.ps1'
+            Summary = '要件一覧の旧版と新版を比べて、直す設計書と見直すテストを選びます。'
+            Image = 'select-requirementimpact.png'
+            Main = @('Old', 'New', 'DesignPath', 'TestPath', 'OutXlsx')
+            Labels = @{ Old = '旧版の要件一覧'; New = '新版の要件一覧'; DesignPath = '設計書のフォルダ'; TestPath = 'テスト仕様書のフォルダ'; OutXlsx = '結果の保存先' }
+            Notes = @{
+                Old = '「要件ID」「要件名」の列がある Excel か CSV を入れます。'
+                New = '新しい版の要件一覧を入れます。'
+                DesignPath = 'この中から、直す設計書を選びます。基本設計書も詳細設計書も、いくつでも入れられます。'
+                TestPath = '無くてもかまいません。入れると、見直すテストケースも選びます。'
+                OutXlsx = ''
+            }
+            Output = @('OutXlsx'); OutputName = '要件の変更の影響'; Keywords = '仕様変更 改修 影響調査 要件ID 変更管理 トレーサビリティ 基本設計書 詳細設計書 テストケース 差分'
+            Details = @{
+                Headers = 'テスト仕様書の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの test-quality フォルダの「見出し.csv」を写して直したものを入れます。'
+            }
+        }
+        @{
             Id = 'Regression'; Label = '再テストするケースを選ぶ'; Group = 'テスト'; Tool = 'Select-RegressionTests.ps1'
             Summary = '設計書の変わったところから、もう一度テストするケースを選びます。'
             Image = 'select-regressiontests.png'

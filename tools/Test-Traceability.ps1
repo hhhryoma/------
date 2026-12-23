@@ -45,9 +45,6 @@ $testHeaders = @('No', 'No.', '項番', 'テストID', 'テストNo', 'ケース
 $testIdHeaders = @('テストID', 'テストケースID', 'ケースID', 'テストNo', 'テストケースNo', 'ケースNo', 'テスト番号', 'ケース番号', '項番', 'No', 'No.')
 # テスト仕様書の結果の列の見出し。結果が対象外（削除・欠番など）の行は、テストとみなさない
 $resultHeaders = @('結果', 'テスト結果', '実施結果', '判定', '合否', '確認結果', '試験結果')
-# 要件一覧の見出し（ID は前のものほど詳しい）
-$requirementIdHeaders = @('要件ID', '要件No', '要求ID', '要求No', '要件番号', '要求番号', 'ID', 'No')
-$requirementNameHeaders = @('要件名', '要件', '要求名', '要求', '要件内容', '要求内容', '機能要件', '内容', '概要')
 
 # ---------------------------------------------------------------- ルール
 
@@ -135,59 +132,14 @@ function Format-Place {
 # ---------------------------------------------------------------- 要件一覧を読む
 
 
-$requirements = [ordered]@{}   # 要件 ID のキー → @{ Id; Name; Place }
+$requirements = [ordered]@{}   # 要件 ID のキー → @{ Id; Name; Place }（Read-RequirementList）
 $requirementFiles = $null
 if ($Requirement) {
     $requirementFiles = Get-FilePaths $Requirement
-    $idLabels = @($requirementIdHeaders | ForEach-Object { ConvertTo-Label $_ })
-    $nameLabels = @($requirementNameHeaders | ForEach-Object { ConvertTo-Label $_ })
     $excelPaths = @($requirementFiles | Where-Object { $_ -match '\.xls[xmb]?$' -and -not ([System.IO.Path]::GetFileName($_)).StartsWith('~$') } | ForEach-Object { [System.Management.Automation.WildcardPattern]::Escape($_) })
-    if ($excelPaths.Count -gt 0) {
-        foreach ($book in (Read-Books $excelPaths $null).Values) {
-            $found = $false
-            foreach ($sheetName in $book.Sheets.Keys) {
-                $grid = $book.Sheets[$sheetName]
-                # 要件 ID と要件名の見出しがある行のうち、ID の見出しがいちばん詳しい行（2 行の見出しの「No | 要件」の下の「ID | 内容」など）
-                $idLabel = $null; $nameLabel = $null
-                foreach ($row in $grid.Rows) {
-                    $labels = @($grid.Labels[$row].Values)
-                    $rowIdLabel = @($idLabels | Where-Object { $labels -contains $_ })[0]
-                    $rowNameLabel = @($nameLabels | Where-Object { $labels -contains $_ })[0]
-                    if ($rowIdLabel -and $rowNameLabel -and (-not $idLabel -or [Array]::IndexOf($idLabels, $rowIdLabel) -lt [Array]::IndexOf($idLabels, $idLabel))) { $idLabel = $rowIdLabel; $nameLabel = $rowNameLabel }
-                }
-                if (-not $idLabel) { continue }
-                foreach ($t in (Find-DesignTables $grid @($idLabel, $nameLabel) $idLabel)) {
-                    # ID が数字だけの表（改訂履歴の No など。行の番号で、要件 ID ではない）は読まない
-                    if (@($t.Rows | Where-Object { ([string]$_.Cells[$t.ColumnOf[$idLabel]]).Normalize($nfkc) -match '[A-Za-z]' }).Count -eq 0) { continue }
-                    $found = $true
-                    foreach ($dr in $t.Rows) {
-                        $id = ([string]$dr.Cells[$t.ColumnOf[$idLabel]]).Trim()
-                        $k = ConvertTo-Key $id
-                        if ($k -and -not $requirements.Contains($k)) { $requirements[$k] = [pscustomobject]@{ Id = $id; Name = ([string]$dr.Cells[$t.ColumnOf[$nameLabel]]).Trim(); Place = (New-Place $book $sheetName $dr.Row $t.ColumnOf[$idLabel]) } }
-                    }
-                }
-            }
-            if (-not $found) { Write-Warning ("{0}: 要件の表が見つかりません（要件ID と要件名の見出しがあり、ID が REQ-001 のように英字を含む表を探します）" -f $book.File) }
-        }
-    }
-    foreach ($csv in @($requirementFiles | Where-Object { $_ -match '\.csv$' })) {
-        $rows = Read-CsvFile $csv @() '要件一覧'
-        if ($rows.Count -eq 0) { continue }
-        $names = @($rows[0].PSObject.Properties | ForEach-Object { $_.Name })
-        # 見出しがいちばん詳しい列（No と要件ID があれば要件ID）
-        $idCol = @(foreach ($l in $idLabels) { $names | Where-Object { (ConvertTo-Label $_) -eq $l } })[0]
-        $nameCol = @(foreach ($l in $nameLabels) { $names | Where-Object { (ConvertTo-Label $_) -eq $l } })[0]
-        if (-not $idCol) { Write-Warning ("{0}: 要件 ID の列が見つかりません" -f [System.IO.Path]::GetFileName($csv)); continue }
-        $line = 1
-        foreach ($r in $rows) {
-            $line++
-            $id = ([string]$r.$idCol).Trim()
-            $k = ConvertTo-Key $id
-            $nameText = ''
-            if ($nameCol) { $nameText = ([string]$r.$nameCol).Trim() }
-            if ($k -and -not $requirements.Contains($k)) { $requirements[$k] = [pscustomobject]@{ Id = $id; Name = $nameText; Place = [pscustomobject]@{ File = [System.IO.Path]::GetFileName($csv); Path = $csv; Sheet = ''; Row = $line; Col = 0; Cell = '' } } }
-        }
-    }
+    $requirementBooks = $null
+    if ($excelPaths.Count -gt 0) { $requirementBooks = Read-Books $excelPaths $null }
+    $requirements = Read-RequirementList $requirementBooks @($requirementFiles | Where-Object { $_ -match '\.csv$' })
     if ($requirements.Count -eq 0) { Write-Warning '要件一覧から要件を読めませんでした（要件ID と要件名の見出しがある表を探します）' }
 }
 

@@ -43,6 +43,7 @@
 | [Test-TestEvidence.ps1](#test-testevidenceps1) | テストのエビデンス（画面のハードコピーなど）の抜け・空・同じ画像の使い回しと、結果の書き忘れを、テスト仕様書の結果と突き合わせて見つける（Excel 不要） |
 | [Test-Traceability.ps1](#test-traceabilityps1) | 要件一覧 → 設計書 → テスト仕様書のつながりと、設計の要素（画面・イベント・メッセージ・IF・帳票・バッチ）にテストがあるかを確かめる。テストの抜けを全件、機械で見つける（Excel 不要） |
 | [Test-CodeTrace.ps1](#test-codetraceps1) | 設計書のメッセージ・画面・テーブル（・カラム）の ID とソースコードを突き合わせ、ソースで使っていない ID と、ソースで使っているのに設計書に無い ID（書き間違い・設計書の直し忘れ）を見つける（Excel 不要） |
+| [Select-RequirementImpact.ps1](#select-requirementimpactps1) | 要件一覧の旧版と新版を比べ、変わった・増えた・無くなった要件から、見直す設計書とテストケースを選ぶ（Excel 不要） |
 | [Select-RegressionTests.ps1](#select-regressiontestsps1) | 設計書の旧版と新版の差分から、変更した項目・イベント・メッセージなどが出てくるテストケースを、再テストするケースとして選ぶ（改修の回帰テストの範囲決め。Excel 不要） |
 | [Find-SimilarDefects.ps1](#find-similardefectsps1) | 障害の箇所と同じ作り（型・入力チェック・処理・カラムの型など）の箇所を設計書から集め、横展開の候補の一覧を作る。候補の絞り込みは Copilot に頼める（Excel 不要） |
 
@@ -69,11 +70,11 @@
 
 **`tools` フォルダはまとめて配置してください。** 各スクリプトは同じフォルダの `ExcelTools.psm1`（Excel ファイルを読み書きする共通部品）を使います。
 `New-DesignDocument.ps1` は `Search-Excel.ps1` と `Replace-Excel.ps1` も使います。`Start-ExcelTools.ps1` は `ExcelToolsGui.psm1`・`gui\ツールの一覧.psd1` と各ツールを使います。
-`Test-ExcelDeliverable.ps1`・`Test-ExcelTerms.ps1`・`Join-ExcelTable.ps1`・`Copy-ListedFile.ps1`・`New-GlossaryDraft.ps1`・`Measure-Progress.ps1`・`Measure-ReviewQuality.ps1`・`Measure-TestQuality.ps1`・`Test-TestSpec.ps1`・`Test-TestEvidence.ps1`・`Measure-DefectRemoval.ps1`・`Compare-ReviewFindings.ps1`・`Find-SimilarDefects.ps1`・`Test-DesignConsistency.ps1`・`Test-ScreenNumbers.ps1`・`Test-Screenshots.ps1`・`Test-Traceability.ps1`・`Invoke-QualityAnalysis.ps1`・`Export-TableDdl.ps1`・`Export-DesignDiagram.ps1`・`New-TestData.ps1`・`Test-CodeTrace.ps1`・`Measure-DesignSize.ps1`・`Reset-ExcelView.ps1`・`Compare-Excel.ps1`・`Export-ExcelToMarkdown.ps1`・`Invoke-DesignReview.ps1`・`New-DocumentRegister.ps1` は `Search-Excel.ps1` も使い、`Reset-ExcelView.ps1` は `Test-ExcelDeliverable.ps1` も使います。`Select-RegressionTests.ps1`・`Compare-SharePointVersion.ps1` は `Compare-Excel.ps1` を、`New-WeeklyReport.ps1`・`Measure-Effort.ps1` は `Measure-Progress.ps1` と `Search-Excel.ps1` を、`New-WbsDraft.ps1` は `Measure-DesignSize.ps1` と `Search-Excel.ps1` を、`Export-ActionItems.ps1` は `Search-Excel.ps1` を、`New-TestSpecDraft.ps1` は `Search-Excel.ps1` を、`Invoke-SendTo.ps1` は各ツールと `Install-ExcelTools.ps1`（更新の確認）を、`Install-ExcelTools.ps1` は `Install-SendTo.ps1` を、`Measure-ReviewEffectiveness.ps1` は `Measure-ReviewQuality.ps1` を、`New-QualityReport.ps1` は品質の各ツールを呼び出します。
+`Test-ExcelDeliverable.ps1`・`Test-ExcelTerms.ps1`・`Join-ExcelTable.ps1`・`Copy-ListedFile.ps1`・`Select-RequirementImpact.ps1`・`New-GlossaryDraft.ps1`・`Measure-Progress.ps1`・`Measure-ReviewQuality.ps1`・`Measure-TestQuality.ps1`・`Test-TestSpec.ps1`・`Test-TestEvidence.ps1`・`Measure-DefectRemoval.ps1`・`Compare-ReviewFindings.ps1`・`Find-SimilarDefects.ps1`・`Test-DesignConsistency.ps1`・`Test-ScreenNumbers.ps1`・`Test-Screenshots.ps1`・`Test-Traceability.ps1`・`Invoke-QualityAnalysis.ps1`・`Export-TableDdl.ps1`・`Export-DesignDiagram.ps1`・`New-TestData.ps1`・`Test-CodeTrace.ps1`・`Measure-DesignSize.ps1`・`Reset-ExcelView.ps1`・`Compare-Excel.ps1`・`Export-ExcelToMarkdown.ps1`・`Invoke-DesignReview.ps1`・`New-DocumentRegister.ps1` は `Search-Excel.ps1` も使い、`Reset-ExcelView.ps1` は `Test-ExcelDeliverable.ps1` も使います。`Select-RegressionTests.ps1`・`Compare-SharePointVersion.ps1` は `Compare-Excel.ps1` を、`New-WeeklyReport.ps1`・`Measure-Effort.ps1` は `Measure-Progress.ps1` と `Search-Excel.ps1` を、`New-WbsDraft.ps1` は `Measure-DesignSize.ps1` と `Search-Excel.ps1` を、`Export-ActionItems.ps1` は `Search-Excel.ps1` を、`New-TestSpecDraft.ps1` は `Search-Excel.ps1` を、`Invoke-SendTo.ps1` は各ツールと `Install-ExcelTools.ps1`（更新の確認）を、`Install-ExcelTools.ps1` は `Install-SendTo.ps1` を、`Measure-ReviewEffectiveness.ps1` は `Measure-ReviewQuality.ps1` を、`New-QualityReport.ps1` は品質の各ツールを呼び出します。
 
 ## 設計書を読むツールが読まないもの
 
-設計書のフォルダを読むツール（Test-DesignConsistency・Measure-DesignSize・Export-DesignDiagram・Export-TableDdl・New-TestData・New-TestSpecDraft・New-GlossaryDraft・Invoke-DesignReview・Find-SimilarDefects・Test-CodeTrace）は、次のものを読みません。読まなかったものは、種類ごとに 1 回、警告で知らせます。
+設計書のフォルダを読むツール（Test-DesignConsistency・Measure-DesignSize・Export-DesignDiagram・Export-TableDdl・New-TestData・New-TestSpecDraft・New-GlossaryDraft・Invoke-DesignReview・Find-SimilarDefects・Test-CodeTrace・Select-RequirementImpact）は、次のものを読みません。読まなかったものは、種類ごとに 1 回、警告で知らせます。
 
 | 読まないもの | 見分け方 |
 | --- | --- |
@@ -1666,6 +1667,71 @@ Detail : ソースの SQL のテーブル T_ORDR（OrderList.java 10 行目）�
 
 - ID が**文字として**ソースにあるかを見るだけで、正しく使っているか（その画面で出しているか）は見ません
 - 文字をつないで組み立てる ID（`"E" + code`）や、DB から読むメッセージは見つけられません。メッセージを DB に入れているときは、投入用の SQL（INSERT 文）もソースのフォルダに入れてください
+
+## Select-RequirementImpact.ps1
+
+**要件一覧の旧版と新版**を比べ、変わった要件から、**見直す設計書とテストケース**を選びます。仕様変更の最初に、作業の範囲を決めるときに使います。Excel は不要です。
+
+![要件の変更から選んだ、見直す設計書とテスト](gui/images/select-requirementimpact.png)
+
+```powershell
+.\Select-RequirementImpact.ps1 -Old D:\要件一覧_v1.0.xlsx -New D:\要件一覧_v1.1.xlsx -DesignPath D:\設計書 -TestPath D:\テスト仕様書 -OutXlsx D:\要件の変更の影響.xlsx
+```
+
+```
+要件の変更 3 件（変更 1・追加 1・削除 1）
+見直す設計書 4 ファイル（高 2・中 2）/ 読んだ設計書 10 ファイル
+見直すテスト 3 件（高 1・中 2）/ テストケース 4 件
+  [変更] REQ-001 受注を検索する: 内容「受注日で絞り込む」→「受注日と得意先で絞り込む」
+  [追加] REQ-005 受注を取り消す（設計書にまだ出てきません（これから書くものです）。テストがまだありません）
+  [削除] REQ-003 出荷指示を送る（設計書に残っています。消すところを確かめてください）
+```
+
+| 優先 | 見直す設計書 | 見直すテスト |
+| --- | --- | --- |
+| 高 | 要件 ID を書いている（セル・図形・コメント・シート名・Word の文章など） | ケースの行か、テスト仕様書の見出しに要件 ID がある |
+| 中 | 要件 ID と同じ行にある ID の設計書（要件対応表の「REQ-001・SCR001」の行 → SCR001 の画面設計書） | つながった ID のテスト（機能・ファイル名・シート名・表の上の「画面ID」など） |
+
+**要件の変更の見つけ方**
+
+- 要件 ID で突き合わせます。要件一覧は、「要件ID」「要件名」（「要件」「内容」など）の見出しがある Excel か CSV です（[Test-Traceability.ps1](#test-traceabilityps1) と同じ読み方）
+- 行の番号・日付・担当・版数の列の違いと、空白・全角と半角だけの違いは、変更とみなしません
+- 状態の列などを「削除」「廃止」「欠番」「対象外」などにした要件は、行が残っていても削除とみなします
+- 片方の版にしか値の無い列（新しく足した「優先度」など）は比べずに、警告で知らせます
+- 名前が同じ要件が削除と追加の両方にあれば、ID を付け替えただけかもしれないことを知らせます
+
+**つながりのたどり方**
+
+- つながりに使う ID は、設計書の「画面ID」「帳票ID」「バッチID」「IF ID」「テーブルID」「機能ID」などの見出しの右の値と、その見出しの列の値です
+- 「REQ-001〜REQ-005」と書いた範囲は、間の要件 ID も書いたものとみなします
+- 要件と画面のマトリクス（当てはまるところに ○）は、要件が行でも列でも読みます
+- 機能 ID を通したつながり（機能一覧の要件 ID → 画面一覧の機能 ID → 画面）もたどります
+
+| シート（`-OutXlsx`） | 内容 |
+| --- | --- |
+| 要件の変更 | 変更・追加・削除した要件と、変わった項目の旧・新、見直す設計書とテストの数、気をつけること（要件一覧へのリンク） |
+| 見直す設計書 | 優先・工程・設計書・要件ID・選んだ理由・場所（該当セルへのリンク）と、確かめたら印を付ける「確認」の欄 |
+| 見直すテスト | 優先・機能・テストID・期待結果・要件ID・選んだ理由・場所（該当セルへのリンク）と「確認」の欄（`-TestPath` を指定したとき） |
+| 読み取り結果 | テスト仕様書をどの見出しで読んだか（`-TestPath` を指定したとき） |
+
+### 主なパラメーター
+
+| パラメーター | 説明 |
+| --- | --- |
+| `-Old` / `-New` | 旧版と新版の要件一覧（Excel・CSV） |
+| `-DesignPath` | 設計書のファイル・フォルダ（複数可。Excel と Word）。中に要件一覧やテスト仕様書があっても、設計書としては読まない |
+| `-TestPath` | テスト仕様書のファイル・フォルダ（Excel・CSV）。指定しなければ設計書だけを選ぶ |
+| `-OutXlsx` | 結果を保存する |
+| `-Headers` | テスト仕様書の見出しの候補の CSV（既定は `tools\test-quality\見出し.csv`） |
+| `-NoRecurse` | フォルダを指定したとき、サブフォルダを見ない |
+| `-NoExcel` | Excel を起動しない（.xls / .xlsb は読まない） |
+
+### 既知の制約
+
+- 要件 ID を書いていない設計書は選べません。設計書にもテストにも出てこない要件は「気をつけること」で知らせるので、関係する設計書を人が確かめてください
+- テーブルや共通部品を通した影響（REQ-001 の画面が使うテーブルを、ほかの画面も使っているなど）はたどりません。直すテーブルやメッセージが決まったら、[Test-DesignConsistency.ps1](#test-designconsistencyps1) の `-Where` で使っている設計書を調べてください
+- 取り消し線だけで消した要件は、残っている要件として読みます
+- 要件一覧は Excel と CSV だけです。Word の要件定義書は読めません
 
 ## Select-RegressionTests.ps1
 
