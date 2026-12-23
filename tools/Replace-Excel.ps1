@@ -111,6 +111,11 @@ else {
     if (-not $PSBoundParameters.ContainsKey('Replacement')) { throw '置換後の文字（-Replacement）を指定してください（削除するなら空文字 '''' を指定）。' }
     $script:Rules.Add((New-ReplaceRule $Pattern $Replacement ([bool]$SimpleMatch)))
 }
+# どれかの規則に一致するかを確かめる正規表現。文字そのものを探す規則は 1 つにまとめる（置換リストが長いときのため）
+$script:RuleChecks = @($script:Rules | Where-Object { -not $_.Literal } | ForEach-Object { $_.Rx })
+$literals = @($script:Rules | Where-Object { $_.Literal } | ForEach-Object { [regex]::Escape($_.Find) })
+if ($literals.Count -gt 0) { $script:RuleChecks += New-Object System.Text.RegularExpressions.Regex(($literals -join '|'), $regexOptions) }
+
 foreach ($p in @($SheetNamePattern, $SheetNameExclude)) {
     if ($p) {
         try { [void][regex]::new($p) }
@@ -147,6 +152,18 @@ function ConvertTo-OoxmlEscape {
     return [regex]::Replace($Text, '[\x00-\x08\x0B-\x1F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]', { param($m) '_x{0:X4}_' -f [int][char]$m.Value })
 }
 
+function Get-NodeText {
+    #     文字の部分（<t> 要素）の並びをつなげた文字。Escaped なら、部分ごとにエスケープ（_x000D_ など）を戻す
+    param($Nodes, [switch] $Escaped)
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($n in $Nodes) {
+        $t = [string]$n.InnerText
+        if ($Escaped -and $t.IndexOf('_x') -ge 0) { $t = ConvertFrom-OoxmlEscape $t }
+        [void]$sb.Append($t)
+    }
+    return $sb.ToString()
+}
+
 function Invoke-TextReplace {
     #     文字の部分（<t> 要素）の並びに、置換の規則を順に当てる。
     #     Escaped: セルの文字列・コメントのように _x000D_ などのエスケープを使う部分。Search-Excel と同じく戻した文字で一致させ、書くときにエスケープし直す
@@ -155,13 +172,18 @@ function Invoke-TextReplace {
 
     $nodes = @($TextNodes)
     if ($nodes.Count -eq 0) { return $null }
-    $before = -join @($nodes | ForEach-Object { $_.InnerText })
+    $before = Get-NodeText $nodes
+    $text = $before
+    if ($Escaped) { $text = Get-NodeText $nodes -Escaped }
+    # どの規則にも一致しなければ、順に当てても何も変わらない
+    if (-not (Test-AnyRuleMatch $text)) { return $null }
     $changed = $false
     foreach ($rule in $script:Rules) {
-        if (Invoke-RuleReplace $nodes $rule -PreserveSpace:$PreserveSpace -Escaped:$Escaped) { $changed = $true }
+        if (-not $rule.Rx.IsMatch($text)) { continue }
+        if (Invoke-RuleReplace $nodes $rule -PreserveSpace:$PreserveSpace -Escaped:$Escaped) { $changed = $true; $text = Get-NodeText $nodes -Escaped:$Escaped }
     }
     if (-not $changed) { return $null }
-    $after = -join @($nodes | ForEach-Object { $_.InnerText })
+    $after = Get-NodeText $nodes
     if ($after -ceq $before) { return $null }
     return @($before, $after)
 }
@@ -173,8 +195,9 @@ function Invoke-StringReplace {
 }
 
 function Test-AnyRuleMatch {
+    #     文字がどれかの規則に一致するか
     param([string] $Text)
-    foreach ($rule in $script:Rules) { if ($rule.Rx.IsMatch($Text)) { return $true } }
+    foreach ($rx in $script:RuleChecks) { if ($rx.IsMatch($Text)) { return $true } }
     return $false
 }
 
@@ -236,6 +259,19 @@ function Invoke-RuleReplace {
         if ($PreserveSpace -and $t -ne $t.Trim()) { [void]$nodes[$k].SetAttribute('space', $xmlNs, 'preserve') }
     }
     return $true
+}
+
+function Test-RichTextMatch {
+    #     <si> / <is> の文字が、どれかの規則に一致するか（一致しない文字列を手早く除く）。
+    #     書式の分かれていない文字列（<t> が 1 つと、ふりがなだけ）を見る。ほかの形とエスケープ（_x000D_ など）のあるものは、調べずに $true
+    param($Element)
+    $t = $Element.FirstChild
+    if ($null -eq $t -or $t.LocalName -ne 't') { return $true }
+    for ($n = $t.NextSibling; $null -ne $n; $n = $n.NextSibling) { if ($n.LocalName -ne 'rPh' -and $n.LocalName -ne 'phoneticPr') { return $true } }
+    $text = $t.InnerText
+    if ($text.IndexOf('_x') -ge 0) { return $true }
+    foreach ($rx in $script:RuleChecks) { if ($rx.IsMatch($text)) { return $true } }
+    return $false
 }
 
 function Invoke-RichTextReplace {
@@ -393,10 +429,10 @@ function Update-DataValidations {
 
 function Get-TableHeaderCells {
     #     シートのテーブル（リスト）の見出しのセルを返す。見出しの文字はテーブルの列名と一致している必要があるため置換しない
-    param($Package, [string] $SheetPart)
+    param($Package, $Rels)
     $cells = @{}
-    $rels = Get-PartRelationships -Package $Package -PartName $SheetPart
-    foreach ($rel in @($rels | Where-Object { $_.Kind -eq 'table' })) {
+    foreach ($rel in $Rels) {
+        if ($rel.Kind -ne 'table') { continue }
         $doc = Read-PartXml -Package $Package -PartName $rel.Target
         if ($null -eq $doc) { continue }
         $table = $doc.DocumentElement
@@ -406,6 +442,64 @@ function Get-TableHeaderCells {
         for ($c = (Get-ColumnIndex $m.Groups[1].Value); $c -le (Get-ColumnIndex $m.Groups[3].Value); $c++) { $cells[(ConvertTo-ColumnName $c) + $m.Groups[2].Value] = $true }
     }
     return $cells
+}
+
+function Get-SheetText {
+    #     シートの XML を文字列で返す（1 回だけ読む）。パーツが無ければ $null
+    param($Package, $Sheet)
+    if ($null -eq $Sheet.Text) {
+        $entry = Get-PackageEntry -Package $Package -PartName $Sheet.Part
+        if ($null -eq $entry) { return $null }
+        $sr = New-Object System.IO.StreamReader($entry.Open())
+        try { $Sheet.Text = $sr.ReadToEnd() } finally { $sr.Dispose() }
+    }
+    return $Sheet.Text
+}
+
+function Get-SharedStringCells {
+    #     共有文字列の番号（Indexes のキー）を使っているセルを、シートの順に返す（Ref・Index）
+    param($Package, $Sheet, [hashtable] $Indexes)
+
+    # XML の文字列から、その番号のセルだけを正規表現で取り出す。番号らしいところ（書き方がふつうと違うものも含む）の数と、
+    # ふつうの書き方のセルとして取り出せた数が違うときと、番号が多いときは、下で 1 つずつ読む
+    $text = Get-SheetText $Package $Sheet
+    if ($null -eq $text) { return }
+    if ($Indexes.Count -le 200 -and -not $text.Contains('<!') -and $text.IndexOf([char]0) -lt 0) {
+        $numbers = @($Indexes.Keys) -join '|'
+        $places = [regex]::Matches($text, '<(?:[^<>/\s:]+:)?v(?:\s[^<>]*)?>(?:\s*[+-]?0*(?:' + $numbers + ')\s*<|[^<]*&#)').Count
+        if ($places -eq 0) { return }
+        $cells = New-Object System.Collections.Generic.List[object]
+        $n = 0
+        foreach ($m in [regex]::Matches($text, '<c((?: [\w:]+="[^"<>]*")+)>(?:<f[^<>]*/>|<f(?: [^<>]*)?>[^<]*</f>)?<v>(' + $numbers + ')</v>')) {
+            $ref = [regex]::Match($m.Groups[1].Value, ' r="([A-Z]+[0-9]+)"')
+            if (-not $ref.Success) { break }
+            $n++
+            if ($m.Groups[1].Value.Contains(' t="s"')) { $cells.Add([pscustomobject]@{ Ref = $ref.Groups[1].Value; Index = [int]$m.Groups[2].Value }) }
+        }
+        if ($n -eq $places) { return $cells.ToArray() }
+    }
+
+    $reader = New-PartXmlReader -Package $Package -PartName $Sheet.Part
+    if ($null -eq $reader) { return }
+    try {
+        $ref = $null; $type = $null; $idx = 0; $rowNo = 0; $colNo = 0
+        while ($reader.Read()) {
+            if ($reader.NodeType -ne [System.Xml.XmlNodeType]::Element) { continue }
+            if ($reader.LocalName -eq 'row') {
+                $r = $reader.GetAttribute('r')
+                if ($r) { $rowNo = [int]$r } else { $rowNo++ }
+                $colNo = 0
+            }
+            elseif ($reader.LocalName -eq 'c') {
+                $ref = $reader.GetAttribute('r'); $type = $reader.GetAttribute('t')
+                if ($ref) { $colNo = Get-ColumnIndex $ref } else { $colNo++; $ref = (ConvertTo-ColumnName $colNo) + $rowNo }
+            }
+            elseif ($reader.LocalName -eq 'v' -and $type -eq 's') {
+                if ([int]::TryParse($reader.ReadElementContentAsString(), [ref]$idx) -and $Indexes.ContainsKey($idx)) { [pscustomobject]@{ Ref = $ref; Index = $idx } }
+            }
+        }
+    }
+    finally { $reader.Dispose() }
 }
 
 function Get-ShapeTextLines {
@@ -779,8 +873,10 @@ function Get-ReplacePlan {
             if ($SheetNamePattern -and $name -notmatch $SheetNamePattern) { $included = $false }
             if ($SheetNameExclude -and $name -match $SheetNameExclude) { $included = $false }
             $headers = @{}
-            if ($included -and $rel.Kind -ne 'chartsheet') { $headers = Get-TableHeaderCells $pkg $rel.Target }
-            $sheets.Add([pscustomobject]@{ Name = $name; Part = $rel.Target; Included = $included; Headers = $headers; IsChart = ($rel.Kind -eq 'chartsheet') })
+            $sheetRels = $null
+            if ($included) { $sheetRels = Get-PartRelationships -Package $pkg -PartName $rel.Target }
+            if ($included -and $rel.Kind -ne 'chartsheet') { $headers = Get-TableHeaderCells $pkg $sheetRels }
+            $sheets.Add([pscustomobject]@{ Name = $name; Part = $rel.Target; Included = $included; Headers = $headers; IsChart = ($rel.Kind -eq 'chartsheet'); Rels = $sheetRels; Text = $null })
         }
         $skippedHeaders = New-Object System.Collections.Generic.List[string]
 
@@ -792,6 +888,7 @@ function Get-ReplacePlan {
             $sstDoc = Read-PartXmlForEdit -Package $pkg -PartName $sstPart
             $siList = @($sstDoc.DocumentElement.SelectNodes("*[local-name()='si']"))
             for ($i = 0; $i -lt $siList.Count; $i++) {
+                if (-not (Test-RichTextMatch $siList[$i])) { continue }
                 $orig = $siList[$i].CloneNode($true)
                 $res = Invoke-RichTextReplace $siList[$i]
                 if ($res) { $sstChanged[$i] = [pscustomobject]@{ Before = $res[0]; After = $res[1]; Orig = $orig; New = $siList[$i]; In = New-Object System.Collections.Generic.List[object]; Out = 0 } }
@@ -799,33 +896,13 @@ function Get-ReplacePlan {
             if ($sstChanged.Count -gt 0) {
                 foreach ($sh in $sheets) {
                     if ($sh.IsChart) { continue }
-                    $reader = New-PartXmlReader -Package $pkg -PartName $sh.Part
-                    if ($null -eq $reader) { continue }
-                    try {
-                        $ref = $null; $type = $null; $idx = 0; $rowNo = 0; $colNo = 0
-                        while ($reader.Read()) {
-                            if ($reader.NodeType -ne [System.Xml.XmlNodeType]::Element) { continue }
-                            if ($reader.LocalName -eq 'row') {
-                                $r = $reader.GetAttribute('r')
-                                if ($r) { $rowNo = [int]$r } else { $rowNo++ }
-                                $colNo = 0
-                            }
-                            elseif ($reader.LocalName -eq 'c') {
-                                $ref = $reader.GetAttribute('r'); $type = $reader.GetAttribute('t')
-                                if ($ref) { $colNo = Get-ColumnIndex $ref } else { $colNo++; $ref = (ConvertTo-ColumnName $colNo) + $rowNo }
-                            }
-                            elseif ($reader.LocalName -eq 'v' -and $type -eq 's') {
-                                if ([int]::TryParse($reader.ReadElementContentAsString(), [ref]$idx) -and $sstChanged.ContainsKey($idx)) {
-                                    if ($sh.Included -and $ref -and -not $sh.Headers.ContainsKey($ref)) { $sstChanged[$idx].In.Add(@($sh, $ref)) }
-                                    else {
-                                        $sstChanged[$idx].Out++
-                                        if ($sh.Included -and $ref) { $skippedHeaders.Add(('{0}!{1}' -f $sh.Name, $ref)) }
-                                    }
-                                }
-                            }
+                    foreach ($x in (Get-SharedStringCells $pkg $sh $sstChanged)) {
+                        if ($sh.Included -and $x.Ref -and -not $sh.Headers.ContainsKey($x.Ref)) { $sstChanged[$x.Index].In.Add(@($sh, $x.Ref)) }
+                        else {
+                            $sstChanged[$x.Index].Out++
+                            if ($sh.Included -and $x.Ref) { $skippedHeaders.Add(('{0}!{1}' -f $sh.Name, $x.Ref)) }
                         }
                     }
-                    finally { $reader.Dispose() }
                 }
                 $root = $sstDoc.DocumentElement
                 $appended = 0
@@ -858,20 +935,21 @@ function Get-ReplacePlan {
             if (-not $sh.Included) { continue }
             if ($sh.IsChart) {
                 # グラフシートは、グラフとグラフに置いた図形の文字だけ（Search-Excel と同じ）
-                if ($wantShape) { foreach ($it in (Update-SheetShapes $pkg (Get-PartRelationships -Package $pkg -PartName $sh.Part) $sh.Name $changes)) { $items.Add($it) } }
+                if ($wantShape) { foreach ($it in (Update-SheetShapes $pkg $sh.Rels $sh.Name $changes)) { $items.Add($it) } }
                 continue
             }
-            $entry = Get-PackageEntry -Package $pkg -PartName $sh.Part
-            if ($null -eq $entry) { continue }
-            $sr = New-Object System.IO.StreamReader($entry.Open())
-            try { $raw = $sr.ReadToEnd() } finally { $sr.Dispose() }
-            $needSheet = $repoint.ContainsKey($sh.Part) -or ($wantValue -and $raw.Contains('inlineStr')) -or ($wantFormula -and $raw -match '<(\w+:)?f[ >]') -or
+            $raw = Get-SheetText $pkg $sh
+            if ($null -eq $raw) { continue }
+            $sh.Text = $null   # もう使わない
+            $needCells = $repoint.ContainsKey($sh.Part) -or ($wantValue -and $raw.Contains('inlineStr')) -or ($wantFormula -and $raw -match '<(\w+:)?f[ >]')
+            $needSheet = $needCells -or
                 ($wantHeaderFooter -and $raw -match '<(\w+:)?(odd|even|first)(Header|Footer)>') -or (($wantValidation -or $wantFormula) -and $raw -match '<(\w+:)?dataValidation[ >]')
             if ($needSheet) {
                 $doc = Read-PartXmlForEdit -Package $pkg -PartName $sh.Part
                 $map = $repoint[$sh.Part]
                 $edited = $false
-                $cells = Get-SheetCells $doc
+                $cells = @()
+                if ($needCells) { $cells = Get-SheetCells $doc }
                 $shared = @{}
                 if ($wantFormula) { $shared = Update-SharedFormulas $cells }
                 foreach ($x in $cells) {
@@ -886,7 +964,7 @@ function Get-ReplacePlan {
                         if ($is -and $sh.Headers.ContainsKey($ref)) {
                             if (Test-AnyRuleMatch (ConvertFrom-OoxmlEscape $is.InnerText)) { $skippedHeaders.Add(('{0}!{1}' -f $sh.Name, $ref)) }
                         }
-                        elseif ($is) {
+                        elseif ($is -and (Test-RichTextMatch $is)) {
                             $res = Invoke-RichTextReplace $is
                             if ($res) { $items.Add((New-ReplaceItem $sh.Name $ref '値' $res[0] $res[1])); $edited = $true }
                         }
@@ -911,7 +989,7 @@ function Get-ReplacePlan {
             }
 
             if (-not $wantComment -and -not $wantShape) { continue }
-            $rels = Get-PartRelationships -Package $pkg -PartName $sh.Part
+            $rels = $sh.Rels
             if ($wantComment) {
                 # スレッド形式のコメントは本文を置換する。互換用のメモにも同じ文字があるので、メモも置換して記録は 1 回だけにする
                 $threaded = @{}
@@ -1056,9 +1134,13 @@ $newResult = {
     return $r
 }
 $index = 0
+$progressWatch = [System.Diagnostics.Stopwatch]::StartNew()   # 進み具合を最後に出してからの時間（表示にも時間がかかるので、0.2 秒おきに出す）
 foreach ($entry in $files) {
     $index++
-    Write-Progress -Activity '置換する箇所を探しています' -Status ("{0}/{1}  {2}" -f $index, $files.Count, $entry.Relative) -PercentComplete ([int](100 * $index / $files.Count))
+    if ($index -eq 1 -or $progressWatch.ElapsedMilliseconds -ge 200 -or $entry.Info.Length -gt 1MB) {
+        Write-Progress -Activity '置換する箇所を探しています' -Status ("{0}/{1}  {2}" -f $index, $files.Count, $entry.Relative) -PercentComplete ([int](100 * $index / $files.Count))
+        $progressWatch.Restart()
+    }
     try {
         if ((Get-FileSignature $entry.Info.FullName) -ne 'Zip') { $results.Add((& $newResult $entry $null 'スキップ' 'パスワードで保護されているか、Excel ブックではないため読めません')); continue }
         # 読む前の更新日時と大きさ（書き換える直前に、変わっていないかを確かめる）
