@@ -461,6 +461,40 @@ Test-Case 'Replace-Excel: マクロシート（Excel 4.0 マクロ。リレー�
     Assert-WellFormed $file
 }
 
+Test-Case 'Replace-Excel: 一致しない文字列・セルを先に除いても、置換する箇所は変わらない（ふりがな・書式の分かれた文字・変わった書き方のセル・規則の連鎖）' {
+    $dir = Copy-Fixture 'replace'
+    $file = Join-Path $dir 'shared.xlsx'
+    $strings = '<si><t>受注</t></si><si><t>受注一覧</t><rPh sb="0" eb="2"><t>ジュチュウ</t></rPh><phoneticPr fontId="1"/></si><si><r><t>受</t></r><r><t>注残</t></r></si><si><t>出荷</t></si><si><t>販売元</t></si>'
+    Edit-ZipText $file 'xl/sharedStrings.xml' { param($x) [regex]::Replace($x, '(?s)(<sst[^>]*>).*(</sst>)', ('${1}' + $strings + '${2}')) }
+    $setCells = {
+        param([string] $Part, [string] $Cells)
+        Edit-ZipText $file $Part { param($x) [regex]::Replace($x, '(?s)<sheetData>.*</sheetData>', ('<sheetData><row r="1">' + $Cells + '</row></sheetData>')) }
+    }
+    & $setCells 'xl/worksheets/sheet1.xml' '<c r="A1" t="s"><v>0</v></c><c r="B1"><v>0</v></c><c r="C1" s="0" t="s"><v>1</v></c><c r="D1" t="s"><v>2</v></c><c r="E1" t="s"><v>3</v></c><c r="F1" t="s"><v>4</v></c><c r="G1" t="str"><f>"0"</f><v>0</v></c><c r="H1" t="s"><v>10</v></c>'
+    # 同じ番号の数値のセル（B1）・別の番号（10）は変えず、変わった書き方のセルも見つける
+    $odd = [ordered]@{
+        '番地の省略' = '<c t="s"><v>0</v></c>'
+        '一重引用符' = "<c r='A1' t='s'><v>0</v></c>"
+        '先頭の 0' = '<c r="A1" t="s"><v>000</v></c>'
+        '空白' = '<c r="A1" t="s"><v> 0 </v></c>'
+        '文字参照' = '<c r="A1" t="s"><v>&#48;</v></c>'
+        'CDATA' = '<c r="A1" t="s"><v><![CDATA[0]]></v></c>'
+        '接頭辞' = '<x:c xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" r="A1" t="s"><x:v>0</x:v></x:c>'
+        '属性' = '<c r="A1" t="s"><v xml:space="preserve">0</v></c>'
+    }
+    foreach ($name in $odd.Keys) {
+        & $setCells 'xl/worksheets/sheet2.xml' ($odd[$name] + '<c r="B1" t="s"><v>1</v></c><c r="C1"><v>1</v></c>')
+        $r = Invoke-Replace @{ Pattern = '受注(一覧)?$'; Replacement = 'X'; Path = $file; WhatIf = $true }
+        Assert-Equal @('本文!A1', '本文!B1', '表紙!A1', '表紙!C1') @($r | Where-Object Kind -eq '値' | ForEach-Object { $_.Location } | Sort-Object) $name
+    }
+
+    # 前の規則で変わった文字に、後の規則が一致する。どの規則にも一致しない文字列は変えない
+    $list = Join-Path $dir '置換リスト.csv'
+    [System.IO.File]::WriteAllText($list, "置換前,置換後,正規表現`r`n受注,販売,`r`n販売元,仕入先,`r`n^販売`$,売上,○`r`n", (New-Object System.Text.UTF8Encoding($true)))
+    $r = Invoke-Replace @{ ListPath = $list; Path = $file; SheetNamePattern = '^表紙$'; WhatIf = $true }
+    Assert-Equal @('A1|受注 → 売上', 'C1|受注一覧 → 販売一覧', 'D1|受注残 → 販売残', 'F1|販売元 → 仕入先') @($r | Where-Object Kind -eq '値' | ForEach-Object { '{0}|{1}' -f $_.Cell, $_.Change } | Sort-Object)
+}
+
 Test-Case 'Replace-Excel: Get-Help でヘルプが表示される' {
     $h = Get-Help $ReplaceExcel
     Assert-Match $h.Synopsis '置換'
