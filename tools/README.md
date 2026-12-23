@@ -21,7 +21,7 @@
 | [New-TestData.ps1](#new-testdataps1) | テーブル定義書から、テーブルごとの CSV と INSERT 文のテストデータを作る。主キー・外部キー・コード値と、桁数の最大・最小・NULL の行も作る（Excel 不要） |
 | [Compare-Excel.ps1](#compare-excelps1) | 2 つのブック（またはフォルダ）を比べ、セル単位の差分を一覧にする（行・列の挿入や削除・移動・シート名変更を考慮。書式や長い文字列の変わった部分も示し、新のブックに印を付けた写しや、改訂履歴の記載漏れの確認・下書きもできる。Word（.docx）の設計書も段落・表の行で比べる） |
 | [Compare-SharePointVersion.ps1](#compare-sharepointversionps1) | SharePoint（Microsoft 365）のファイルの 2 つの版（バージョン履歴）を取り出して比べ、差分の画面を開く（版は Excel で取り出す） |
-| [Export-ExcelToMarkdown.ps1](#export-exceltomarkdownps1) | Excel を Markdown のテキストにする（表は Markdown の表に）。`git diff` で Excel の変更を文字の差分で見る設定、AI への入力、全文検索に（Excel 不要） |
+| [Export-ExcelToMarkdown.ps1](#export-exceltomarkdownps1) | Excel と Word を Markdown のテキストにする（表は Markdown の表に）。`git diff` で変更を文字の差分で見る設定、AI への入力、全文検索に（Excel・Word 不要） |
 | [Invoke-DesignReview.ps1](#invoke-designreviewps1) | Excel・Word の設計書を観点表に沿って AI（Microsoft 365 Copilot）にレビューさせ、指摘一覧にまとめる。数える・突き合わせるだけの観点はツールで確かめる |
 | [Test-ExcelDeliverable.ps1](#test-exceldeliverableps1) | 社外へ提出する前に、体裁の崩れ・消し忘れ・情報漏れ・壊れた箇所・印刷のはみ出し・版数の食い違い・スクリーンショットの縦横比や拡大をまとめて確認する（プロパティの個人名など、機械で直せるものは `-Fix` で直す）。Word（.docx）の変更履歴・コメント・隠し文字の残りも見つける |
 | [Reset-ExcelView.ps1](#reset-excelviewps1) | 開いたときに先頭シートの A1 が倍率 100% で表示される状態に、一括で直す（Excel 不要） |
@@ -2914,17 +2914,18 @@ File        Location Level Detail
 
 ## Export-ExcelToMarkdown.ps1
 
-Excel（設計書など）を **Markdown のテキスト**にします。Excel は不要です。
+Excel と Word（設計書など）を **Markdown のテキスト**にします。Excel も Word も不要です。
 
 ![文字だけのファイル。表は Markdown の表になる](gui/images/export-exceltomarkdown.png)
 
 - **Git で設計書を管理しているとき**: `git diff`・`git log -p` で、Excel の変更を文字の差分として見られます（下の設定）
-- **AI に渡すとき**: Copilot 以外の AI（社内で使える AI など）にも、表の形のまま貼り付けられます
+- **AI に渡すとき**: 表の形のまま渡せます。Excel と Word を 1 つのファイルにまとめられるので、添付できるファイルの数が少ない AI（Copilot など）にも渡しやすくなります
 - **全文検索・比較**: テキストの検索ツールや差分ツールでそのまま扱えます
 
 ```powershell
 .\Export-ExcelToMarkdown.ps1 D:\設計書 -OutDir D:\設計書_md            # フォルダ構成のまま .md を保存（変わったファイルだけ）
 .\Export-ExcelToMarkdown.ps1 D:\設計書\画面設計書_SCR001.xlsx -CellAddress   # 行番号・セル番地付きで出力
+.\Export-ExcelToMarkdown.ps1 D:\設計書 | Set-Content D:\設計書_まとめ.txt -Encoding UTF8   # フォルダの Excel と Word を 1 つのファイルに
 ```
 
 ```markdown
@@ -2956,13 +2957,33 @@ Excel（設計書など）を **Markdown のテキスト**にします。Excel �
 - 表の見出しの列より右の値（備考など）は、見出しの空いた列にします。No などの番号が続く行は、表の途中の空の行（2 行まで）をはさんでも同じ表にします（表の下の注記は表に入れません）
 - 既定ではセル番地を書きません。行を挿入しても、差分はその行だけになります。`-CellAddress` を付けると、表に行番号、箇条書きにセル番地が付きます（AI に場所を答えさせたいときなど）
 
-### git diff で Excel の変更を見る
+### Word の変換のしかた
+
+本文を上から順に Markdown にします（.docx / .docm）。
+
+| Word | Markdown |
+| --- | --- |
+| 見出しのスタイル（見出し 1〜） | 見出し（見出し 1 が `##`）。番号も書く（`## 第1章 概要`） |
+| 箇条書き・段落番号 | 箇条書き。段落番号は番号も書く（`- (1) 検索する`） |
+| 表 | 1 行目を見出しにした表。「予定」の下に「開始」「終了」がある 2 行の見出しは 1 行にまとめる。1 つのセルだけの表（囲み）は、ふつうの文にする |
+| 「■」で始まる段落 | 今の見出しの 1 つ下の見出し |
+| テキストボックス・画像 | それのある段落・表のすぐ下。画像の書き方と `-OutDir` での書き出しは Excel と同じ |
+| 脚注・コメント | 最後の「脚注」「コメント」。脚注の付いているところには `[^1]` を入れる |
+
+- 横に結合したセルは左の列に、縦に結合したセルは上の行に値を書き、残りは空にします
+- `-CellAddress` を付けると「段落 3」「表 1」と表の行番号が付きます（[検索の結果](#word-の文書を探す-includeword)と同じ数え方です）
+- 見出しは、見出しのスタイル（またはアウトライン レベル）で見分けます。文字を大きくしただけの見出しは、ふつうの文になります
+- 目次・ヘッダー・フッター・変更履歴で削除した文字は書きません。グラフ・SmartArt・数式（数式エディター）の文字は読みません
+- パスワード付きの文書は、警告を出して飛ばします。古い形式（.doc）は対象外です
+
+### git diff で Excel・Word の変更を見る
 
 リポジトリの `.gitattributes` に次の行を書き、`git config` で変換のコマンドを登録します（パスは置き場所に合わせてください）。
 
 ```
 *.xlsx diff=excel
 *.xlsm diff=excel
+*.docx diff=excel
 ```
 
 ```powershell
@@ -2983,10 +3004,10 @@ git config diff.excel.textconv "powershell -NoProfile -ExecutionPolicy Bypass -F
 
 | パラメーター | 説明 |
 | --- | --- |
-| `-Path` | Excel のフォルダ・ファイル（複数可） |
-| `-OutDir` | .md を保存するフォルダ。元のフォルダ構成のまま保存し、Excel より新しい .md があるファイルは変換しない。画像は .md と同じ名前の `.assets` フォルダ（`設計書.assets`）に書き出す（変換し直すと、ブックから無くなった画像のファイルは消す）。同じフォルダの、拡張子だけが違う同じ名前の Excel（`設計書.xlsx` と `設計書.xlsm` など）を一緒に変換するときは、名前に拡張子も含める（`設計書.xlsx.md`・`設計書.xlsm.md`） |
+| `-Path` | Excel・Word のフォルダ・ファイル（複数可） |
+| `-OutDir` | .md を保存するフォルダ。元のフォルダ構成のまま保存し、元のファイルより新しい .md があるファイルは変換しない。画像は .md と同じ名前の `.assets` フォルダ（`設計書.assets`）に書き出す（変換し直すと、元のファイルから無くなった画像のファイルは消す）。同じフォルダの、拡張子だけが違う同じ名前のファイル（`設計書.xlsx` と `設計書.docx` など）を一緒に変換するときは、名前に拡張子も含める（`設計書.xlsx.md`・`設計書.docx.md`） |
 | `-Force` | `-OutDir` の .md が新しくても変換し直す |
-| `-CellAddress` | 行番号・セル番地を付ける（図形・画像には位置） |
+| `-CellAddress` | 行番号・セル番地を付ける（図形・画像には位置。Word では段落・表の番号） |
 | `-TextConv` | git の textconv 用（1 ファイルの Markdown を UTF-8 で標準出力へ。見出しにファイル名を入れない） |
 | `-NoRecurse` | フォルダを指定したとき、サブフォルダを見ない |
 | `-NoExcel` | Excel を起動しない（.xls / .xlsb は変換しない） |

@@ -1011,14 +1011,8 @@ function Search-WordDocument {
         }
 
         if ($wantComment -and (Test-SheetNameMatch '本文')) {
-            $comments = Read-PartXml -Package $pkg -PartName 'word/comments.xml'
-            if ($comments) {
-                foreach ($cm in $comments.SelectNodes('//w:comment', $nsm)) {
-                    $text = (@(foreach ($p in $cm.SelectNodes('.//w:p', $nsm)) { Get-WordParagraphText $p $nsm }) | Where-Object { $_ }) -join "`n"
-                    if (-not (Test-TextMatch $text)) { continue }
-                    $id = $cm.GetAttribute('id', $wordNs)
-                    New-Hit -Kind 'コメント' -Sheet '本文' -Cell ([string]$commentAt[$id]) -Text $text -Name $cm.GetAttribute('author', $wordNs)
-                }
+            foreach ($cm in (Read-WordComments $pkg)) {
+                if (Test-TextMatch $cm.Text) { New-Hit -Kind 'コメント' -Sheet '本文' -Cell ([string]$commentAt[$cm.Id]) -Text $cm.Text -Name $cm.Author }
             }
         }
     }

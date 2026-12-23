@@ -36,16 +36,16 @@ Test-Case 'Export-ExcelToMarkdown: -OutDir にフォルダ構成のまま保存�
     Copy-Item -LiteralPath (Join-Path $script:Fixtures 'grep/sub/inline.xlsx') -Destination (Join-Path $src 'sub/inline.xlsx')
     $out = Join-Path (New-TestDir) 'md'
     $text = Get-HostText { & $MarkdownTool -Path $src -OutDir $out }
-    Assert-Match $text '2 ファイルを Markdown にしました（Excel より新しい \.md があり変換しなかったもの 0 ファイル）'
+    Assert-Match $text '2 ファイルを Markdown にしました（元のファイルより新しい \.md があり変換しなかったもの 0 ファイル）'
     $mdFile = Join-Path $out '画面設計書.md'
     Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $out 'sub') 'inline.md')) 'サブフォルダ'
     $md = [System.IO.File]::ReadAllText($mdFile, [System.Text.Encoding]::UTF8)
     Assert-Match $md '^# 画面設計書\.xlsx\n'
     $text = Get-HostText { & $MarkdownTool -Path $src -OutDir $out }
-    Assert-Match $text '0 ファイルを Markdown にしました（Excel より新しい \.md があり変換しなかったもの 2 ファイル）'
+    Assert-Match $text '0 ファイルを Markdown にしました（元のファイルより新しい \.md があり変換しなかったもの 2 ファイル）'
     (Get-Item -LiteralPath (Join-Path $src '画面設計書.xlsx')).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(5)
     $text = Get-HostText { & $MarkdownTool -Path $src -OutDir $out }
-    Assert-Match $text '1 ファイルを Markdown にしました（Excel より新しい \.md があり変換しなかったもの 1 ファイル）'
+    Assert-Match $text '1 ファイルを Markdown にしました（元のファイルより新しい \.md があり変換しなかったもの 1 ファイル）'
     $text = Get-HostText { & $MarkdownTool -Path $src -OutDir $out -Force }
     Assert-Match $text '2 ファイルを Markdown にしました'
 }
@@ -85,7 +85,7 @@ Test-Case 'Export-ExcelToMarkdown: -OutDir で、拡張子だけが違う同じ�
     Copy-Item -LiteralPath $scr001 -Destination (Join-Path $src '画面設計書.xlsx')
     $out = Join-Path (New-TestDir) 'md'
     $text = Get-HostText { & $MarkdownTool -Path $src -OutDir $out }
-    Assert-Match $text '3 ファイルを Markdown にしました（Excel より新しい \.md があり変換しなかったもの 0 ファイル）'
+    Assert-Match $text '3 ファイルを Markdown にしました（元のファイルより新しい \.md があり変換しなかったもの 0 ファイル）'
     Assert-Equal 3 @(Get-ChildItem -LiteralPath $out -File).Count '.md の数'
     foreach ($name in @('設計書.xlsx', '設計書.xlsm')) {
         $md = [System.IO.File]::ReadAllText((Join-Path $out ($name + '.md')), [System.Text.Encoding]::UTF8)
@@ -93,7 +93,7 @@ Test-Case 'Export-ExcelToMarkdown: -OutDir で、拡張子だけが違う同じ�
     }
     Assert-True (Test-Path -LiteralPath (Join-Path $out '画面設計書.md')) '重ならない名前はそのまま'
     $text = Get-HostText { & $MarkdownTool -Path $src -OutDir $out }
-    Assert-Match $text '0 ファイルを Markdown にしました（Excel より新しい \.md があり変換しなかったもの 3 ファイル）'
+    Assert-Match $text '0 ファイルを Markdown にしました（元のファイルより新しい \.md があり変換しなかったもの 3 ファイル）'
 }
 
 Test-Case 'Export-ExcelToMarkdown: 2 行の見出し（「予定」の下に「開始」「終了」）、No が続く表の途中の空の行、見出しの列より右の備考も表にする' {
@@ -139,6 +139,116 @@ Test-Case 'Export-ExcelToMarkdown: 画像を名前・代替テキスト・大き
     $null = & $MarkdownTool -Path $file -OutDir $out -Force 6>$null
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $out '画面設計書.assets'))) '.assets フォルダを消す'
     Assert-NotMatch ([System.IO.File]::ReadAllText((Join-Path $out '画面設計書.md'))) '### 画像'
+}
+
+function New-MarkdownDocx {
+    #     見出し（番号はスタイルに結び付いた定義）・目次・箇条書き・段落番号・2 行の見出しの表・囲み・脚注・コメント・テキストボックス・画像・
+    #     削除した行のある Word 文書。Image が 0 なら画像を入れない
+    param([string] $Path, [int] $Image = 1)
+    $ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml"'
+    # 段落（Props は w:pPr の中、Extra は文字の後ろに足す XML）
+    $p = { param($Text, $Props, $Extra) '<w:p><w:pPr>' + $Props + '</w:pPr><w:r><w:t xml:space="preserve">' + $Text + '</w:t></w:r>' + $Extra + '</w:p>' }
+    $style = { param($Id) '<w:pStyle w:val="' + $Id + '"/>' }
+    $num = { param($Id, $Level) '<w:numPr><w:ilvl w:val="' + $Level + '"/><w:numId w:val="' + $Id + '"/></w:numPr>' }
+    $tc = { param($Text, $Props) '<w:tc><w:tcPr>' + $Props + '</w:tcPr>' + (& $p $Text) + '</w:tc>' }
+    $box = '<w:txbxContent>' + (& $p '在庫が無いときは') + (& $p '保留にする') + '</w:txbxContent>'
+    $drawing = ''
+    if ($Image) { $drawing = '<w:r><w:drawing><wp:inline><wp:extent cx="3810000" cy="2857500"/><wp:docPr id="1" name="図 1" descr="画面の流れ"/><a:graphic><a:graphicData><pic:pic><pic:nvPicPr><pic:cNvPr id="0" name="flow.png"/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId9"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>' }
+    $body = (& $p '目次' (& $style 'TOC')) + (& $p '1 概要 3' (& $style 'T1')) +
+        (& $p '概要' (& $style 'H1')) +
+        (& $p '本書は受注管理の設計を示す。' '' '<w:r><w:footnoteReference w:id="7"/></w:r><w:r><w:t>対象は国内。</w:t></w:r><w:commentRangeStart w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>') +
+        (& $p '対象範囲' (& $style 'H2')) +
+        (& $p '受注' (& $num 2 0)) + (& $p '登録' (& $num 2 1)) + (& $p '出荷' (& $num 2 0)) +
+        (& $p '用語' (& $style 'H2')) +
+        (& $p '画面' (& $style 'H1')) +
+        (& $p '一覧' (& $style 'H2')) +
+        (& $p '検索する' (& $num 3 0)) + (& $p '条件を入れる' (& $num 3 1)) + (& $p '押す' (& $num 3 1)) + (& $p '選ぶ' (& $num 3 0)) +
+        (& $p '別の手順' (& $num 4 0)) +
+        '<w:tbl><w:tr>' + (& $tc '画面') + (& $tc '予定' '<w:gridSpan w:val="2"/>') + (& $tc '担当') + '</w:tr><w:tr>' + (& $tc '' '<w:vMerge/>') + (& $tc '開始') + (& $tc '終了') + (& $tc '' '<w:vMerge/>') + '</w:tr>' +
+        '<w:tr><w:trPr><w:del w:id="9" w:author="山田"/></w:trPr>' + (& $tc '') + (& $tc '') + (& $tc '') + (& $tc '') + '</w:tr>' +
+        '<w:tr>' + (& $tc '受注一覧') + (& $tc '10/1') + (& $tc '10/5') + ('<w:tc>' + (& $p '山田|佐藤') + (& $p '鈴木') + '</w:tc>') + '</w:tr></w:tbl>' +
+        (& $p '■ 補足') +
+        '<w:tbl><w:tr>' + (& $tc '受注番号は変更できない') + '</w:tr></w:tbl>' +
+        (& $p '流れ' '' ('<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx>' + $box + '</wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox>' + $box + '</v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>' + $drawing)) +
+        (& $p '以上')
+    $level = { param($No, $Format, $Text, $Style) '<w:lvl w:ilvl="' + $No + '"><w:start w:val="1"/><w:numFmt w:val="' + $Format + '"/>' + $(if ($Style) { '<w:pStyle w:val="' + $Style + '"/><w:isLgl/>' }) + '<w:lvlText w:val="' + $Text + '"/></w:lvl>' }
+    $parts = [ordered]@{
+        'word/document.xml' = '<w:document ' + $ns + '><w:body>' + $body + '</w:body></w:document>'
+        'word/_rels/document.xml.rels' = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/></Relationships>'
+        'word/styles.xml' = '<w:styles ' + $ns + '><w:style w:type="paragraph" w:default="1" w:styleId="a"><w:name w:val="Normal"/></w:style>' +
+            '<w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/><w:basedOn w:val="a"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr></w:style>' +
+            '<w:style w:type="paragraph" w:styleId="H2"><w:name w:val="heading 2"/><w:basedOn w:val="H1"/><w:pPr><w:numPr><w:ilvl w:val="1"/></w:numPr><w:outlineLvl w:val="1"/></w:pPr></w:style>' +
+            '<w:style w:type="paragraph" w:styleId="T1"><w:name w:val="toc 1"/></w:style><w:style w:type="paragraph" w:styleId="TOC"><w:name w:val="TOC Heading"/><w:basedOn w:val="H1"/><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr></w:style></w:styles>'
+        'word/numbering.xml' = '<w:numbering ' + $ns + '>' +
+            '<w:abstractNum w:abstractNumId="0">' + (& $level 0 'japaneseCounting' '第%1章' 'H1').Replace('<w:isLgl/>', '') + (& $level 1 'decimal' '%1.%2' 'H2') + '</w:abstractNum>' +
+            '<w:abstractNum w:abstractNumId="1">' + (& $level 0 'bullet' '●') + (& $level 1 'bullet' '－') + '</w:abstractNum>' +
+            '<w:abstractNum w:abstractNumId="2">' + (& $level 0 'decimal' '(%1)') + (& $level 1 'aiueoFullWidth' '%2') + '</w:abstractNum>' +
+            '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>' +
+            '<w:num w:numId="4"><w:abstractNumId w:val="2"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num></w:numbering>'
+        'word/footnotes.xml' = '<w:footnotes ' + $ns + '><w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote><w:footnote w:id="7">' + (& $p '海外は別冊') + '</w:footnote></w:footnotes>'
+        'word/comments.xml' = '<w:comments ' + $ns + '><w:comment w:id="0" w:author="佐藤">' + (& $p '範囲を確認') + '</w:comment></w:comments>'
+        'word/header1.xml' = '<w:hdr ' + $ns + '>' + (& $p 'ヘッダーの文字') + '</w:hdr>'
+    }
+    $fs = [System.IO.File]::Create($Path)
+    try {
+        $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
+        foreach ($k in $parts.Keys) {
+            $sw = New-Object System.IO.StreamWriter($zip.CreateEntry($k).Open(), (New-Object System.Text.UTF8Encoding($false)))
+            $sw.Write('<?xml version="1.0" encoding="UTF-8"?>' + $parts[$k]); $sw.Dispose()
+        }
+        if ($Image) { $st = $zip.CreateEntry('word/media/image1.png').Open(); $st.Write([byte[]](1, 2, 3), 0, 3); $st.Dispose() }
+        $zip.Dispose()
+    }
+    finally { $fs.Dispose() }
+}
+
+Test-Case 'Export-ExcelToMarkdown: Word の見出し・段落番号・箇条書き・表・脚注・コメント・テキストボックス・画像を、文書の順に Markdown にする' {
+    $file = Join-Path (New-TestDir) '基本設計書.docx'
+    New-MarkdownDocx $file
+    $expected = @(
+        '# 基本設計書.docx', '',
+        '## 第一章 概要', '', '本書は受注管理の設計を示す。[^1]対象は国内。', '',
+        '### 1.1 対象範囲', '', '- 受注', '  - 登録', '- 出荷', '',
+        '### 1.2 用語', '', '## 第二章 画面', '', '### 2.1 一覧', '',
+        '- (1) 検索する', '  - ア 条件を入れる', '  - イ 押す', '- (2) 選ぶ', '- (1) 別の手順', '',
+        '| 画面 | 予定 開始 | 予定 終了 | 担当 |', '| --- | --- | --- | --- |', '| 受注一覧 | 10/1 | 10/5 | 山田\|佐藤<br>鈴木 |', '',
+        '#### ■ 補足', '', '受注番号は変更できない', '',
+        '流れ', '', '- テキストボックス 1: 在庫が無いときは<br>保留にする', '- 図 1: 画面の流れ（画像 400×300・039058c6）', '', '以上', '',
+        '## 脚注', '', '[^1]: 海外は別冊', '', '## コメント', '', '- 段落 4（佐藤）: 範囲を確認') -join "`n"
+    Assert-Equal $expected (Invoke-Markdown @{ Path = $file }).TrimEnd() '目次・ヘッダー・削除した行は書かない'
+
+    $md = Invoke-Markdown @{ Path = $file; CellAddress = $true }
+    Assert-Match $md '(?m)^### 1\.1 対象範囲（段落 5）$' '場所は検索（Search-Excel）と同じ数え方'
+    Assert-Match $md '(?m)^  - 段落 7: 登録$'
+    Assert-Match $md '(?m)^表 1\n\n\| 行 \| 画面 \| 予定 開始 \| 予定 終了 \| 担当 \|\n\| --- \| --- \| --- \| --- \| --- \|\n\| 4 \| 受注一覧 \|' '行番号は削除した行も数える'
+    Assert-Match $md '(?m)^表 2: 受注番号は変更できない$'
+}
+
+Test-Case 'Export-ExcelToMarkdown: フォルダの Excel と Word を一緒に変換する（-OutDir の画像・同じ名前・読めない Word・-TextConv）' {
+    $src = New-TestDir
+    Copy-Item -LiteralPath $scr001 -Destination (Join-Path $src '設計書.xlsx')
+    New-MarkdownDocx (Join-Path $src '設計書.docx')
+    New-MarkdownDocx (Join-Path $src '概要.docx')
+    [System.IO.File]::WriteAllBytes((Join-Path $src '保護.docx'), [byte[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1))
+    $warnings = $null
+    $md = (@(& $MarkdownTool -Path $src -WarningVariable warnings 3>$null 6>$null) -join "`n").Replace("`r`n", "`n")
+    Assert-Equal @('# 概要.docx', '# 設計書.docx', '# 設計書.xlsx') @([regex]::Matches($md, '(?m)^# .*$') | ForEach-Object { $_.Value } | Sort-Object) '1 つの文字列にまとめられる'
+    Assert-Equal 1 @($warnings).Count
+    Assert-Match ([string]$warnings[0]) '^保護\.docx: パスワードで保護されているか、ファイルが壊れているため読めません$'
+
+    $out = Join-Path (New-TestDir) 'md'
+    $text = Get-HostText { & $MarkdownTool -Path $src -OutDir $out 3>$null }
+    Assert-Match $text '3 ファイルを Markdown にしました'
+    Assert-Equal @('概要.md', '設計書.docx.md', '設計書.xlsx.md') @(Get-ChildItem -LiteralPath $out -File | ForEach-Object { $_.Name } | Sort-Object)
+    $saved = [System.IO.File]::ReadAllText((Join-Path $out '概要.md'), [System.Text.Encoding]::UTF8)
+    Assert-Match $saved '(?m)^- 図 1: 画面の流れ（画像 400×300・039058c6）\n  !\[図 1\]\(<概要\.assets/image1\.png>\)$'
+    Assert-Equal @([byte]1, [byte]2, [byte]3) @([System.IO.File]::ReadAllBytes((Join-Path (Join-Path $out '概要.assets') 'image1.png')))
+    New-MarkdownDocx (Join-Path $src '概要.docx') -Image 0
+    $null = Get-HostText { & $MarkdownTool -Path (Join-Path $src '概要.docx') -OutDir $out -Force }
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $out '概要.assets'))) '無くなった画像は消す'
+
+    $text = (& (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding(`$false); & '$MarkdownTool' -TextConv '$(Join-Path $src '概要.docx')'") | Select-Object -First 1
+    Assert-Match $text '^## ' '-TextConv はファイル名の見出しを付けない'
 }
 
 Test-Case 'Export-ExcelToMarkdown: Get-Help でヘルプが表示される' {

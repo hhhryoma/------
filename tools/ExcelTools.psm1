@@ -4450,6 +4450,22 @@ function ConvertTo-SheetMarkdown {
     }
 }
 
+function Get-PictureMarkdownLines {
+    #     画像 1 つ分の Markdown の行。名前・代替テキストと、大きさ・中身の目印（ハッシュ値の先頭）。Link があれば画像へのリンクの行も。
+    #     Picture は Name・Text（代替テキスト）・Cell・Width・Height・Hash・Hidden・Link
+    param($Picture, [switch] $CellAddress)
+    $line = '- ' + $Picture.Name
+    if ($CellAddress -and $Picture.Cell) { $line = '- {0}（{1} 付近）' -f $Picture.Name, $Picture.Cell }
+    if ($Picture.Text) { $line += ': ' + (ConvertTo-MarkdownText $Picture.Text) }
+    $info = @()
+    if ($Picture.Width -gt 0 -and $Picture.Height -gt 0) { $info += ('{0}×{1}' -f $Picture.Width, $Picture.Height) }
+    if ($Picture.Hash) { $info += $Picture.Hash.Substring(0, [math]::Min(8, $Picture.Hash.Length)) }
+    if ($Picture.Hidden) { $info += '非表示' }
+    if ($info.Count -gt 0) { $line += '（画像 ' + ($info -join '・') + '）' }
+    $line
+    if ($Picture.Link) { '  ![{0}](<{1}>)' -f ($Picture.Name -replace '[\[\]]', ''), $Picture.Link }
+}
+
 function ConvertTo-SheetMarkdownLines {
     #     Search-Excel の結果（1 ブック分。Target は Value・Comment・Shape・SheetName）を、
     #     シート名 → そのシートの Markdown の行（「## シート名」から）の順序付き辞書にする。
@@ -4503,18 +4519,7 @@ function ConvertTo-SheetMarkdownLines {
             # 画像の中身は、大きさと中身の目印（ハッシュ値の先頭）で表す（差し替えると差分に出る）
             $lines.Add('### 画像')
             $lines.Add('')
-            foreach ($p in $pics) {
-                $line = '- ' + $p.Name
-                if ($CellAddress -and $p.Cell) { $line = '- {0}（{1} 付近）' -f $p.Name, $p.Cell }
-                if ($p.Text) { $line += ': ' + (ConvertTo-MarkdownText $p.Text) }
-                $info = @()
-                if ($p.Width -gt 0 -and $p.Height -gt 0) { $info += ('{0}×{1}' -f $p.Width, $p.Height) }
-                if ($p.Hash) { $info += $p.Hash.Substring(0, [math]::Min(8, $p.Hash.Length)) }
-                if ($p.Hidden) { $info += '非表示' }
-                if ($info.Count -gt 0) { $line += '（画像 ' + ($info -join '・') + '）' }
-                $lines.Add($line)
-                if ($p.Link) { $lines.Add(('  ![{0}](<{1}>)' -f ($p.Name -replace '[\[\]]', ''), $p.Link)) }
-            }
+            foreach ($p in $pics) { foreach ($l in (Get-PictureMarkdownLines $p -CellAddress:$CellAddress)) { $lines.Add($l) } }
             $lines.Add('')
         }
         if ($s.Comments.Count -gt 0) {
@@ -4590,15 +4595,19 @@ function Get-WordParts {
 function Get-WordParagraphText {
     #     段落（w:p）の文字。テキストボックス（w:txbxContent）の中と、互換用の写し（mc:Fallback）・段落の書式（タブ位置）は含めない。
     #     削除した変更履歴の文字（w:delText）と、移動した変更履歴の移動元（w:moveFrom。移動先 w:moveTo に同じ文字がある）、
-    #     ルビ（ふりがな。w:rt）の文字は含めない（ルビを振った文字 w:rubyBase は含める）
-    param($Paragraph, $Nsm)
+    #     ルビ（ふりがな。w:rt）の文字は含めない（ルビを振った文字 w:rubyBase は含める）。
+    #     Notes（「footnoteReference/番号」→ 印）を渡すと、脚注の付いているところに [^印] を入れる
+    param($Paragraph, $Nsm, [hashtable] $Notes)
     $depth = $Paragraph.SelectNodes('ancestor::w:txbxContent', $Nsm).Count
     $fallback = $Paragraph.SelectNodes('ancestor::mc:Fallback', $Nsm).Count
-    $xpath = './/*[(self::w:t or self::w:tab or self::w:br or self::w:cr) and not(ancestor::w:pPr) and not(ancestor::w:moveFrom) and not(ancestor::w:rt) and count(ancestor::w:txbxContent) = {0} and count(ancestor::mc:Fallback) = {1}]' -f $depth, $fallback
+    $names = 'self::w:t or self::w:tab or self::w:br or self::w:cr'
+    if ($Notes) { $names += ' or ((self::w:footnoteReference or self::w:endnoteReference) and not(ancestor::w:del))' }
+    $xpath = './/*[({2}) and not(ancestor::w:pPr) and not(ancestor::w:moveFrom) and not(ancestor::w:rt) and count(ancestor::w:txbxContent) = {0} and count(ancestor::mc:Fallback) = {1}]' -f $depth, $fallback, $names
     $sb = New-Object System.Text.StringBuilder
     foreach ($n in $Paragraph.SelectNodes($xpath, $Nsm)) {
         if ($n.LocalName -eq 't') { [void]$sb.Append($n.InnerText) }
         elseif ($n.LocalName -eq 'tab') { [void]$sb.Append("`t") }
+        elseif ($n.LocalName -like '*Reference') { [void]$sb.Append('[^' + $Notes[('{0}/{1}' -f $n.LocalName, $n.GetAttribute('id', $n.NamespaceURI))] + ']') }
         else { [void]$sb.Append("`n") }
     }
     return $sb.ToString().Trim()
@@ -4666,6 +4675,19 @@ function Get-WordTextBoxes {
     foreach ($box in $Doc.SelectNodes('//w:txbxContent[not(ancestor::mc:Fallback)]', $Nsm)) {
         $n++
         [pscustomobject]@{ Name = ('テキストボックス {0}' -f $n); Text = (Get-WordTextBoxText $box $Nsm) }
+    }
+}
+
+function Read-WordComments {
+    #     Word のコメント（comments.xml）の Id・Author・Text（段落は改行でつなぐ）
+    param($Package)
+    $doc = Read-PartXml -Package $Package -PartName 'word/comments.xml'
+    if ($null -eq $doc) { return }
+    $nsm = New-WordNamespaceManager $doc
+    $wordNs = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    foreach ($cm in $doc.SelectNodes('//w:comment', $nsm)) {
+        $text = (@(foreach ($p in $cm.SelectNodes('.//w:p', $nsm)) { Get-WordParagraphText $p $nsm }) | Where-Object { $_ }) -join "`n"
+        [pscustomobject]@{ Id = $cm.GetAttribute('id', $wordNs); Author = $cm.GetAttribute('author', $wordNs); Text = $text }
     }
 }
 

@@ -172,11 +172,11 @@
         }
         @{
             Id = 'Markdown'; Label = 'Markdown（文字）にする'; Group = '変わったところを見る'; Tool = 'Export-ExcelToMarkdown.ps1'
-            Summary = 'Excel を Markdown（表は Markdown の表）にします。AI に読ませたり、git で文字の差分を見たりするときに使います。'
+            Summary = 'Excel と Word を Markdown（表は Markdown の表）にします。AI に読ませたり、git で文字の差分を見たりするときに使います。'
             Image = 'export-exceltomarkdown.png'
             Main = @('Path', 'OutDir', 'CellAddress')
-            Labels = @{ Path = 'Excel のファイル・フォルダ'; OutDir = 'Markdown の保存先のフォルダ'; CellAddress = 'セル番地を付ける（AI に場所を答えさせるとき）' }
-            Required = @('Path', 'OutDir'); Hide = @('TextConv'); Open = @('OutDir'); Keywords = 'Markdown テキスト git'
+            Labels = @{ Path = 'Excel・Word のファイル・フォルダ'; OutDir = 'Markdown の保存先のフォルダ'; CellAddress = 'セル番地・段落の番号を付ける（AI に場所を答えさせるとき）' }
+            Required = @('Path', 'OutDir'); Hide = @('TextConv'); Open = @('OutDir'); Keywords = 'Markdown テキスト git Word ワード Copilot AI'
         }
 
         # ---------------------------------------------------------------- レビュー・提出
