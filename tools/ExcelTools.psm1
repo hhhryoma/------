@@ -1893,12 +1893,44 @@ function Get-ToolOutputKind {
     return $null
 }
 
+function Get-BackupFolderOf {
+    #     ファイルが、前に書き換える前のファイルを残したフォルダ（印のファイルのあるフォルダ）の中にあれば、そのフォルダ（Root からの相対パス）。無ければ $null。
+    #     Root 自体に印があるときは数えない（そのフォルダを指定したときは対象にする）。Cache は調べたフォルダを覚えておくハッシュテーブル
+    param([string] $FilePath, [string] $Root, [hashtable] $Cache)
+    $backup = $null
+    $dir = [System.IO.Path]::GetDirectoryName($FilePath)
+    while ($dir -and $dir.TrimEnd('\', '/').Length -gt $Root.Length -and $dir.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase)) {
+        if (-not $Cache.ContainsKey($dir)) { $Cache[$dir] = Test-Path -LiteralPath (Join-Path $dir $script:BackupMarkerName) }
+        if ($Cache[$dir]) { $backup = $dir.Substring($Root.Length).Trim('\', '/') }
+        $dir = [System.IO.Path]::GetDirectoryName($dir)
+    }
+    return $backup
+}
+
+function Save-BackupFile {
+    #     書き換える前のファイル（Entry。Info・Root・Relative）を -BackupDir に残し、印のファイルを置く。Folders は Get-BackupFolderNames の戻り値。
+    #     残せなければ例外にする（呼んだツールは、そのファイルを書き換えない）。
+    #     戻り値: 前に残したファイルと名前が同じため番号を付けて残したときは、残したファイルの BackupDir からの相対パス（ほかは $null）
+    param($Entry, [string] $BackupDir, [hashtable] $Folders, [string] $Tool)
+    $dest = Join-Path $BackupDir $Entry.Relative
+    if ($Folders.Count -gt 0) { $dest = Join-Path (Join-Path $BackupDir $Folders[$Entry.Root]) $Entry.Relative }
+    try {
+        $path = Get-BackupPath $dest
+        New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) -ErrorAction Stop | Out-Null
+        Copy-Item -LiteralPath $Entry.Info.FullName -Destination $path -Force -ErrorAction Stop
+    }
+    catch { throw ('書き換える前のファイルを残せないため、書き換えていません: {0}（残す場所: {1}）' -f $_.Exception.Message, $dest) }
+    # 設計書を読むツールが、残したファイルを設計書として読まないように、印のファイルを置く
+    Add-BackupMarker $BackupDir $Tool
+    if ($path -ne $dest) { return $path.Substring($BackupDir.Length).TrimStart('\', '/') }
+}
+
 function Add-BackupMarker {
     #     書き換える前のファイルを残したフォルダ（-BackupDir）に印のファイルを置く（無ければ）。設計書を読むツールは、印のあるフォルダを読まない
     param([string] $BackupDir, [string] $Tool)
     $marker = Join-Path $BackupDir $script:BackupMarkerName
     if (Test-Path -LiteralPath $marker) { return }
-    $text = "このフォルダには、{0} が書き換える前のファイルを残しています。`r`n設計書を読むツール（Test-DesignConsistency.ps1・Measure-DesignSize.ps1 など）は、このファイルのあるフォルダを読みません。`r`n" -f $Tool
+    $text = "このフォルダには、{0} が書き換える前のファイルを残しています。`r`n設計書を読むツール（Test-DesignConsistency.ps1・Measure-DesignSize.ps1 など）は、このファイルのあるフォルダを読みません。`r`n書き換えるツール（Replace-Excel.ps1 など）も、このフォルダの中は書き換えません。`r`n" -f $Tool
     try {
         if (-not (Test-Path -LiteralPath $BackupDir)) { New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null }
         [System.IO.File]::WriteAllText($marker, $text, (New-Object System.Text.UTF8Encoding($true)))
@@ -1960,14 +1992,7 @@ function Select-DesignFiles {
                 if ($rel.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) { $rel = $rel.Substring($root.Length).TrimStart('\', '/') }
                 # 書き換える前のファイルを残したフォルダ（指定したフォルダより下で、印のファイルのあるフォルダ）
                 $backup = $null
-                if ($item.PSIsContainer) {
-                    $dir = $f.DirectoryName
-                    while ($dir -and $dir.TrimEnd('\', '/').Length -gt $root.Length -and $dir.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) {
-                        if (-not $markerOf.ContainsKey($dir)) { $markerOf[$dir] = Test-Path -LiteralPath (Join-Path $dir $script:BackupMarkerName) }
-                        if ($markerOf[$dir]) { $backup = $dir.Substring($root.Length).Trim('\', '/') }
-                        $dir = [System.IO.Path]::GetDirectoryName($dir)
-                    }
-                }
+                if ($item.PSIsContainer) { $backup = Get-BackupFolderOf $f.FullName $root $markerOf }
                 if ($backup) { $skipped.Add([pscustomobject]@{ Kind = '書き換える前のファイル'; Note = $backup }); continue }
                 $output = Get-ToolOutputKind $f.FullName
                 if ($output) { $skipped.Add([pscustomobject]@{ Kind = 'ツールの出力'; Note = ('{0}（{1}）' -f $rel, $output) }); continue }

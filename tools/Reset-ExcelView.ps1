@@ -199,6 +199,11 @@ function Test-FileLocked {
 
 $files = New-Object System.Collections.Generic.List[object]
 $seen = @{}
+# -BackupDir の中（前に残したファイル）は直さない。名前の先頭が同じだけのフォルダ（「旧版」に対する「旧版_資料」など）は直す
+$backupPrefix = $null
+if ($BackupDir) { $backupPrefix = $BackupDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar }
+$markerOf = @{}
+$keptFolders = @{}   # 前に書き換える前のファイルを残したフォルダ（中は書き換えない）
 foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
     if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
@@ -214,13 +219,18 @@ foreach ($p in $Path) {
         foreach ($f in $found) {
             if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains $f.Extension.ToLowerInvariant()) { continue }
             if ($f.Name.StartsWith('~$')) { continue }
-            if ($BackupDir -and $f.FullName.StartsWith($BackupDir, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($backupPrefix -and $f.FullName.StartsWith($backupPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($seen.ContainsKey($f.FullName)) { continue }
+            if ($item.PSIsContainer) {
+                $kept = Get-BackupFolderOf $f.FullName $root $markerOf
+                if ($kept) { $keptFolders[$kept] = $true; continue }
+            }
             $seen[$f.FullName] = $true
             $files.Add([pscustomobject]@{ Info = $f; Root = $root; Relative = $f.FullName.Substring($root.Length).TrimStart('\', '/') })
         }
     }
 }
+if ($keptFolders.Count -gt 0) { Write-Host ('前に残した「書き換える前のファイル」のフォルダの中は、書き換えません: {0}' -f ((@($keptFolders.Keys) | Sort-Object) -join '、')) }
 if ($files.Count -eq 0) { Write-Warning '対象の Excel ファイル（.xlsx / .xlsm）がありません。'; return }
 
 $backupFolders = Get-BackupFolderNames $files.ToArray()
@@ -258,14 +268,8 @@ foreach ($entry in $files) {
                 if (Test-FileLocked $file.FullName) { throw 'ファイルを開いているため書き換えられません（Excel で閉じてから実行してください）' }
                 $lastWrite = $file.LastWriteTimeUtc
                 if ($BackupDir) {
-                    $dest = Join-Path $BackupDir $entry.Relative
-                    if ($backupFolders.Count -gt 0) { $dest = Join-Path (Join-Path $BackupDir $backupFolders[$entry.Root]) $entry.Relative }
-                    $backupPath = Get-BackupPath $dest
-                    if ($backupPath -ne $dest) { $renamed.Add($backupPath.Substring($BackupDir.Length).TrimStart('\', '/')) }
-                    New-Item -ItemType Directory -Force -Path (Split-Path $backupPath -Parent) | Out-Null
-                    Copy-Item -LiteralPath $file.FullName -Destination $backupPath -Force
-                    # 設計書を読むツールが、残したファイルを設計書として読まないように、印のファイルを置く
-                    Add-BackupMarker $BackupDir 'Reset-ExcelView.ps1'
+                    $numbered = Save-BackupFile $entry $BackupDir $backupFolders 'Reset-ExcelView.ps1'
+                    if ($numbered) { $renamed.Add($numbered) }
                 }
                 $null = Repair-Workbook -FilePath $file.FullName
                 if ($KeepTimestamp) { [System.IO.File]::SetLastWriteTimeUtc($file.FullName, $lastWrite) }

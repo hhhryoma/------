@@ -325,6 +325,18 @@ function Get-GuiDefaultOutputs {
     return $result
 }
 
+function Get-GuiDefaultBackupDir {
+    #     書き換える前のファイルの保存先（BackupDir の欄）が空のときに使うフォルダ（結果の保存先の中の「書き換える前_日時」。同じ名前があれば連番）。
+    #     使わないとき（欄の無い処理・保存先を入れてあるとき・チェックだけで直さないとき）は空
+    param($Entry, $Fields, $Arguments, [string] $Dir = (Get-GuiResultDir), [datetime] $Now = (Get-Date))
+    if (@($Fields | Where-Object Name -eq 'BackupDir').Count -eq 0 -or $Arguments.Contains('BackupDir')) { return '' }
+    if ($Entry.ConfirmWhen -and -not $Arguments.Contains($Entry.ConfirmWhen)) { return '' }
+    $base = Join-Path $Dir ('書き換える前_' + $Now.ToString('yyyyMMdd_HHmmss', [System.Globalization.CultureInfo]::InvariantCulture))
+    $candidate = $base
+    for ($n = 2; Test-Path -LiteralPath $candidate; $n++) { $candidate = '{0}({1})' -f $base, $n }
+    return $candidate
+}
+
 function Find-GuiNewResult {
     #     フォルダに保存する処理（週次報告・品質評価など）の結果のファイル: フォルダの直下で、実行を始めてから書いたもののうち、
     #     Excel → HTML → PDF → CSV → 文字 の順、同じ種類なら新しいもの。無ければ $null
@@ -787,7 +799,7 @@ function New-GuiWindow {
     $s = @{
         Catalog = (Get-GuiCatalog @catalogArgs); SettingsPath = $SettingsPath; Settings = (Read-GuiSettings $SettingsPath)
         InitialPaths = @($Path | Where-Object { $_ }); Bindings = (New-Object System.Collections.Generic.List[object]); WrapLabels = (New-Object System.Collections.Generic.List[object])
-        Entry = $null; Run = $null; RunArguments = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastConsoleScript = $null; AutoOutputs = @{}; LastRun = $null; LastSupport = ''
+        Entry = $null; Run = $null; RunArguments = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastMessage = ''; LastConsoleScript = $null; AutoOutputs = @{}; LastRun = $null; LastSupport = ''
         Quiet = [bool]$Quiet; QuietAnswer = $true; CanDrop = ([System.Threading.Thread]::CurrentThread.GetApartmentState() -eq [System.Threading.ApartmentState]::STA)
     }
     $script:Gui = $s
@@ -1582,6 +1594,7 @@ function Show-GuiMessage {
     #     メッセージの画面（Quiet のときは出さず、確認には QuietAnswer で答える）。戻り値: はい なら $true
     param([string] $Text, [switch] $YesNo, [switch] $Warning)
     $s = $script:Gui
+    $s.LastMessage = $Text
     if ($s.Quiet) { return $s.QuietAnswer }
     $buttons = [System.Windows.Forms.MessageBoxButtons]::OK
     if ($YesNo) { $buttons = [System.Windows.Forms.MessageBoxButtons]::YesNo }
@@ -1635,7 +1648,12 @@ function Invoke-GuiRun {
     $whatIf = $entry.WhatIf -and $s.WhatIf.Checked
     if ($whatIf) { $arguments['WhatIf'] = $true }
     elseif ($entry.Confirm -and (-not $entry.ConfirmWhen -or $arguments.Contains($entry.ConfirmWhen))) {
-        if (-not (Show-GuiMessage $entry.Confirm -YesNo -Warning)) { Write-GuiLog '取りやめました。' 'Gray'; return }
+        # 書き換える前のファイルは、保存先が空欄でも必ず残す（元に戻せるように）
+        $backupDir = Get-GuiDefaultBackupDir $entry $s.CurrentFields $arguments
+        if ($backupDir) { $arguments['BackupDir'] = $backupDir }
+        $question = $entry.Confirm
+        if ($arguments.Contains('BackupDir')) { $question += "`n`n書き換える前のファイルは、次のフォルダに残します。`n" + $arguments['BackupDir'] }
+        if (-not (Show-GuiMessage $question -YesNo -Warning)) { Write-GuiLog '取りやめました。' 'Gray'; return }
         foreach ($k in $entry.ConfirmArguments.Keys) { $arguments[$k] = $entry.ConfirmArguments[$k] }
     }
     Add-GuiRecent $s.Settings $entry.Id
@@ -1833,10 +1851,12 @@ function Save-GuiCurrentValues {
 }
 
 function Copy-GuiCommand {
-    #     同じことをする PowerShell のコマンドをクリップボードに写す（結果の欄が空なら既定の保存先を入れる）
+    #     同じことをする PowerShell のコマンドをクリップボードに写す（結果・書き換える前のファイルの保存先が空なら、既定の保存先を入れる）
     $s = $script:Gui
     $arguments = Get-GuiRunArguments
     if ($null -eq $arguments) { return }
+    $backupDir = Get-GuiDefaultBackupDir $s.Entry $s.CurrentFields $arguments
+    if ($backupDir) { $arguments['BackupDir'] = $backupDir }
     $text = Format-GuiCommandLine $s.Entry.ToolPath $arguments
     try { [System.Windows.Forms.Clipboard]::SetText($text); Write-GuiLog 'コマンドをクリップボードに写しました:' 'Gray' }
     catch { Write-GuiLog 'クリップボードに写せませんでした。次のコマンドを写してください:' 'DarkYellow' }
