@@ -3026,6 +3026,93 @@ function Read-HeaderCandidates {
     return $candidates
 }
 
+# 要件一覧の見出し（ID は前のものほど詳しい）
+$script:RequirementIdHeaders = @('要件ID', '要件No', '要求ID', '要求No', '要件番号', '要求番号', 'ID', 'No')
+$script:RequirementNameHeaders = @('要件名', '要件', '要求名', '要求', '要件内容', '要求内容', '機能要件', '内容', '概要')
+
+function Read-RequirementList {
+    #     要件一覧を読む。要件 ID と要件名の見出しがある表で、ID が英字を含むもの（改訂履歴の No などは読まない）
+    #       Books: 要件一覧のブック（ConvertTo-DesignBooks）。CsvPaths: 要件一覧の CSV
+    #     戻り値: 要件 ID のキー（ConvertTo-Label の大文字）→ @{ Id; Name; Place = @{ File; Path; Sheet; Row; Col; Cell }; NameLabel = 要件名の見出し;
+    #             Values = 見出し → 文字（要件の行のすべての列。同じ ID の行が続くときと、ID の無い続きの行は、改行でつなぐ） }（読んだ順）
+    param($Books, [string[]] $CsvPaths)
+    $list = [ordered]@{}
+    $idLabels = @($script:RequirementIdHeaders | ForEach-Object { ConvertTo-Label $_ })
+    $nameLabels = @($script:RequirementNameHeaders | ForEach-Object { ConvertTo-Label $_ })
+    $addValue = {
+        param($Values, [string] $Label, [string] $Text)
+        $t = $Text.Trim()
+        if (-not $Label -or -not $t) { return }
+        if (-not $Values.Contains($Label)) { $Values[$Label] = $t }
+        elseif (@($Values[$Label] -split "`n") -notcontains $t) { $Values[$Label] += "`n" + $t }
+    }
+    foreach ($book in @(if ($Books) { $Books.Values })) {
+        $found = $false
+        foreach ($sheetName in $book.Sheets.Keys) {
+            $grid = $book.Sheets[$sheetName]
+            # 要件 ID と要件名の見出しがある行のうち、ID の見出しがいちばん詳しい行（2 行の見出しの「No | 要件」の下の「ID | 内容」など）
+            $idLabel = $null; $nameLabel = $null
+            foreach ($row in $grid.Rows) {
+                $labels = @($grid.Labels[$row].Values)
+                $rowIdLabel = @($idLabels | Where-Object { $labels -contains $_ })[0]
+                $rowNameLabel = @($nameLabels | Where-Object { $labels -contains $_ })[0]
+                if ($rowIdLabel -and $rowNameLabel -and (-not $idLabel -or [Array]::IndexOf($idLabels, $rowIdLabel) -lt [Array]::IndexOf($idLabels, $idLabel))) { $idLabel = $rowIdLabel; $nameLabel = $rowNameLabel }
+            }
+            if (-not $idLabel) { continue }
+            foreach ($t in (Find-DesignTables $grid @($idLabel, $nameLabel) $idLabel)) {
+                $idCol = $t.ColumnOf[$idLabel]
+                # ID が数字だけの表（改訂履歴の No など。行の番号で、要件 ID ではない）は読まない
+                if (@($t.Rows | Where-Object { ([string]$_.Cells[$idCol]).Normalize($script:Nfkc) -match '[A-Za-z]' }).Count -eq 0) { continue }
+                $found = $true
+                # 列 → 見出し（2 行の見出しで、ID の行に見出しが無い列は、1 つ上の行の見出し）
+                $labelOf = @{}
+                foreach ($c in @($grid.Cols[$t.HeaderRow - 1] | Where-Object { $_ })) { $labelOf[$c] = $grid.Labels[$t.HeaderRow - 1][$c] }
+                foreach ($c in $grid.Cols[$t.HeaderRow]) { $labelOf[$c] = $grid.Labels[$t.HeaderRow][$c] }
+                foreach ($dr in $t.Rows) {
+                    $id = ([string]$dr.Cells[$idCol]).Trim()
+                    $k = (ConvertTo-Label $id).ToUpperInvariant()
+                    if (-not $k) { continue }
+                    if (-not $list.Contains($k)) {
+                        $place = [pscustomobject]@{ File = $book.File; Path = $book.Path; Sheet = $sheetName; Row = $dr.Row; Col = $idCol; Cell = ('{0}{1}' -f (ConvertTo-ColumnName $idCol), $dr.Row) }
+                        $list[$k] = [pscustomobject]@{ Id = $id; Name = ([string]$dr.Cells[$t.ColumnOf[$nameLabel]]).Trim(); Place = $place; NameLabel = $nameLabel; Values = [ordered]@{} }
+                    }
+                    # この行と、すぐ下に続く ID の無い行（1 つの要件を何行かに分けて書いたもの）
+                    $row = $dr.Row
+                    do {
+                        foreach ($c in $grid.Cols[$row]) { & $addValue $list[$k].Values $(if ($labelOf.ContainsKey($c)) { $labelOf[$c] } else { '{0}列' -f (ConvertTo-ColumnName $c) }) $grid.Cells[$row][$c] }
+                        $row++
+                    } while ($grid.Cells.ContainsKey($row) -and -not ([string]$grid.Cells[$row][$idCol]).Trim() -and @($grid.Cells[$row].Values | Where-Object { $_.TrimStart().StartsWith('■') }).Count -eq 0)
+                }
+            }
+        }
+        if (-not $found) { Write-Warning ("{0}: 要件の表が見つかりません（要件ID と要件名の見出しがあり、ID が REQ-001 のように英字を含む表を探します）" -f $book.File) }
+    }
+    foreach ($csv in @($CsvPaths | Where-Object { $_ })) {
+        $file = [System.IO.Path]::GetFileName($csv)
+        $rows = Read-CsvFile $csv @() '要件一覧'
+        if ($rows.Count -eq 0) { continue }
+        $names = @($rows[0].PSObject.Properties | ForEach-Object { $_.Name })
+        # 見出しがいちばん詳しい列（No と要件ID があれば要件ID）
+        $idName = @(foreach ($l in $idLabels) { $names | Where-Object { (ConvertTo-Label $_) -eq $l } })[0]
+        $nameName = @(foreach ($l in $nameLabels) { $names | Where-Object { (ConvertTo-Label $_) -eq $l } })[0]
+        if (-not $idName) { Write-Warning ("{0}: 要件 ID の列が見つかりません" -f $file); continue }
+        $line = 1
+        foreach ($r in $rows) {
+            $line++
+            $id = ([string]$r.$idName).Trim()
+            $k = (ConvertTo-Label $id).ToUpperInvariant()
+            if (-not $k) { continue }
+            if (-not $list.Contains($k)) {
+                $nameText = ''
+                if ($nameName) { $nameText = ([string]$r.$nameName).Trim() }
+                $list[$k] = [pscustomobject]@{ Id = $id; Name = $nameText; Place = [pscustomobject]@{ File = $file; Path = $csv; Sheet = ''; Row = $line; Col = 0; Cell = '' }; NameLabel = (ConvertTo-Label $nameName); Values = [ordered]@{} }
+            }
+            foreach ($n in $names) { & $addValue $list[$k].Values (ConvertTo-Label $n) ([string]$r.$n) }
+        }
+    }
+    return $list
+}
+
 function Get-DesignPhase {
     #     設計書の工程: '基本設計' か ''（詳細設計など）。BasicRoots（-BasicDesign で指定したファイル・フォルダのフルパス）の中は基本設計。
     #     それ以外は、ファイル名から上のフォルダへ順に、名前に「基本設計・外部設計・概要設計」か先頭の「BD」（BD01_画面一覧.xlsx）があれば基本設計、
