@@ -371,7 +371,7 @@ function Read-SharedStrings {
         }
     }
 
-    return [pscustomobject]@{ Strings = $strings; Hits = $hits; OneLine = $oneLine }
+    return [pscustomobject]@{ Strings = $strings; Hits = $hits; OneLine = $oneLine; HitIds = $null; DropNumbers = $false; Filters = @{} }
 }
 
 function Read-DateStyles {
@@ -413,12 +413,98 @@ function New-Hit {
     return [SearchExcelHit]::new($script:CurrentFile, $location, $Sheet, $Cell, $Kind, $Text, $Name, $script:CurrentPath)
 }
 
+# ---- 一致しないセルを先に除く（速くするため） ----
+#     セルを 1 つずつ見る処理は遅いので、一致しないと分かっているセルを、シートの XML の文字から正規表現でまとめて除いてから見る。
+#     除くのは、決まった書き方（<c r="A1" s="3" t="s"><v>12</v></c> など）で、一致しないと言い切れるセルだけ。
+#     ほかの書き方のセルは残し、今までどおり 1 つずつ見る（除けなくても、遅くなるだけで結果は変わらない）。
+
+function Get-LiteralWords {
+    #     検索パターンが記号の無い語（A|B のように並べたものも）なら、その語。ほかの正規表現なら空
+    if ($SimpleMatch) {
+        if ($IgnoreWidth) { return @($Pattern.Normalize($nfkc)) }
+        return @($Pattern)
+    }
+    if ($Pattern -match '[\\.\[\]*+?{}^$#()]') { return @() }
+    return @($Pattern.Split('|'))
+}
+
+function Read-SheetText {
+    #     シートの XML を文字で読む。先に除く処理に向かないもの（大きすぎる・UTF-8 でない・CDATA やコメントがある・
+    #     r="A1" から始まらないセルや行がある）は $null を返し、少しずつ読むほうに任せる
+    param($Package, [string] $PartName)
+
+    $entry = Get-PackageEntry -Package $Package -PartName $PartName
+    if ($null -eq $entry -or $entry.Length -gt 64MB) { return $null }
+    $sr = [System.IO.StreamReader]::new($entry.Open(), [System.Text.UTF8Encoding]::new($false, $true), $false)
+    try { $xml = $sr.ReadToEnd() }
+    catch [System.Text.DecoderFallbackException] { return $null }
+    finally { $sr.Dispose() }
+    if ($xml.Length -gt 0 -and $xml[0] -eq [char]0xFEFF) { $xml = $xml.Substring(1) }
+
+    $declared = [regex]::Match($xml.Substring(0, [math]::Min(200, $xml.Length)), '^<\?xml[^>]*\sencoding\s*=\s*["'']([^"'']+)')
+    if ($declared.Success -and $declared.Groups[1].Value -ne 'utf-8') { return $null }
+    if ($xml.IndexOf([char]0) -ge 0 -or $xml.IndexOf('<!', [System.StringComparison]::Ordinal) -ge 0 -or $irregularCell.IsMatch($xml)) { return $null }
+    return $xml
+}
+
+function Get-CellFilter {
+    #     除くセルの正規表現。空のセルと、一致しない共有文字列のセル（$Shared.HitIds が $null なら残す）、
+    #     数のセル（$Shared.DropNumbers が $true のとき）、文字・数式のセル（-Text のとき）
+    param($Shared, [bool] $Text)
+
+    # 番号の入らないものはどのブックでも同じなので使い回し、入るものはブックの中で使い回す
+    $ids = $Shared.HitIds
+    $filters = $Shared.Filters
+    if (-not $ids) { $filters = $cellFilters }
+    $key = '{0}/{1}/{2}' -f ($null -ne $ids), $Shared.DropNumbers, $Text
+    if ($filters.ContainsKey($key)) { return $filters[$key] }
+
+    $num   = '-?[0-9]{1,20}(?:\.[0-9]{1,20})?(?:E-[0-9]{1,3})?'
+    $forms = @('(?: t="[A-Za-z]+")?(?: ?/>|></c>)')
+    if ($null -ne $ids) {
+        $other = ''
+        if ($ids) { $other = '(?!(?:' + $ids + ')<)' }
+        $forms += ' t="s"><v>' + $other + '(?:0|[1-9][0-9]*)</v></c>'
+    }
+    if ($Shared.DropNumbers) { $forms += '(?: t="n")?><v>' + $num + '</v></c>' }
+    if ($Text) {
+        $forms += '(?: t="(?:n|str|e)")?><f>[^<&]*</f>(?:<v>[^<&]*</v>|<v ?/>)?</c>'
+        $forms += ' t="(?:str|e)"><v>[^<&]*</v></c>'
+        $forms += ' t="inlineStr">(?:<is>(?:<t(?: xml:space="preserve")?>[^<&]*</t>|<t ?/>)</is>)?</c>'
+    }
+    $source = '<c r="[A-Z]+[0-9]+"(?: s="[0-9]+")?(?:' + ($forms -join '|') + ')'
+    $options = [System.Text.RegularExpressions.RegexOptions]::None
+    if (-not $ids) { $options = [System.Text.RegularExpressions.RegexOptions]::Compiled }   # 作るのに時間がかかるので、使い回すものだけ
+    $filters[$key] = [regex]::new($source, $options)
+    return $filters[$key]
+}
+
+function Remove-UnmatchedCells {
+    #     シートの XML から、一致しないと分かっているセルと、セルの無くなった行を除く
+    param([string] $Xml, $Shared)
+
+    $textOk = $false
+    if ($literalText -and $Shared.DropNumbers -and $Xml.IndexOf('_x', [System.StringComparison]::Ordinal) -lt 0) {
+        # シートの XML のどこにも語が無ければ、文字・数式のセルも一致しない
+        $probe = $Xml
+        if ($IgnoreWidth) { $probe = $probe.Normalize($nfkc) }
+        $textOk = -not $rx.IsMatch($probe)
+    }
+    $filter = Get-CellFilter -Shared $Shared -Text $textOk
+    return $emptyRow.Replace($filter.Replace($Xml, ''), '')
+}
+
 function Search-WorksheetCells {
     #     ワークシートの XML を先頭から順に読み、セルの値・数式を検索する。
-    #     巨大なシートでもメモリに載せないよう XmlReader で逐次処理する。
+    #     一致しないセルを先に除けるシートは除いてから、除けないシート（巨大なシートなど）はそのまま、XmlReader で逐次処理する。
     param($Package, [string] $PartName, [string] $SheetName, $Shared, $DateStyles, [bool] $Date1904)
 
-    $reader = New-PartXmlReader -Package $Package -PartName $PartName
+    $xml = Read-SheetText -Package $Package -PartName $PartName
+    if ($null -ne $xml) {
+        $xml = Remove-UnmatchedCells -Xml $xml -Shared $Shared
+        $reader = [System.Xml.XmlReader]::Create([System.IO.StringReader]::new($xml), $sheetXmlSettings)
+    }
+    else { $reader = New-PartXmlReader -Package $Package -PartName $PartName }
     if ($null -eq $reader) { return }
 
     $sstStrings = $Shared.Strings
@@ -508,7 +594,12 @@ function Search-WorksheetCells {
                         $inline = Read-RichText -Reader $reader
                     }
                 }
-                elseif ($wantHeaderFooter -and (Get-HeaderFooterName $name)) {
+                elseif ($skipElements.Contains($name) -and -not ($fill -and $name -eq 'mergeCells')) {
+                    # 検索しない要素（列幅・結合など）は、中身ごと読み飛ばす
+                    $reader.Skip()
+                    $advance = $false
+                }
+                elseif ($wantHeaderFooter -and $headerElements.Contains($name)) {
                     $label = Get-HeaderFooterName $name
                     $raw = $reader.ReadElementContentAsString()
                     $advance = $false
@@ -829,8 +920,16 @@ function Search-OpenXmlWorkbook {
             $dateStyles = Read-DateStyles -Package $pkg -PartName $stylesPart
         }
         else {
-            $shared = [pscustomobject]@{ Strings = @(); Hits = @(); OneLine = @() }
+            $shared = [pscustomobject]@{ Strings = @(); Hits = @(); OneLine = @(); HitIds = ''; DropNumbers = $true; Filters = @{} }
             $dateStyles = @()
+        }
+        # 先に除いてよいセル（Remove-UnmatchedCells）。経過時間の書式に文字があると（[h]"時間" など）、数のセルにも文字が出るので、数のセルは残す
+        if ($wantValue) {
+            $shared.DropNumbers = $literalNumber -and @($dateStyles | Where-Object { $_ -is [string] -and $_ -notmatch '^[\[\]hms:.0;@ ]*$' }).Count -eq 0
+            $ids = New-Object System.Collections.Generic.List[string]
+            $at = $shared.Hits.IndexOf($true)
+            while ($at -ge 0 -and $ids.Count -le $maxSharedIds) { $ids.Add([string]$at); $at = $shared.Hits.IndexOf($true, $at + 1) }
+            if ($ids.Count -le $maxSharedIds) { $shared.HitIds = $ids -join '|' }
         }
 
         foreach ($sheet in $wbDoc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) {
@@ -861,8 +960,10 @@ function Search-OpenXmlWorkbook {
 
             if ($wantComment -or $wantShape) {
                 $sheetRels = Get-PartRelationships -Package $pkg -PartName $rel.Target
-                if ($wantComment) { Search-SheetComments -Package $pkg -Rels $sheetRels -SheetName $sheetName }
-                if ($wantShape)   { Search-SheetShapes -Package $pkg -Rels $sheetRels -SheetName $sheetName }
+                if ($sheetRels.Count -gt 0) {
+                    if ($wantComment) { Search-SheetComments -Package $pkg -Rels $sheetRels -SheetName $sheetName }
+                    if ($wantShape)   { Search-SheetShapes -Package $pkg -Rels $sheetRels -SheetName $sheetName }
+                }
             }
         }
 
@@ -1321,6 +1422,24 @@ function Get-FileSignature {
     finally { $fs.Dispose() }
 }
 
+# 一致しないセルを先に除く処理の準備（Remove-UnmatchedCells）
+$literalWords  = @(Get-LiteralWords)
+# 数のセルを除けるか: どの語にも、数・日付の文字（0-9 . + - E e : / 空白）でない文字がある
+$literalNumber = $literalWords.Count -gt 0 -and @($literalWords | Where-Object { $_ -notmatch '[^0-9.+\-Ee:/ ]' }).Count -eq 0
+# 文字・数式のセルを除けるか: 改行などの制御文字と、数式の先頭に付ける = が語に無い
+$literalText   = $literalNumber -and @($literalWords | Where-Object { $_ -match '[=\x00-\x1F]' }).Count -eq 0
+$maxSharedIds  = 200
+$cellFilters   = @{}
+$emptyRow      = [regex]::new('<row r="[0-9]+"[^<>]*>\s*</row>')
+$irregularCell = [regex]::new('<(?:c|row)(?:>|/|\s(?!r="))')
+$headerElements = [System.Collections.Generic.HashSet[string]]::new([string[]]@('oddHeader', 'oddFooter', 'evenHeader', 'evenFooter', 'firstHeader', 'firstFooter'))
+$skipElements   = [System.Collections.Generic.HashSet[string]]::new([string[]]@('sheetPr', 'sheetViews', 'cols', 'mergeCells', 'conditionalFormatting', 'hyperlinks', 'rowBreaks', 'colBreaks', 'ignoredErrors', 'tableParts', 'protectedRanges', 'autoFilter'))
+if (-not ($wantValue -or $wantFormula)) { [void]$skipElements.Add('sheetData') }
+$sheetXmlSettings = [System.Xml.XmlReaderSettings]::new()
+$sheetXmlSettings.DtdProcessing  = [System.Xml.DtdProcessing]::Prohibit
+$sheetXmlSettings.XmlResolver    = $null
+$sheetXmlSettings.IgnoreComments = $true
+
 $extSet = @{}
 if ($IncludeWord) { $Extensions = @($Extensions) + @('.docx', '.docm') }
 foreach ($e in $Extensions) {
@@ -1377,6 +1496,7 @@ $allHits    = New-Object System.Collections.Generic.List[object]
 $failures   = New-Object System.Collections.Generic.List[object]
 $hitFiles   = 0
 $stopwatch  = [System.Diagnostics.Stopwatch]::StartNew()
+$progressWatch = [System.Diagnostics.Stopwatch]::StartNew()   # 進み具合を最後に出してからの時間
 
 # 読み取り結果の使い回し（New-QualityReport.ps1 が各ツールを続けて実行するあいだ、$global:ExcelToolsSearchCache に置く）。
 # 同じファイル（パス・更新日時・サイズ）を同じ条件で検索したときは、ファイルを読み直さずに前の結果を使う
@@ -1392,8 +1512,12 @@ try {
         $script:CurrentFile = $entry.Relative
         $script:CurrentPath = $file.FullName
 
-        Write-Progress -Activity 'Excel を検索中' -Status ("{0}/{1}  {2}" -f $index, $files.Count, $entry.Relative) `
-            -PercentComplete ([int](100 * $index / $files.Count))
+        # 進み具合の表示は 1 回 10 ミリ秒ほどかかる（Windows PowerShell 5.1）ので、0.2 秒おきと、時間のかかりそうな大きいファイルのときだけ出す
+        if ($index -eq 1 -or $progressWatch.ElapsedMilliseconds -ge 200 -or $file.Length -gt 1MB) {
+            Write-Progress -Activity 'Excel を検索中' -Status ("{0}/{1}  {2}" -f $index, $files.Count, $entry.Relative) `
+                -PercentComplete ([int](100 * $index / $files.Count))
+            $progressWatch.Restart()
+        }
 
         try {
             $cacheKey = $null

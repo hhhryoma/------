@@ -478,6 +478,76 @@ Test-Case 'Search-Excel: マクロシート（Excel 4.0 マクロ。リレーシ
     Assert-Equal @('一覧!A2', 'マクロ1!A2', 'マクロ2!A2') @($hits | ForEach-Object { $_.Location })
 }
 
+Test-Case 'Search-Excel: 一致しないセルを先に除いても、結果は 1 つずつ見たときと同じ（共有文字列・数・日付・数式・文字の書き方・行番号の無いセル）' {
+    $dir = New-TestDir
+    $main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    $rel  = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $pkgRel = 'http://schemas.openxmlformats.org/package/2006/relationships'
+    $cells = @(
+        't="s"><v>0</v>', 't="s"><v>1</v>', 't="s"><v>2</v>', 't="s"><v>02</v>', 't="s"><v>12</v>', 't="s"><f>B1&amp;"受注"</f><v>1</v>', 't="s">',
+        't="str"><v>受注番号</v>', 't="str"><v>&#21463;&#27880;</v>', 't="str"><f>"受"&amp;"注"</f><v>受注</v>', 't="str"><f>"x"</f><v></v>',
+        't="e"><v>#N/A</v>', 't="b"><v>1</v>', 't="b"><f>TRUE()</f><v>0</v>',
+        '><v>12</v>', 't="n"><v>0.30000000000000004</v>', '><v>1E+20</v>', '><v>1.5E-7</v>', 's="1"><v>46296</v>', 's="1"><v>0.375</v>', 's="2"><v>1.3125</v>',
+        '><f>SUM(A1:A3)</f><v>12</v>', '><f>受注一覧!A1</f><v/>', '><f t="shared" ref="X1:Z1" si="0">B10+受注率</f><v>1</v>', '><f t="shared" si="0"/><v>2</v>', 't="d"><v>2026-10-01T09:30:00</v>',
+        't="inlineStr"><is><t>受注ID</t></is>', 't="inlineStr"><is><t xml:space="preserve"> ＩＤ と１２ </t></is>', 't="inlineStr"><is><r><t>受</t></r><r><t>注</t></r></is>', 't="inlineStr"><is><t>受</t><rPh sb="0" eb="1"><t>ジュ</t></rPh><t>注</t></is>',
+        's="1"/>', 's="1"></c>', '/>', 't="s"/>',
+        # 語が、XML の中にはそのままの形で現れないもの（商品・出荷。在庫は 4 枚目）
+        't="str"><v>&#21830;品</v>', 't="inlineStr"><is><r><t>出</t></r><r><t>荷</t></r></is>')
+    Import-Module (Join-Path $script:ToolsDir 'ExcelTools.psm1') -Force -DisableNameChecking
+    $row = ''
+    for ($i = 0; $i -lt $cells.Count; $i++) {
+        $row += ('<c r="{0}1" {1}' -f (ConvertTo-ColumnName ($i + 1)), $cells[$i]).Replace('" >', '">').Replace('" />', '"/>')
+        if (-not $cells[$i].EndsWith('/>') -and -not $cells[$i].EndsWith('</c>')) { $row += '</c>' }
+        elseif ($cells[$i].EndsWith('<v/>') -or $cells[$i].EndsWith('<v></v>')) { $row += '</c>' }
+    }
+    $sheet = '<worksheet xmlns="{0}"><cols><col min="1" max="2" width="3"/></cols><sheetData>{1}<row r="1" spans="1:9">{2}</row><row r="2"/><row r="3"><c r="A3" s="1"/></row></sheetData><mergeCells count="1"><mergeCell ref="A1:A4"/></mergeCells><headerFooter><oddHeader>&amp;L受注</oddHeader></headerFooter></worksheet>'
+    # 3 枚目は、番地の無いセルと行（位置を数えて求める）
+    $noRef = '<worksheet xmlns="{0}"><sheetData><row r="2"><c r="B2" s="1"/><c t="s"><v>1</v></c></row><row><c/><c t="s"><v>1</v></c></row></sheetData></worksheet>' -f $main
+    # 4 枚目は、_xHHHH_ のエスケープのあるセル
+    $escaped = '<worksheet xmlns="{0}"><sheetData><row r="1"><c r="A1" t="str"><v>_x5728_庫</v></c><c r="B1" t="str"><v>改行_x000A_出荷</v></c></row></sheetData></worksheet>' -f $main
+    $parts = [ordered]@{
+        '_rels/.rels' = '<Relationships xmlns="{0}"><Relationship Id="r1" Type="{1}/officeDocument" Target="xl/workbook.xml"/></Relationships>' -f $pkgRel, $rel
+        'xl/workbook.xml' = '<workbook xmlns="{0}" xmlns:r="{1}"><sheets><sheet name="除く" sheetId="1" r:id="s1"/><sheet name="1つずつ" sheetId="2" r:id="s2"/><sheet name="番地なし" sheetId="3" r:id="s3"/><sheet name="エスケープ" sheetId="4" r:id="s4"/></sheets></workbook>' -f $main, $rel
+        'xl/_rels/workbook.xml.rels' = ('<Relationships xmlns="{0}">' -f $pkgRel) + ((1..4 | ForEach-Object { '<Relationship Id="s{0}" Type="{1}/worksheet" Target="worksheets/sheet{0}.xml"/>' -f $_, $rel }) -join '') + ('<Relationship Id="t" Type="{0}/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="y" Type="{0}/styles" Target="styles.xml"/></Relationships>' -f $rel)
+        'xl/sharedStrings.xml' = '<sst xmlns="{0}"><si><t>顧客コード</t></si><si><t>受注番号</t></si><si><t>ID</t></si></sst>' -f $main
+        'xl/styles.xml' = '<styleSheet xmlns="{0}"><numFmts count="1"><numFmt numFmtId="170" formatCode="FORMAT"/></numFmts><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="170"/></cellXfs></styleSheet>' -f $main
+        'xl/worksheets/sheet1.xml' = $sheet -f $main, '', $row
+        'xl/worksheets/sheet2.xml' = $sheet -f $main, '<!-- コメントがあると、先に除かない -->', $row
+        'xl/worksheets/sheet3.xml' = $noRef
+        'xl/worksheets/sheet4.xml' = $escaped
+    }
+    # 経過時間の書式に文字があるブック（文字.xlsx）は、数のセルにも文字が出るので、先に除くセルが少ない
+    $path = Join-Path $dir '書き方.xlsx'
+    $letters = Join-Path $dir '文字.xlsx'
+    foreach ($b in @($path, '[h]:mm'), @($letters, '[h]&quot;時間&quot;mm')) {
+        $zip = [System.IO.Compression.ZipArchive]::new([System.IO.File]::Create($b[0]), [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($k in $parts.Keys) {
+                $sw = New-Object System.IO.StreamWriter($zip.CreateEntry($k).Open(), (New-Object System.Text.UTF8Encoding($false)))
+                $sw.Write($parts[$k].Replace('FORMAT', $b[1])); $sw.Dispose()
+            }
+        }
+        finally { $zip.Dispose() }
+    }
+
+    $list = { param($hits, $name) @($hits | Where-Object { $_.Sheet -eq $name -and $_.Kind -ne 'シート名' } | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Cell, $_.Kind, $_.Text, $_.Number }) }
+    foreach ($p in '受注', '受注|ID', 'ID', '時間', 'TRUE', '12', 'C10', '=受注', '=SUM', 'N/A', '商品', '在庫', '出荷', '率', '無い語', '^受注', '受.*号', '\d', '\S') {
+        foreach ($o in @{}, @{ SimpleMatch = $true }, @{ IgnoreWidth = $true }, @{ CaseSensitive = $true }, @{ Target = 'Formula' }, @{ Target = 'Value'; FillMerged = $true }) {
+            $hits = @(& $SearchExcel -Pattern $p -Path $path @o 6>$null)
+            $note = '{0} {1}' -f $p, (@($o.Keys | ForEach-Object { '-' + $_ }) -join ' ')
+            Assert-Equal (& $list $hits '1つずつ') (& $list $hits '除く') $note
+        }
+    }
+    # 比べる 2 枚とも見つからない、ということが無いように、主なものは中身も確かめる
+    Assert-Equal @('B1', 'F1', 'F1', 'H1', 'I1', 'J1', 'W1', 'X1', 'Y1', 'AA1', 'AC1', 'AD1') @((& $list @(& $SearchExcel -Pattern '受注' -Path $path 6>$null) '除く') | Where-Object { $_ -match '^[A-Z]+1\|' } | ForEach-Object { $_.Split('|')[0] }) '受注 のセル'
+    foreach ($e in @('商品', 'AI1|値|商品|False'), @('出荷', 'AJ1|値|出荷|False'), @('C10', 'Y1|数式|=C10+受注率|False'), @('=SUM', 'V1|数式|=SUM(A1:A3)|False')) {
+        Assert-Equal @($e[1]) (& $list @(& $SearchExcel -Pattern $e[0] -Path $path 6>$null) '除く') $e[0]
+    }
+    Assert-Equal @('U1|値|31時間30|False') (& $list @(& $SearchExcel -Pattern '時間' -Path $letters 6>$null) '除く') '書式の文字'
+    Assert-Equal @('A1|値|在庫|False') (& $list @(& $SearchExcel -Pattern '在庫' -Path $path 6>$null) 'エスケープ') 'エスケープ'
+    Assert-Equal @('番地なし!C2', '番地なし!B3') @(& $SearchExcel -Pattern '受注番号' -Path $path -SheetNamePattern '番地なし' 6>$null | ForEach-Object { $_.Location }) '番地の無いセル'
+}
+
 Test-Case 'Search-Excel: Get-Help でヘルプが表示される' {
     $h = Get-Help $SearchExcel
     Assert-Match $h.Synopsis 'grep'
