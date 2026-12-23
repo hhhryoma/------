@@ -409,7 +409,13 @@ foreach ($ch in $changes.Values) {
 # ケースの行と、表の上（「画面ID: SCR001」など）・表紙に書いた ID を、テスト仕様書から探す
 $caseKey = { param($Path, $Sheet, $Row) '{0}|{1}|{2}' -f $Path, $Sheet, $Row }
 $linkedIds = [ordered]@{}   # つながる ID のキー → ID
-foreach ($ch in $changes.Values) { foreach ($k in $ch.Linked.Keys) { if (-not $linkedIds.Contains($k)) { $linkedIds[$k] = $ch.Linked[$k].Id.Normalize($nfkc).Trim() } } }
+$changesOf = @{}            # つながる ID のキー → 要件 ID のキーの一覧
+foreach ($ch in $changes.Values) {
+    foreach ($k in $ch.Linked.Keys) {
+        if (-not $linkedIds.Contains($k)) { $linkedIds[$k] = $ch.Linked[$k].Id.Normalize($nfkc).Trim(); $changesOf[$k] = New-Object System.Collections.Generic.List[string] }
+        $changesOf[$k].Add($ch.Key)
+    }
+}
 $linkedRx = $null
 if ($linkedIds.Count -gt 0) { $linkedRx = New-IdRegex @($linkedIds.Values) }
 $textsAt = @{}      # ケースの行 → その行の文字
@@ -442,12 +448,16 @@ foreach ($c in $cases) {
     foreach ($r in (Get-ChangedKeys $own)) { $reasons[$r] = [pscustomobject]@{ Priority = '高'; Text = 'ケースに要件 ID がある' } }
     foreach ($r in (Get-ChangedKeys $around)) { if (-not $reasons.Contains($r)) { $reasons[$r] = [pscustomobject]@{ Priority = '高'; Text = 'テスト仕様書の見出しに要件 ID がある' } } }
     if ($linkedRx) {
-        $ids = @($linkedRx.Matches(($own + "`n" + $around).Normalize($nfkc)) | ForEach-Object { ConvertTo-Key $_.Value } | Select-Object -Unique)
-        foreach ($ch in $changes.Values) {
-            if ($reasons.Contains($ch.Key)) { continue }
-            $via = @($ids | Where-Object { $ch.Linked.Contains($_) })
-            if ($via.Count -gt 0) { $reasons[$ch.Key] = [pscustomobject]@{ Priority = '中'; Text = '{0} のテスト' -f ((@($via | ForEach-Object { $ch.Linked[$_].Id })) -join '・') } }
+        $via = [ordered]@{}   # 要件 ID のキー → ケースに出てくる、つながる ID
+        foreach ($m in $linkedRx.Matches(($own + "`n" + $around).Normalize($nfkc))) {
+            foreach ($r in $changesOf[(ConvertTo-Key $m.Value)]) {
+                if ($reasons.Contains($r)) { continue }
+                if (-not $via.Contains($r)) { $via[$r] = New-Object System.Collections.Generic.List[string] }
+                $id = $changes[$r].Linked[(ConvertTo-Key $m.Value)].Id
+                if (-not $via[$r].Contains($id)) { $via[$r].Add($id) }
+            }
         }
+        foreach ($r in $via.Keys) { $reasons[$r] = [pscustomobject]@{ Priority = '中'; Text = '{0} のテスト' -f ($via[$r] -join '・') } }
     }
     if ($reasons.Count -eq 0) { continue }
     $ordered = @($reasons.Keys | Sort-Object @{ e = { if ($reasons[$_].Priority -eq '高') { 0 } else { 1 } } }, @{ e = { $_ } })
