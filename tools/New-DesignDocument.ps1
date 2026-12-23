@@ -50,6 +50,10 @@ param(
     [Parameter(ParameterSetName = 'Bump')]
     [switch] $NoRecurse,
 
+    [Parameter(ParameterSetName = 'AddSheet')]
+    [Parameter(ParameterSetName = 'Bump')]
+    [string] $BackupDir,
+
     [string] $Author = [System.Environment]::UserName,
 
     [datetime] $Date = (Get-Date).Date
@@ -58,6 +62,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'ExcelTools.psm1') -Force -DisableNameChecking
+if ($BackupDir) { $BackupDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BackupDir) }
 $searchScript = Join-Path $PSScriptRoot 'Search-Excel.ps1'
 $replaceScript = Join-Path $PSScriptRoot 'Replace-Excel.ps1'
 $compareScript = Join-Path $PSScriptRoot 'Compare-Excel.ps1'
@@ -380,6 +385,10 @@ if ($PSCmdlet.ParameterSetName -eq 'AddSheet') {
         $planned.Add([pscustomobject]@{ Name = $name; Values = $values })
     }
     if ($planned.Count -gt 0 -and $PSCmdlet.ShouldProcess([System.IO.Path]::GetFileName($Book), ('雛形のシート「{0}」から {1} シートを足す（{2}）' -f $TemplateSheet, $planned.Count, (@($planned | ForEach-Object { $_.Name }) -join '・')))) {
+        if ($BackupDir) {
+            $info = Get-Item -LiteralPath $Book
+            $null = Save-BackupFile ([pscustomobject]@{ Info = $info; Root = $info.DirectoryName; Relative = $info.Name }) $BackupDir @{} 'New-DesignDocument.ps1'
+        }
         Add-SheetCopies $Book $TemplateSheet @($planned | ForEach-Object { $_.Name })
         foreach ($p in $planned) {
             $problem = ''
@@ -389,6 +398,7 @@ if ($PSCmdlet.ParameterSetName -eq 'AddSheet') {
         }
         Write-Host ''
         Write-Host ('{0} シートを足しました: {1}' -f $planned.Count, $Book)
+        if ($BackupDir) { Write-Host "シートを足す前のファイル: $BackupDir" }
     }
     elseif ($planned.Count -gt 0 -and $WhatIfPreference) {
         # -WhatIf（画面の「試しに実行」）では、足すシートを結果の行で知らせる（画面の記録の欄には What if: の行が出ないため）
@@ -532,14 +542,29 @@ function Get-HistoryDrafts {
 }
 
 $files = New-Object System.Collections.Generic.List[object]
+$entryOf = [ordered]@{}   # ファイルのフルパス → 書き換える前のファイルを残すときの対象のフォルダと相対パス
+$markerOf = @{}
+$keptFolders = @{}     # 前に書き換える前のファイルを残したフォルダ（中の設計書は版を上げない）
 foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
     if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
     foreach ($item in $items) {
-        if ($item.PSIsContainer) { $found = @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse) } else { $found = @($item) }
-        foreach ($f in $found) { if (@('.xlsx', '.xlsm') -contains $f.Extension.ToLowerInvariant() -and -not $f.Name.StartsWith('~$')) { $files.Add($f) } }
+        $root = $item.FullName.TrimEnd('\', '/')
+        if ($item.PSIsContainer) { $found = @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse) } else { $found = @($item); $root = $item.DirectoryName }
+        foreach ($f in $found) {
+            if (@('.xlsx', '.xlsm') -notcontains $f.Extension.ToLowerInvariant() -or $f.Name.StartsWith('~$')) { continue }
+            if ($item.PSIsContainer) {
+                $inBackup = Get-BackupFolderOf $f.FullName $root $markerOf
+                if ($inBackup) { $keptFolders[$inBackup] = $true; continue }
+            }
+            $files.Add($f)
+            $entryOf[$f.FullName] = [pscustomobject]@{ Info = $f; Root = $root; Relative = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
+        }
     }
 }
+if ($keptFolders.Count -gt 0) { Write-Host ('前に残した「書き換える前のファイル」のフォルダの中は、書き換えません: {0}' -f ((@($keptFolders.Keys) | Sort-Object) -join '、')) }
+$backupFolders = Get-BackupFolderNames @($entryOf.Values)
+$backedUp = 0
 
 # 前の版: ファイルならそのファイル（版を上げるファイルが 1 つのとき）、フォルダなら版数を除いた名前が同じファイル
 $oldByName = $null
@@ -748,9 +773,17 @@ foreach ($f in $files) {
         continue
     }
     if ($outPath) { Save-ZipPackage -FilePath $f.FullName -Changes $changes -OutPath $outPath; $resultPath = $outPath; $kept.Add($f.Name) }
-    else { Save-ZipPackage -FilePath $f.FullName -Changes $changes; $resultPath = $f.FullName }
+    else {
+        if ($BackupDir) {
+            try { $null = Save-BackupFile $entryOf[$f.FullName] $BackupDir $backupFolders 'New-DesignDocument.ps1'; $backedUp++ }
+            catch { New-Result $f.Name '失敗' $_.Exception.Message $f.FullName; continue }
+        }
+        Save-ZipPackage -FilePath $f.FullName -Changes $changes
+        $resultPath = $f.FullName
+    }
     New-Result ([System.IO.Path]::GetFileName($resultPath)) '版上げ' $detail $resultPath
 }
+if ($backedUp -gt 0) { Write-Host "上書きした設計書の、版を上げる前のファイル: $BackupDir" }
 # 版を上げる前のファイルは同じフォルダに残る。版を上げる前に直したときは、中身は新しい版とほぼ同じ（前に提出した版ではない）ので知らせる
 if ($kept.Count -gt 0) {
     $names = @($kept | Select-Object -First 3) -join '・'
@@ -832,6 +865,11 @@ if ($kept.Count -gt 0) {
 #
 # .PARAMETER NoRecurse
 #     フォルダを指定したとき、サブフォルダを見ません。
+#
+# .PARAMETER BackupDir
+#     上書きするブック・設計書（シートを足すブックと、ファイル名に版数が無い設計書）の、書き換える前のファイルを、このフォルダに残します。
+#     残せないときは書き換えません。前に残したファイルと名前が同じときは「設計書 (2).xlsx」のように番号を付けます。
+#     このフォルダには印のファイル「書き換える前のファイル.txt」を置きます（設計書を読むツールは、印のあるフォルダを読みません）。
 #
 # .PARAMETER Author
 #     {{作成者}} と改訂者に書く名前。既定はログオンしているユーザー名。

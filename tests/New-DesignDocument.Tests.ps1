@@ -175,6 +175,46 @@ Test-Case 'New-DesignDocument: -Book / -TemplateSheet で、一覧の行ごと�
     Assert-Equal 0 $issues.Count (@($issues | ForEach-Object { $_.Detail }) -join ' / ')
 }
 
+Test-Case 'New-DesignDocument: -BackupDir で、上書きするブック・設計書の書き換える前のファイルを残す。残せなければ書き換えない。残したフォルダの中は版を上げない' {
+    $dir = New-TestDir
+    $table = Join-Path $dir 'DD03_テーブル定義書.xlsx'
+    Copy-Item -LiteralPath (Join-Path $sampleDir 'DD03_テーブル定義書.xlsx') -Destination $table
+    $original = (Get-FileHash -LiteralPath $table).Hash
+    $list = Join-Path (New-TestDir) 'list.csv'
+    @('テーブルID', 'T_SHIPMENT') | Set-Content -LiteralPath $list -Encoding UTF8
+    $opts = @{ Book = $table; TemplateSheet = 'T_ORDER_DETAIL'; List = $list; SheetName = '{{テーブルID}}' }
+    # 同じ名前のファイルがあって、フォルダを作れない保存先
+    $blocked = Join-Path $dir '保存先'
+    [System.IO.File]::WriteAllText($blocked, 'x')
+    Assert-Throws { & $NewDocTool @opts -BackupDir $blocked 6>$null } '書き換える前のファイルを残せないため、書き換えていません'
+    Assert-Equal $original (Get-FileHash -LiteralPath $table).Hash '残せないときは、シートを足さない'
+    $first = Join-Path $dir '控え1'
+    $null = & $NewDocTool @opts -BackupDir $first -WhatIf 6>$null
+    Assert-True (-not (Test-Path -LiteralPath $first)) '-WhatIf では残さない'
+    $text = Get-HostText { $null = & $NewDocTool @opts -BackupDir $first }
+    Assert-Match $text 'シートを足す前のファイル: .*控え1'
+    Assert-Equal $original (Get-FileHash -LiteralPath (Join-Path $first 'DD03_テーブル定義書.xlsx')).Hash 'シートを足す前のファイル'
+    $added = (Get-FileHash -LiteralPath $table).Hash
+    Assert-True ($added -ne $original) 'シートを足した'
+
+    # 版を上げる: 上書きするもの（名前に版数が無い）だけを残す
+    $versioned = Join-Path $dir 'DD05_メッセージ一覧_v1.0.xlsx'
+    Copy-Item -LiteralPath (Join-Path $sampleDir 'DD05_メッセージ一覧.xlsx') -Destination $versioned
+    $r = @(& $NewDocTool -Bump -Path $table -Description 'x' -BackupDir $blocked 6>$null)
+    Assert-Equal '失敗' (@($r | ForEach-Object { $_.Status }) -join '|')
+    Assert-Match $r[0].Detail '残せないため、書き換えていません'
+    Assert-Equal $added (Get-FileHash -LiteralPath $table).Hash '残せないときは、版を上げない'
+    $second = Join-Path $dir '控え2'
+    $out = New-Object System.Collections.Generic.List[object]
+    $text = Get-HostText { & $NewDocTool -Bump -Path $dir -Description 'x' -BackupDir $second 3>$null | ForEach-Object { $out.Add($_) } }
+    Assert-Equal @('DD03_テーブル定義書.xlsx|版上げ', 'DD05_メッセージ一覧_v1.1.xlsx|版上げ') @($out | ForEach-Object { '{0}|{1}' -f $_.File, $_.Status } | Sort-Object) '控え1 の中の設計書は版を上げない'
+    Assert-Match $text '書き換えません: 控え1'
+    Assert-Match $text '版を上げる前のファイル: .*控え2'
+    Assert-Equal @('DD03_テーブル定義書.xlsx') @(Get-ChildItem -LiteralPath $second -Filter '*.xlsx' | ForEach-Object { $_.Name })
+    Assert-Equal $added (Get-FileHash -LiteralPath (Join-Path $second 'DD03_テーブル定義書.xlsx')).Hash '版を上げる前のファイル'
+    Assert-Equal $original (Get-FileHash -LiteralPath (Join-Path $first 'DD03_テーブル定義書.xlsx')).Hash '前に残したファイル'
+}
+
 Test-Case 'New-DesignDocument: 雛形のシートの名前（印刷範囲など）も写し、図形などのあるシートは雛形にしない' {
     Import-Module (Join-Path $script:ToolsDir 'ExcelTools.psm1') -Force -DisableNameChecking
     $dir = New-TestDir

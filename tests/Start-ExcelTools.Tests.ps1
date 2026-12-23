@@ -302,6 +302,9 @@ Test-Case 'Start-ExcelTools: 書き換える前のファイルの保存先が空
     Assert-Equal $expected (& $get 'Replace' @{ Pattern = 'a'; Replacement = 'b'; Path = @('D:'); BackupDir = '' })
     Assert-Equal $expected (& $get 'ResetView' @{ Path = @('D:') })
     Assert-Equal $expected (& $get 'Check' @{ Path = @('D:'); Fix = $true })
+    Assert-Equal $expected (& $get 'AddSheet' @{ Book = 'D:\a.xlsx'; TemplateSheet = '雛形'; List = 'D:\b.csv'; SheetName = '{{ID}}' }) 'シートを足す'
+    Assert-Equal $expected (& $get 'Bump' @{ Path = @('D:') }) '版を上げる'
+    Assert-Equal '' (& $get 'NewDoc' @{ Template = 'D:\a.xlsx'; List = 'D:\b.csv'; OutDir = 'D:' }) '新しく作るだけの処理'
     Assert-Equal '' (& $get 'Check' @{ Path = @('D:') }) 'チェックだけのとき'
     Assert-Equal '' (& $get 'Replace' @{ Pattern = 'a'; Path = @('D:'); BackupDir = 'D:\控え' }) '入れてあるとき'
     Assert-Equal '' (& $get 'Search' @{ Pattern = 'a'; Path = @('D:') }) '欄の無い処理'
@@ -340,7 +343,7 @@ Test-Case 'Start-ExcelTools: 書き換える処理を実行すると、保存先
         $s.WhatIf.Checked = $false
         $s.QuietAnswer = $false
         Invoke-GuiRun
-        Assert-Match $s.LastMessage ('よろしいですか？\s+書き換える前のファイルは、次のフォルダに残します。\s+' + [regex]::Escape((Join-Path $results '書き換える前_')))
+        Assert-Match $s.LastMessage ('よろしいですか？\s+上書きするファイルは、書き換える前のものを、次のフォルダに残します。\s+' + [regex]::Escape((Join-Path $results '書き換える前_')))
         Assert-True ($null -eq $s.Run) '取りやめ'
         Assert-Equal $before (Get-FileHash -LiteralPath $book).Hash
 

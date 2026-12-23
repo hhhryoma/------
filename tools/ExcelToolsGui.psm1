@@ -1652,7 +1652,7 @@ function Invoke-GuiRun {
         $backupDir = Get-GuiDefaultBackupDir $entry $s.CurrentFields $arguments
         if ($backupDir) { $arguments['BackupDir'] = $backupDir }
         $question = $entry.Confirm
-        if ($arguments.Contains('BackupDir')) { $question += "`n`n書き換える前のファイルは、次のフォルダに残します。`n" + $arguments['BackupDir'] }
+        if ($arguments.Contains('BackupDir')) { $question += "`n`n上書きするファイルは、書き換える前のものを、次のフォルダに残します。`n" + $arguments['BackupDir'] }
         if (-not (Show-GuiMessage $question -YesNo -Warning)) { Write-GuiLog '取りやめました。' 'Gray'; return }
         foreach ($k in $entry.ConfirmArguments.Keys) { $arguments[$k] = $entry.ConfirmArguments[$k] }
     }
