@@ -101,10 +101,6 @@ function Split-Checks {
     return , $out
 }
 
-# 画面の要件 ID を書く欄（画面概要などの「関連要件 | REQ-002」の見出し）と、要件 ID の形（REQ-002・FR-01・UC-1.2 など。英字と数字）
-$requirementLabels = @('関連要件', '要件ID', '要件No', '要件番号', '対応要件', '関連要求', '要求ID', '要求No', '要求番号') | ForEach-Object { ConvertTo-Label $_ }
-$requirementIdRx = New-Object System.Text.RegularExpressions.Regex('(?<![A-Za-z0-9])[A-Za-z]+(?:[_\-][A-Za-z]+)*[_\-]?\d+(?:[_\-.]\d+)*(?![A-Za-z0-9])')
-
 function Get-ScreenRequirements {
     #     画面の要件 ID（画面設計書の「関連要件」「要件ID」などの欄に書いた ID。複数なら書いた順）。
     #     その画面の画面項目定義・イベント定義のあるブックのシートのうち、ほかの画面のシート（1 つのブックに画面が複数あるとき）は見ない
@@ -116,11 +112,7 @@ function Get-ScreenRequirements {
             $grid = $books[$p].Sheets[$sheetName]
             $sheetScreen = Find-LabelValue $grid '画面ID'
             if ($sheetScreen -and $sheetScreen.Trim() -ne $Screen) { continue }
-            foreach ($label in $requirementLabels) {
-                $value = Find-LabelValue $grid $label
-                if (-not $value) { continue }
-                foreach ($m in $requirementIdRx.Matches($value.Normalize($nfkc))) { if (-not $ids.Contains($m.Value)) { $ids.Add($m.Value) } }
-            }
+            foreach ($id in (Get-RequirementIds $grid)) { if (-not $ids.Contains($id)) { $ids.Add($id) } }
         }
     }
     return , $ids

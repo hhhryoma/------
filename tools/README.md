@@ -39,6 +39,7 @@
 | [Export-ExcelToPdf.ps1](#export-exceltopdfps1) | フォルダ配下の Excel を PDF に一括出力し、ページ数を数える |
 | [New-DocumentRegister.ps1](#new-documentregisterps1) | フォルダの成果物の表紙と改訂履歴から、文書番号・文書名・版数・更新日・最新の改訂の一覧（成果物一覧）を作り、古い版・版数の食い違い・未提出を見つける（Excel 不要） |
 | [New-TestSpecDraft.ps1](#new-testspecdraftps1) | 画面設計書（画面項目定義・イベント定義）とコード定義書・メッセージ一覧から、必須・桁数の境界・型・入力チェック・コード値・イベントのテストケースの下書きを、メッセージの文言付きで作る（Excel 不要） |
+| [New-IntegrationTestDraft.ps1](#new-integrationtestdraftps1) | 画面の遷移先・使用テーブル・IF 定義書から、結合テスト仕様書の下書き（画面遷移・業務の流れ・データのつながり・同時の操作・IF のケース）を作る（Excel 不要） |
 | [Test-TestSpec.ps1](#test-testspecps1) | テスト仕様書の書き方の抜け・あいまいさ（期待結果の空欄・「正しく」など）・重複と、異常系・必須・型・境界値・コード値のケースの不足を見つける（Excel 不要） |
 | [Test-TestEvidence.ps1](#test-testevidenceps1) | テストのエビデンス（画面のハードコピーなど）の抜け・空・同じ画像の使い回しと、結果の書き忘れを、テスト仕様書の結果と突き合わせて見つける（Excel 不要） |
 | [Test-Traceability.ps1](#test-traceabilityps1) | 要件一覧 → 設計書 → テスト仕様書のつながりと、設計の要素（画面・イベント・メッセージ・IF・帳票・バッチ）にテストがあるかを確かめる。テストの抜けを全件、機械で見つける（Excel 不要） |
@@ -70,11 +71,11 @@
 
 **`tools` フォルダはまとめて配置してください。** 各スクリプトは同じフォルダの `ExcelTools.psm1`（Excel ファイルを読み書きする共通部品）を使います。
 `New-DesignDocument.ps1` は `Search-Excel.ps1` と `Replace-Excel.ps1` も使います。`Start-ExcelTools.ps1` は `ExcelToolsGui.psm1`・`gui\ツールの一覧.psd1` と各ツールを使います。
-`Test-ExcelDeliverable.ps1`・`Test-ExcelTerms.ps1`・`Join-ExcelTable.ps1`・`Copy-ListedFile.ps1`・`Select-RequirementImpact.ps1`・`New-GlossaryDraft.ps1`・`Measure-Progress.ps1`・`Measure-ReviewQuality.ps1`・`Measure-TestQuality.ps1`・`Test-TestSpec.ps1`・`Test-TestEvidence.ps1`・`Measure-DefectRemoval.ps1`・`Compare-ReviewFindings.ps1`・`Find-SimilarDefects.ps1`・`Test-DesignConsistency.ps1`・`Test-ScreenNumbers.ps1`・`Test-Screenshots.ps1`・`Test-Traceability.ps1`・`Invoke-QualityAnalysis.ps1`・`Export-TableDdl.ps1`・`Export-DesignDiagram.ps1`・`New-TestData.ps1`・`Test-CodeTrace.ps1`・`Measure-DesignSize.ps1`・`Reset-ExcelView.ps1`・`Compare-Excel.ps1`・`Export-ExcelToMarkdown.ps1`・`Invoke-DesignReview.ps1`・`New-DocumentRegister.ps1` は `Search-Excel.ps1` も使い、`Reset-ExcelView.ps1` は `Test-ExcelDeliverable.ps1` も使います。`Select-RegressionTests.ps1`・`Compare-SharePointVersion.ps1` は `Compare-Excel.ps1` を、`New-WeeklyReport.ps1`・`Measure-Effort.ps1` は `Measure-Progress.ps1` と `Search-Excel.ps1` を、`New-WbsDraft.ps1` は `Measure-DesignSize.ps1` と `Search-Excel.ps1` を、`Export-ActionItems.ps1` は `Search-Excel.ps1` を、`New-TestSpecDraft.ps1` は `Search-Excel.ps1` を、`Invoke-SendTo.ps1` は各ツールと `Install-ExcelTools.ps1`（更新の確認）を、`Install-ExcelTools.ps1` は `Install-SendTo.ps1` を、`Measure-ReviewEffectiveness.ps1` は `Measure-ReviewQuality.ps1` を、`New-QualityReport.ps1` は品質の各ツールを呼び出します。
+`Test-ExcelDeliverable.ps1`・`Test-ExcelTerms.ps1`・`Join-ExcelTable.ps1`・`Copy-ListedFile.ps1`・`Select-RequirementImpact.ps1`・`New-IntegrationTestDraft.ps1`・`New-GlossaryDraft.ps1`・`Measure-Progress.ps1`・`Measure-ReviewQuality.ps1`・`Measure-TestQuality.ps1`・`Test-TestSpec.ps1`・`Test-TestEvidence.ps1`・`Measure-DefectRemoval.ps1`・`Compare-ReviewFindings.ps1`・`Find-SimilarDefects.ps1`・`Test-DesignConsistency.ps1`・`Test-ScreenNumbers.ps1`・`Test-Screenshots.ps1`・`Test-Traceability.ps1`・`Invoke-QualityAnalysis.ps1`・`Export-TableDdl.ps1`・`Export-DesignDiagram.ps1`・`New-TestData.ps1`・`Test-CodeTrace.ps1`・`Measure-DesignSize.ps1`・`Reset-ExcelView.ps1`・`Compare-Excel.ps1`・`Export-ExcelToMarkdown.ps1`・`Invoke-DesignReview.ps1`・`New-DocumentRegister.ps1` は `Search-Excel.ps1` も使い、`Reset-ExcelView.ps1` は `Test-ExcelDeliverable.ps1` も使います。`Select-RegressionTests.ps1`・`Compare-SharePointVersion.ps1` は `Compare-Excel.ps1` を、`New-WeeklyReport.ps1`・`Measure-Effort.ps1` は `Measure-Progress.ps1` と `Search-Excel.ps1` を、`New-WbsDraft.ps1` は `Measure-DesignSize.ps1` と `Search-Excel.ps1` を、`Export-ActionItems.ps1` は `Search-Excel.ps1` を、`New-TestSpecDraft.ps1` は `Search-Excel.ps1` を、`Invoke-SendTo.ps1` は各ツールと `Install-ExcelTools.ps1`（更新の確認）を、`Install-ExcelTools.ps1` は `Install-SendTo.ps1` を、`Measure-ReviewEffectiveness.ps1` は `Measure-ReviewQuality.ps1` を、`New-QualityReport.ps1` は品質の各ツールを呼び出します。
 
 ## 設計書を読むツールが読まないもの
 
-設計書のフォルダを読むツール（Test-DesignConsistency・Measure-DesignSize・Export-DesignDiagram・Export-TableDdl・New-TestData・New-TestSpecDraft・New-GlossaryDraft・Invoke-DesignReview・Find-SimilarDefects・Test-CodeTrace・Select-RequirementImpact）は、次のものを読みません。読まなかったものは、種類ごとに 1 回、警告で知らせます。
+設計書のフォルダを読むツール（Test-DesignConsistency・Measure-DesignSize・Export-DesignDiagram・Export-TableDdl・New-TestData・New-TestSpecDraft・New-GlossaryDraft・Invoke-DesignReview・Find-SimilarDefects・Test-CodeTrace・Select-RequirementImpact・New-IntegrationTestDraft）は、次のものを読みません。読まなかったものは、種類ごとに 1 回、警告で知らせます。
 
 | 読まないもの | 見分け方 |
 | --- | --- |
@@ -3480,6 +3481,53 @@ SCR002,受注登録|受注登録画面,DD02_画面設計書_SCR002_受注登録
 | `-Force` | `-OutXlsx` のファイルがあっても上書きする |
 | `-NoRecurse` | フォルダを指定したとき、サブフォルダを見ない |
 | `-NoExcel` | Excel を起動しない（.xls / .xlsb は読めない） |
+
+## New-IntegrationTestDraft.ps1
+
+画面設計書・IF 定義書・帳票設計書・バッチ設計書から、**結合テスト仕様書の下書き**を作ります。1 つの画面の入力項目を確かめるケースは [New-TestSpecDraft.ps1](#new-testspecdraftps1) で、画面や IF の**つながり**を確かめるケースはこのツールで作ります。Excel は不要です。
+
+![イベント定義の使用テーブルと IF 定義書から作った、結合テストのケース](gui/images/new-integrationtestdraft.png)
+
+```powershell
+# 設計書のフォルダから、すべてのつながりのケースを作る
+.\New-IntegrationTestDraft.ps1 D:\設計書 -OutXlsx D:\テスト\IT_テスト仕様書_下書き.xlsx
+
+# 受注登録の画面と、すべての IF に関係するケースだけ
+.\New-IntegrationTestDraft.ps1 D:\設計書 -Target SCR002, IF* -OutXlsx D:\テスト\IT_受注登録.xlsx
+```
+
+| シート | 元にする設計書 | 作るケース |
+| --- | --- | --- |
+| 画面遷移 | イベント定義の遷移先、画面概要・画面一覧の遷移の表 | 1 つの遷移に 1 件。引き渡し項目が次の画面に引き継がれるか、備考の条件（「受注が存在しない場合」など）のときに遷移するか |
+| 業務の流れ | 画面遷移と、イベント定義の使用テーブル（C・U・D） | 入口の画面から、登録・更新・削除するイベントまで通す |
+| データのつながり | 使用テーブルの C・U・D と R、IF の設定元・登録先、帳票・バッチの使用テーブル | 「受注登録で登録した受注が、受注一覧と出荷指示データに出る」のように、同じテーブルを使う画面・帳票・バッチ・IF どうしを確かめる |
+| 同時の操作 | イベントのメッセージ（「他のユーザーにより更新されています」など） | 2 人が同じデータを同時に更新する |
+| IF | IF 定義書の抽出条件・0 件時・エラー時・後処理・レコード定義 | 正常、抽出条件に合わないデータ、0 件、最大の桁数、任意の項目が空、編集形式、後処理、送信の失敗。受信の IF は、必須の空・桁数超え・違う形の値・2 回の受信も |
+| 設計書で確かめること | （上のすべて） | 遷移先の無い画面、登録・更新する画面の無いテーブル（データの用意が要る）、ほかで使われていないテーブル、0 件やエラーのときの動きの無い IF など |
+
+- 列は New-TestSpecDraft.ps1 の下書きと同じで、[Test-TestSpec.ps1](#test-testspecps1)・[Test-Traceability.ps1](#test-traceabilityps1)・[Measure-TestQuality.ps1](#measure-testqualityps1) でそのまま読めます
+- 期待結果は、設計書の文（IF の「0件時の扱い」など）とメッセージ一覧の文言をそのまま使います。設計書に無い動きは「書き足す」と書きます
+- テーブルは、テーブル定義書があれば「受注（T_ORDER）」のように名前も書きます。使用テーブルを論理名で書いた設計書（「受注(R)」）も、同じテーブルとしてつなげます
+- 入口の画面は、ほかの画面から（「戻る」とエラーのときを除いて）開かれない画面です
+- 同じ名前のファイルがあるときは上書きしません（`-Force` で上書き）
+
+### 主なパラメーター
+
+| パラメーター | 説明 |
+| --- | --- |
+| `-DesignPath` | 設計書のファイルかフォルダ（古い版・ツールの出力などは読まない。[設計書を読むツールが読まないもの](#設計書を読むツールが読まないもの)） |
+| `-Target` | この画面・帳票・バッチ・IF に関係するケースだけを作る（ID。ワイルドカード可・複数可。既定はすべて） |
+| `-OutXlsx` | 書き出す結合テスト仕様書の下書き（.xlsx） |
+| `-Force` | `-OutXlsx` のファイルがあっても上書きする |
+| `-NoRecurse` | フォルダを指定したとき、サブフォルダを見ない |
+| `-NoExcel` | Excel を起動しない（.xls / .xlsb は読めない） |
+
+### 既知の制約
+
+- つながりは、同じテーブルを使うかどうかで決めます。項目までは見ないので、テーブルは同じでも関係の無い組み合わせのケースも入ります。要らないケースは消してください
+- 多くの画面が使うテーブルがあると、データのつながりのケースが多くなります（300 件を超えたら知らせます）。`-Target` で画面や IF を絞ってください
+- 使用テーブルに C・R・U・D の文字が無いときは、参照（R）とみなします。このときは「設計書で確かめること」のシートで知らせます
+- 権限による表示の違い・性能・運用（リカバリの手順など）のケースは作りません
 
 ## Test-TestSpec.ps1
 

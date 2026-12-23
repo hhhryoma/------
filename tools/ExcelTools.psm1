@@ -1821,6 +1821,102 @@ function Find-DesignTables {
     return , $tables
 }
 
+function Read-ScreenList {
+    #     画面（画面一覧の表と、画面設計書のヘッダの画面 ID・画面名）。画面設計書の無い画面も、画面一覧にあれば入る
+    #     Design は Read-ScreenDesign の結果。戻り値: ID（大文字）→ @{ Id; Name; Missing（遷移先にだけ出てくる画面。Find-ScreenTargets が足す） }
+    param($Books, $Design)
+    $screens = [ordered]@{}
+    foreach ($book in $Books.Values) {
+        foreach ($sheetName in $book.Sheets.Keys) {
+            $grid = $book.Sheets[$sheetName]
+            foreach ($t in (Find-DesignTables $grid @('画面ID', '画面名') '画面ID')) {
+                $labels = @($grid.Cols[$t.HeaderRow] | ForEach-Object { $grid.Labels[$t.HeaderRow][$_] })
+                $at = [array]::IndexOf($labels, '画面ID')
+                if ($at -lt 0 -or $at + 1 -ge $labels.Count -or $labels[$at + 1] -ne '画面名') { continue }
+                foreach ($dr in $t.Rows) {
+                    $id = ([string]$dr.Cells[$t.ColumnOf['画面ID']]).Normalize($script:Nfkc).Trim()
+                    if ($id -match '^[A-Za-z][A-Za-z0-9_\-]*\d' -and -not $screens.Contains($id.ToUpperInvariant())) {
+                        $screens[$id.ToUpperInvariant()] = [pscustomobject]@{ Id = $id; Name = ([string]$dr.Cells[$t.ColumnOf['画面名']]).Trim(); Missing = $false }
+                    }
+                }
+            }
+        }
+    }
+    # 画面設計書のヘッダの画面 ID も、画面一覧と同じく全角・半角をそろえる
+    foreach ($x in @($Design.Items.ToArray()) + @($Design.Events.ToArray())) {
+        $sid = ([string]$x.Screen).Normalize($script:Nfkc).Trim()
+        if ($sid -and -not $screens.Contains($sid.ToUpperInvariant())) { $screens[$sid.ToUpperInvariant()] = [pscustomobject]@{ Id = $sid; Name = ([string]$x.ScreenName).Trim(); Missing = $false } }
+    }
+    return $screens
+}
+
+function Find-ScreenTargets {
+    #     遷移先の欄（画面 ID か画面名）の画面。Screens は Read-ScreenList の結果（一覧に無い画面 ID は Missing として足す）
+    #     戻り値: @{ Screens = 画面の一覧（遷移しない・分からないときは空）; Missing = 一覧に無かった画面 ID; Unknown = 画面が分からない書き方（分かれば空） }
+    param([string] $Text, $Screens)
+    $targets = New-Object System.Collections.Generic.List[object]
+    $missing = New-Object System.Collections.Generic.List[string]
+    $result = [pscustomobject]@{ Screens = $targets; Missing = $missing; Unknown = '' }
+    $next = ([string]$Text).Normalize($script:Nfkc).Trim()
+    # 遷移しないことを表す書き方（-・なし・N/A など）
+    if (-not $next -or $next -match '^(?i)(-|－|ー|―|‐|−|×|なし|無し|N/A)$') { return $result }
+    foreach ($m in [regex]::Matches($next, '(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9_\-]*\d[A-Za-z0-9_\-]*')) {
+        $id = $m.Value.ToUpperInvariant()
+        if (-not $Screens.Contains($id)) {
+            $missing.Add($m.Value)
+            $Screens[$id] = [pscustomobject]@{ Id = $m.Value; Name = ''; Missing = $true }
+        }
+        if (-not $targets.Contains($Screens[$id])) { $targets.Add($Screens[$id]) }
+    }
+    if ($targets.Count -gt 0) { return $result }
+    # 画面名だけを書いたとき（いちばん長く合う画面）
+    $label = ConvertTo-Label $next
+    $best = $null
+    foreach ($s in $Screens.Values) {
+        $n = ConvertTo-Label $s.Name
+        if ($n -and $label.Contains($n) -and (-not $best -or $n.Length -gt (ConvertTo-Label $best.Name).Length)) { $best = $s }
+    }
+    if ($best) { $targets.Add($best) } else { $result.Unknown = $next }
+    return $result
+}
+
+# 要件 ID を書く欄（画面概要などの「関連要件 | REQ-002」の見出し）と、要件 ID の形（REQ-002・FR-01・UC-1.2 など。英字と数字）
+$script:RequirementFieldLabels = @('関連要件', '要件ID', '要件No', '要件番号', '対応要件', '関連要求', '要求ID', '要求No', '要求番号')
+$script:RequirementIdRx = New-Object System.Text.RegularExpressions.Regex('(?<![A-Za-z0-9])[A-Za-z]+(?:[_\-][A-Za-z]+)*[_\-]?\d+(?:[_\-.]\d+)*(?![A-Za-z0-9])')
+
+function Get-RequirementIds {
+    #     設計書のシートの「関連要件」「要件ID」などの欄に書いた要件 ID（書いた順）。Grid は ConvertTo-DesignBooks のシート
+    param($Grid)
+    $ids = New-Object System.Collections.Generic.List[string]
+    foreach ($label in $script:RequirementFieldLabels) {
+        $value = Find-LabelValue $Grid (ConvertTo-Label $label)
+        if (-not $value) { continue }
+        foreach ($m in $script:RequirementIdRx.Matches($value.Normalize($script:Nfkc))) { if (-not $ids.Contains($m.Value)) { $ids.Add($m.Value) } }
+    }
+    return , $ids
+}
+
+function Get-IfDirection {
+    #     IF の向き。「送受信区分」などに 受信／送信 があればそれ、無ければ「送信元」がこのシステム（システム名）なら送信
+    param($Book)
+    $system = $null; $from = $null; $kind = $null
+    foreach ($sheet in $Book.Sheets.Values) {
+        if (-not $system) { $system = Find-LabelValue $sheet 'システム名' }
+        if (-not $from) { $from = Find-LabelValue $sheet '送信元' }
+        if (-not $kind) {
+            foreach ($l in @('送受信区分', '連携区分', '方向', '区分')) {
+                $v = Find-LabelValue $sheet $l
+                if ($v -match '受信|入力|取込') { $kind = '受信'; break }
+                if ($v -match '送信|出力') { $kind = '送信'; break }
+            }
+        }
+    }
+    if ($kind) { return $kind }
+    if ($from -and $system -and $from.Contains($system)) { return '送信' }
+    if ($from -and $system) { return '受信' }
+    return '送信'
+}
+
 # ---------------------------------------------------------------- 設計書を読むツールが読むファイル・シート
 
 
