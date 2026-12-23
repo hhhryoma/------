@@ -233,7 +233,7 @@
         }
         @{
             Id = 'Review'; Label = 'AI（Copilot）にレビューさせる'; Group = 'レビュー・提出'; Tool = 'Invoke-DesignReview.ps1'
-            Summary = '設計書を Copilot にレビューさせ、指摘を一覧にまとめます。「実行」を押すと PowerShell の画面が開くので、案内に沿って進めてください。'
+            Summary = '設計書を Copilot にレビューさせ、指摘を一覧にまとめます。「PowerShell の画面で実行」を押し、開いた画面の案内に沿って進めてください。'
             Image = 'invoke-designreview.png'
             Main = @('Path', 'Checklist', 'OutDir', 'Baseline', 'Recheck')
             Labels = @{ Path = 'レビューする設計書'; Checklist = '観点表'; OutDir = '結果の保存先のフォルダ'; Baseline = '前の版の設計書'; Recheck = '前のレビュー結果' }
@@ -253,7 +253,7 @@
             Notes = @{
                 Path = '入れた順にまとめます。いくつでも入れられます。'; OutXlsx = '同じ名前のファイルがあれば、上書きします。'
                 SheetNameExclude = 'ふだんは空欄のままにします。表紙と改訂履歴を除くなら、^(表紙|改訂履歴)$ と入れます（正規表現）。'
-                SkipHiddenSheets = 'チェックを外すと、非表示のまま入れます。'
+                SkipHiddenSheets = 'チェックを入れないと、非表示のままブックに入ります。'
             }
             Output = @('OutXlsx'); OutputName = 'まとめ'; Keywords = '結合 マージ 集約 まとめる 1 ファイル Copilot 添付 書式 図形 画像 複数 更新日時 場所'
         }
