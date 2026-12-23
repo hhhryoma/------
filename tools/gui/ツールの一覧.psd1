@@ -10,6 +10,7 @@
 #       Summary      説明
 #       Main         最初から見せる入力欄（引数の名前。この順に並べる）
 #       Labels       入力欄の名前（省略時はヘルプの最初の文）
+#       Notes        入力欄の下に出す短い説明（省略時はヘルプ。空の文字なら出さない）。PowerShell を知らない人に向けて、引数の名前や専門の言葉を使わずに書く
 #       Kinds        入力欄の種類（省略時は引数の型とヘルプから決める）。Text・File・Folder・Path・SaveFile・SaveFolder・Number・Date・Switch・Choice
 #       Required     画面では必ず入れてもらう引数（ツールでは省略できても、既定がカレントフォルダなどで画面に合わないもの）
 #       Hide         画面に出さない引数
@@ -41,32 +42,45 @@
         # ---------------------------------------------------------------- 設計書を作る・直す
         @{
             Id = 'Search'; Label = '文字を探す（検索）'; Group = '設計書を作る・直す'; Tool = 'Search-Excel.ps1'
-            Summary = 'フォルダの中の Excel・Word を横断して、セルの値・数式・コメント・図形などから文字を探します。結果の Excel の場所をクリックすると、そのセルが開きます。'
+            Summary = 'フォルダの中の Excel と Word から、文字をまとめて探します。結果の一覧で場所をクリックすると、そのセルが開きます。'
             Image = 'search-excel.png'
             Main = @('Pattern', 'Path', 'SimpleMatch', 'IncludeWord', 'OutXlsx')
-            Labels = @{ Pattern = '探す文字'; Path = '探すファイル・フォルダ'; SimpleMatch = '入力した文字そのものを探す（正規表現として扱わない）'; IncludeWord = 'Word の文書も探す'; OutXlsx = '結果の保存先' }
+            Labels = @{ Pattern = '探す文字'; Path = '探すファイル・フォルダ'; SimpleMatch = '入れた文字をそのまま探す'; IncludeWord = 'Word の文書も探す'; OutXlsx = '結果の保存先' }
+            Notes = @{ Pattern = '大文字と小文字は区別しません。'; Path = 'フォルダを入れると、中のフォルダも全部探します。いくつでも入れられます。'; SimpleMatch = 'ふだんはチェックを入れたままにします。外すと、正規表現で探します。'; IncludeWord = 'チェックを外すと、Excel だけを探します。'; OutXlsx = '' }
             Required = @('Path'); Hide = @('Open'); Defaults = @{ SimpleMatch = $true; IncludeWord = $true }; Verbatim = @('Pattern')
-            Output = @('OutXlsx'); OutputName = '検索'; Keywords = 'grep 検索 探す'
+            Output = @('OutXlsx'); OutputName = '検索'; Keywords = 'grep 検索 探す セル 数式 コメント 図形 グラフ 横断'
         }
         @{
             Id = 'Replace'; Label = '文字を置き換える（置換）'; Group = '設計書を作る・直す'; Tool = 'Replace-Excel.ps1'
-            Summary = '複数の Excel の文字をまとめて置き換えます（値・コメント・図形・グラフ・SmartArt・ヘッダー／フッターなど）。最初は「試しに実行」で、置き換える箇所を確かめてください。'
+            Summary = '複数の Excel の文字を、まとめて置き換えます。最初は「試しに実行」で、変わる箇所を確かめてください。'
             Image = 'replace-excel.png'
             Main = @('Pattern', 'Replacement', 'Path', 'SimpleMatch', 'ListPath', 'BackupDir', 'OutXlsx')
-            Labels = @{ Pattern = '置き換える文字'; Replacement = '置き換えた後の文字（空欄なら消す。正規表現なら \L$0 で小文字、\U$0 で大文字にする）'; Path = '対象のファイル・フォルダ'; SimpleMatch = '入力した文字そのものを置き換える（正規表現として扱わない）'; ListPath = '置換リスト（CSV。まとめて置き換えるとき）'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '置き換えた箇所の一覧の保存先' }
+            Labels = @{ Pattern = '置き換える文字'; Replacement = '置き換えた後の文字'; Path = '対象のファイル・フォルダ'; SimpleMatch = '入れた文字をそのまま置き換える'; ListPath = '置換リスト（CSV）'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '置き換えた箇所の一覧の保存先' }
+            Notes = @{
+                Pattern = '大文字と小文字は区別しません。置換リストを使うときは、空欄にします。'; Replacement = '空欄にすると、文字を消します。'
+                Path = 'フォルダを入れると、中のフォルダも全部置き換えます。いくつでも入れられます。'
+                SimpleMatch = 'ふだんはチェックを入れたままにします。外すと、正規表現で置き換えます（置き換えた後の文字を \L$0 にすると小文字、\U$0 にすると大文字になります）。'
+                ListPath = 'いくつもの言葉を一度に置き換えるときに使います。「置換前」「置換後」の列がある CSV です。'
+                BackupDir = 'フォルダを入れると、書き換える前のファイルをそこに残します。'; OutXlsx = ''
+            }
             Required = @('Path'); Hide = @('Force'); Defaults = @{ SimpleMatch = $true }; Verbatim = @('Pattern', 'Replacement'); AllowEmpty = @('Replacement')
             Output = @('OutXlsx'); OutputName = '置換'
             WhatIf = $true; Confirm = 'ファイルの文字を置き換えます（元に戻せません）。よろしいですか？'; ConfirmArguments = @{ Force = $true }
-            Keywords = '置換 一括 小文字 大文字 グラフ'
+            Keywords = '置換 一括 小文字 大文字 グラフ 図形 SmartArt コメント ヘッダー フッター 正規表現'
         }
         @{
             Id = 'Terms'; Label = '表記ゆれを見つける'; Group = '設計書を作る・直す'; Tool = 'Test-ExcelTerms.ps1'
-            Summary = 'ユーザ／ユーザー、ＩＤ／ID のような表記ゆれを、用語集と自動の検出で見つけます。置換リスト（CSV）を作ると、「文字を置き換える」でまとめて直せます。'
+            Summary = '「ユーザ」と「ユーザー」、「ＩＤ」と「ID」のような表記ゆれを見つけます。置換リストも作れば、「文字を置き換える」でまとめて直せます。'
             Image = 'test-excelterms.png'
             Main = @('Path', 'Glossary', 'IncludeWord', 'OutXlsx', 'OutCsv')
-            Labels = @{ Path = '調べるファイル・フォルダ'; Glossary = '用語集（CSV。無くてもよい）'; IncludeWord = 'Word の文書も調べる'; OutXlsx = '結果の保存先'; OutCsv = '置換リストの保存先（CSV）' }
+            Labels = @{ Path = '調べるファイル・フォルダ'; Glossary = '用語集（CSV）'; IncludeWord = 'Word の文書も調べる'; OutXlsx = '結果の保存先'; OutCsv = '置換リストの保存先（CSV）' }
+            Notes = @{
+                Path = 'フォルダを入れると、中のフォルダも全部調べます。いくつでも入れられます。'; Glossary = '無くてもかまいません。「正しい表記」「揺れ」の列がある CSV を入れると、その言葉も調べます。'
+                IncludeWord = 'Word で見つかったものは、Word の置換（Ctrl+H）で直してください。'; OutXlsx = ''
+                OutCsv = '入れると、置換リストを作ります。「文字を置き換える」の「置換リスト」に入れて使います。'
+            }
             Required = @('Path'); Defaults = @{ IncludeWord = $true }
-            Output = @('OutXlsx'); OutputName = '表記ゆれ'; Keywords = '用語 表記'
+            Output = @('OutXlsx'); OutputName = '表記ゆれ'; Keywords = '用語 表記 用語集 CSV 自動 検出'
         }
         @{
             Id = 'Glossary'; Label = '用語集の下書きを作る'; Group = '設計書を作る・直す'; Tool = 'New-GlossaryDraft.ps1'
@@ -79,11 +93,16 @@
         }
         @{
             Id = 'Consistency'; Label = '設計書の整合性チェック'; Group = '設計書を作る・直す'; Tool = 'Test-DesignConsistency.ps1'
-            Summary = '設計書どうしの参照の食い違い（定義されていないテーブル・カラム・メッセージ・コード・画面など）を見つけます。基本設計書も入れると、基本設計書との過不足・名前・画面遷移・画面項目・CRUD 図の違いも確かめます。CRUD 図も作ります。影響調査では、ID を使っている場所の一覧を作ります。'
+            Summary = '設計書どうしの食い違い（定義の無いテーブル・画面・メッセージ、桁数の違いなど）を見つけます。CRUD 図も作ります。'
             Image = 'test-designconsistency.png'
             Main = @('Path', 'BasicDesign', 'Where', 'OutXlsx')
-            Labels = @{ Path = '設計書のフォルダ'; BasicDesign = '基本設計書のフォルダ（名前で基本設計書と分からないとき）'; Where = '影響調査する ID（カンマ区切り。空欄ならチェックだけ）'; OutXlsx = '結果の保存先' }
-            Required = @('Path'); Output = @('OutXlsx'); OutputName = '整合性チェック'; Keywords = 'CRUD 影響調査 参照 基本設計 詳細設計'
+            Labels = @{ Path = '設計書のフォルダ'; BasicDesign = '基本設計書のフォルダ'; Where = '影響を調べる ID'; OutXlsx = '結果の保存先' }
+            Notes = @{
+                Path = '画面設計書だけでなく、テーブル定義書やメッセージ一覧なども一緒に入れてください。基本設計書も入れると、基本設計書との違いも確かめます。'
+                BasicDesign = 'ふだんは空欄のままにします。ファイルの名前から基本設計書と分からないときに入れます。'
+                Where = 'ふだんは空欄のままにします。入れると、食い違いは調べず、その ID を使っている場所を一覧にします（例: T_ORDER, E0001）。'; OutXlsx = ''
+            }
+            Required = @('Path'); Output = @('OutXlsx'); OutputName = '整合性チェック'; Keywords = 'CRUD 影響調査 参照 基本設計 詳細設計 カラム コード 画面遷移 ID 一覧 基本設計書 画面項目 項目 過不足 名前 場所'
         }
         @{
             Id = 'ScreenNumbers'; Label = '画面の丸数字を確かめる'; Group = '設計書を作る・直す'; Tool = 'Test-ScreenNumbers.ps1'
@@ -104,11 +123,16 @@
         }
         @{
             Id = 'NewDoc'; Label = '雛形から設計書を作る'; Group = '設計書を作る・直す'; Tool = 'New-DesignDocument.ps1'; Set = 'Create'
-            Summary = '一覧（Excel・CSV）の行ごとに、雛形の {{名前}} の欄を埋めた設計書を作ります。'
+            Summary = '画面一覧などの 1 行ごとに、雛形の {{画面ID}} のような欄を埋めて、設計書をまとめて作ります。'
             Image = 'new-designdocument.png'
             Main = @('Template', 'List', 'FileName', 'OutDir')
-            Labels = @{ Template = '雛形（xlsx・xlsm）'; List = '一覧（Excel・CSV）'; FileName = '作るファイルの名前（例: DD02_画面設計書_{{画面ID}}.xlsx）'; OutDir = '保存先のフォルダ' }
-            Required = @('OutDir'); Open = @('OutDir'); WhatIf = $true; Keywords = '雛形 テンプレート 作成'
+            Labels = @{ Template = '雛形'; List = '一覧'; FileName = '作るファイルの名前'; OutDir = '保存先のフォルダ' }
+            Notes = @{
+                Template = '埋めたいところに {{画面ID}} のように書いた Excel です。'; List = '画面一覧などの Excel か CSV です。{{ }} の中と同じ見出しの列を読みます。'
+                FileName = '例: DD02_画面設計書_{{画面ID}}.xlsx。空欄なら、雛形のファイル名を使います。どちらにも {{画面ID}} のような欄が要ります。'
+                OutDir = '作った設計書を、ここに保存します。'
+            }
+            Required = @('OutDir'); Open = @('OutDir'); WhatIf = $true; Keywords = '雛形 テンプレート 作成 Excel CSV 名前'
         }
         @{
             Id = 'AddSheet'; Label = '雛形のシートからシートを足す'; Group = '設計書を作る・直す'; Tool = 'New-DesignDocument.ps1'; Set = 'AddSheet'
@@ -120,11 +144,15 @@
         }
         @{
             Id = 'Bump'; Label = '版を上げる'; Group = '設計書を作る・直す'; Tool = 'New-DesignDocument.ps1'; Set = 'Bump'
-            Summary = '設計書の表紙の版数・更新日、改訂履歴の行、ファイル名の版数を書き換えます。前の版を指定すると、差分から改訂内容を書きます。'
+            Summary = '設計書の表紙の版数・更新日と、改訂履歴、ファイル名を、まとめて新しい版にします。最初は「試しに実行」で、変わるところを確かめてください。'
             Image = 'new-designdocument-bump.png'
             Main = @('Path', 'CompareWith', 'Description', 'Version')
-            Labels = @{ Path = '版を上げる設計書'; CompareWith = '前の版（ファイル・フォルダ。差分から改訂内容を書く）'; Description = '改訂内容（前の版を指定しないとき）'; Version = '新しい版数（空欄なら 1 つ上げる）' }
-            Fixed = @{ Bump = $true }; Hide = @('Bump'); WhatIf = $true; Confirm = '設計書の表紙・改訂履歴・ファイル名を書き換えます。よろしいですか？'; Keywords = '版数 改訂履歴'
+            Labels = @{ Path = '版を上げる設計書'; CompareWith = '前の版'; Description = '改訂内容'; Version = '新しい版数' }
+            Notes = @{
+                Path = 'フォルダも入れられます。いくつでも入れられます。'; CompareWith = '前の版のファイルかフォルダを入れると、変わったところを調べて、改訂内容を自動で書きます。'
+                Description = '「前の版」を入れないときは、必ず入れます。'; Version = '空欄なら、1 つ上げます（1.0 → 1.1）。'
+            }
+            Fixed = @{ Bump = $true }; Hide = @('Bump'); WhatIf = $true; Confirm = '設計書の表紙・改訂履歴・ファイル名を書き換えます。よろしいですか？'; Keywords = '版数 改訂履歴 差分 改訂内容 指定'
         }
         @{
             Id = 'Ddl'; Label = 'テーブル定義書から DDL を作る'; Group = '設計書を作る・直す'; Tool = 'Export-TableDdl.ps1'
@@ -148,11 +176,12 @@
         # ---------------------------------------------------------------- 変わったところを見る
         @{
             Id = 'Compare'; Label = '2 つを比べる（差分）'; Group = '変わったところを見る'; Tool = 'Compare-Excel.ps1'; Set = 'Pair'
-            Summary = '2 つのブック・Word 文書（またはフォルダ）を比べ、差分をシートの方眼のまま色付けした画面（ブラウザー）を開きます。画面レイアウトのスクリーンショットの貼り替えや、重ねた図形の移動も出します。差分の一覧の Excel も保存します。'
+            Summary = '2 つの Excel や Word を比べ、変わったところに色を付けた画面を開きます。差分の一覧も作ります。フォルダどうしも比べられます。'
             Image = 'compare-excel.png'
             Main = @('Old', 'New', 'OutHtml', 'OutXlsx')
-            Labels = @{ Old = '旧（変更前）のファイル・フォルダ'; New = '新（変更後）のファイル・フォルダ'; OutHtml = '差分の画面（HTML）の保存先'; OutXlsx = '差分の一覧の保存先' }
-            Output = @('OutHtml', 'OutXlsx'); OutputName = '差分'; Keywords = '差分 比較 diff'
+            Labels = @{ Old = '旧（変更前）のファイル・フォルダ'; New = '新（変更後）のファイル・フォルダ'; OutHtml = '差分の画面の保存先'; OutXlsx = '差分の一覧の保存先' }
+            Notes = @{ Old = '前の版を入れます。'; New = '新しい版を入れます。フォルダどうしなら、同じ名前のファイルを比べます（版数だけが違う名前も、同じものとして比べます）。'; OutHtml = 'ブラウザーで開きます。'; OutXlsx = '' }
+            Output = @('OutHtml', 'OutXlsx'); OutputName = '差分'; Keywords = '差分 比較 diff ブック スクリーンショット 図形 ブラウザー HTML 文書 シート 方眼 色付け 画面レイアウト 移動 保存'
         }
         @{
             Id = 'CompareVersions'; Label = '版を続けて比べる'; Group = '変わったところを見る'; Tool = 'Compare-Excel.ps1'; Set = 'Versions'
@@ -182,12 +211,17 @@
         # ---------------------------------------------------------------- レビュー・提出
         @{
             Id = 'Check'; Label = '提出前チェック'; Group = 'レビュー・提出'; Tool = 'Test-ExcelDeliverable.ps1'
-            Summary = '体裁・消し忘れ・情報漏れ・印刷のはみ出し・版数の食い違い・スクリーンショットの縦横比や拡大を確かめます（Word は変更履歴・コメント・隠し文字の残りも）。「直す」を選ぶと、機械で直せる指摘（プロパティの個人名・表示の状態など）を直します。'
+            Summary = '体裁の乱れ・消し忘れ・個人名・印刷のはみ出しなど、出す前に直すところを見つけます。「直す」を選ばなければ、ファイルは変えません。'
             Image = 'test-exceldeliverable.png'
             Main = @('Path', 'Fix', 'BackupDir', 'OutXlsx')
             Labels = @{ Path = 'チェックするファイル・フォルダ'; Fix = '機械で直せる指摘を直す（ファイルを書き換える）'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '結果の保存先' }
+            Notes = @{
+                Path = 'フォルダを入れると、中のフォルダも全部調べます。いくつでも入れられます。'
+                Fix = 'ファイルに残った作成者の名前や、開いたときの表示などを直します。先にチェックを外したまま実行して、指摘を見てください。'
+                BackupDir = '「直す」を選んだときに、書き換える前のファイルをこのフォルダに残します。'; OutXlsx = ''
+            }
             Output = @('OutXlsx'); OutputName = '提出前チェック'
-            Confirm = '機械で直せる指摘を直します（ファイルを書き換えます）。よろしいですか？'; ConfirmWhen = 'Fix'; Keywords = '提出 納品 チェック 個人情報'
+            Confirm = '機械で直せる指摘を直します（ファイルを書き換えます）。よろしいですか？'; ConfirmWhen = 'Fix'; Keywords = '提出 納品 チェック 個人情報 情報漏れ 版数 スクリーンショット 変更履歴 コメント 隠し文字 プロパティ Word 機械 指摘 縦横比 拡大 表示 状態'
         }
         @{
             Id = 'ResetView'; Label = '表示を整える（A1・倍率 100%）'; Group = 'レビュー・提出'; Tool = 'Reset-ExcelView.ps1'
@@ -199,27 +233,42 @@
         }
         @{
             Id = 'Review'; Label = 'AI（Copilot）にレビューさせる'; Group = 'レビュー・提出'; Tool = 'Invoke-DesignReview.ps1'
-            Summary = '設計書（Excel・Word）を観点表に沿って Microsoft 365 Copilot にレビューさせ、指摘一覧にまとめます。前の版を入れると変わった部分だけを、前のレビュー結果を入れると指摘が直ったかを確かめます。PowerShell の画面が開くので、案内に沿って Copilot とやり取りしてください。'
+            Summary = '設計書を Copilot にレビューさせ、指摘を一覧にまとめます。「実行」を押すと PowerShell の画面が開くので、案内に沿って進めてください。'
             Image = 'invoke-designreview.png'
             Main = @('Path', 'Checklist', 'OutDir', 'Baseline', 'Recheck')
-            Labels = @{ Path = 'レビューする設計書'; Checklist = '観点表（空欄なら詳細設計の観点）'; OutDir = '結果の保存先のフォルダ'; Baseline = '前の版の設計書（変わった部分だけをレビューするとき）'; Recheck = '前のレビュー結果（指摘が直ったかを確かめるとき。保存先は別のフォルダに）' }
-            Required = @('Path', 'OutDir'); Open = @('OutDir'); Console = $true; Keywords = 'AI Copilot レビュー 前の版 再確認 Word'
+            Labels = @{ Path = 'レビューする設計書'; Checklist = '観点表'; OutDir = '結果の保存先のフォルダ'; Baseline = '前の版の設計書'; Recheck = '前のレビュー結果' }
+            Notes = @{
+                Path = 'Excel と Word の設計書を入れます。いくつでも入れられます。'; Checklist = '空欄なら、用意してある詳細設計の観点でレビューします。'
+                OutDir = 'レビューの結果と、Copilot とのやり取りを保存します。'; Baseline = '入れると、前の版から変わった部分だけをレビューします。'
+                Recheck = '入れると、前の指摘が直ったかを確かめます。保存先は、前とは別のフォルダにします。「前の版の設計書」とは一緒に使えません。'
+            }
+            Required = @('Path', 'OutDir'); Open = @('OutDir'); Console = $true; Keywords = 'AI Copilot レビュー 観点表 前の版 再確認 Word Microsoft 365 Excel 指摘一覧 結果 部分'
         }
         @{
             Id = 'Merge'; Label = '1 つの Excel にまとめる'; Group = 'レビュー・提出'; Tool = 'Merge-Excel.ps1'
-            Summary = '複数の Excel のシートを、書式・図形・画像ごと 1 つのブックにまとめます。先頭の「目次」に、シートごとの元のファイル・元のシート・更新日時・元の場所が残ります。元のファイルは変えません。'
+            Summary = 'いくつもの Excel を、1 つのブックにまとめます。先頭の「目次」で、どのファイルのどのシートだったかが分かります。元のファイルは変えません。'
             Image = 'merge-excel.png'
             Main = @('Path', 'OutXlsx', 'SheetNameExclude', 'SkipHiddenSheets')
-            Labels = @{ Path = 'まとめるファイル・フォルダ（この順にまとめる）'; OutXlsx = 'まとめたブックの保存先'; SheetNameExclude = 'まとめないシートの名前（正規表現。例: ^(表紙|改訂履歴)$）'; SkipHiddenSheets = '非表示のシートをまとめない' }
-            Output = @('OutXlsx'); OutputName = 'まとめ'; Keywords = '結合 マージ 集約 まとめる 1 ファイル Copilot 添付'
+            Labels = @{ Path = 'まとめるファイル・フォルダ'; OutXlsx = 'まとめたブックの保存先'; SheetNameExclude = 'まとめないシートの名前'; SkipHiddenSheets = '非表示のシートをまとめない' }
+            Notes = @{
+                Path = '入れた順にまとめます。いくつでも入れられます。'; OutXlsx = '同じ名前のファイルがあれば、上書きします。'
+                SheetNameExclude = 'ふだんは空欄のままにします。表紙と改訂履歴を除くなら、^(表紙|改訂履歴)$ と入れます（正規表現）。'
+                SkipHiddenSheets = 'チェックを外すと、非表示のまま入れます。'
+            }
+            Output = @('OutXlsx'); OutputName = 'まとめ'; Keywords = '結合 マージ 集約 まとめる 1 ファイル Copilot 添付 書式 図形 画像 複数 更新日時 場所'
         }
         @{
             Id = 'JoinTable'; Label = '同じ形の一覧を 1 つの表につなげる'; Group = 'レビュー・提出'; Tool = 'Join-ExcelTable.ps1'
-            Summary = '担当者ごと・機能ごと・月ごとなどに分かれた課題一覧・指摘一覧の行を、フィルターや集計のできる 1 つの表につなげます。左に、元のファイル・元のシート・元の行の列が付きます。元のファイルは変えません。'
+            Summary = '担当者ごとなどに分かれた課題一覧・指摘一覧の行を、1 つの表につなげます。どのファイルのどの行だったかも分かります。元のファイルは変えません。'
             Image = 'join-exceltable.png'
             Main = @('Path', 'OutXlsx', 'Header', 'SheetNameExclude')
-            Labels = @{ Path = 'つなげるファイル・フォルダ（この順につなげる）'; OutXlsx = 'つなげた表の保存先'; Header = 'つなげる表の見出し（違う表が選ばれたときに。例: No, 指摘内容）'; SheetNameExclude = '読まないシートの名前（正規表現。例: ^(表紙|改訂履歴)$）'; SkipHiddenSheets = '非表示のシートを読まない' }
-            Output = @('OutXlsx'); OutputName = '一覧のまとめ'; Keywords = '結合 マージ 集約 統合 縦 連結 課題 一覧 まとめる'
+            Labels = @{ Path = 'つなげるファイル・フォルダ'; OutXlsx = 'つなげた表の保存先'; Header = 'つなげる表の見出し'; SheetNameExclude = '読まないシートの名前'; SkipHiddenSheets = '非表示のシートを読まない' }
+            Notes = @{
+                Path = '入れた順につなげます。いくつでも入れられます。'; OutXlsx = ''
+                Header = 'ふだんは空欄のままにします。違う表がつながったときに、つなげたい表の見出しを入れます（例: No, 指摘内容）。'
+                SheetNameExclude = 'ふだんは空欄のままにします。表紙と改訂履歴を除くなら、^(表紙|改訂履歴)$ と入れます（正規表現）。'
+            }
+            Output = @('OutXlsx'); OutputName = '一覧のまとめ'; Keywords = '結合 マージ 集約 統合 縦 連結 課題 一覧 まとめる 集計 フィルター 機能 シート'
         }
         @{
             Id = 'Pdf'; Label = 'PDF にする'; Group = 'レビュー・提出'; Tool = 'Export-ExcelToPdf.ps1'
@@ -241,11 +290,15 @@
         # ---------------------------------------------------------------- テスト
         @{
             Id = 'TestDraft'; Label = 'テスト仕様書の下書きを作る'; Group = 'テスト'; Tool = 'New-TestSpecDraft.ps1'
-            Summary = '画面設計書の必須・桁数・型・入力チェック・コード値・イベントから、テスト仕様書の下書き（メッセージの文言付きの期待結果）を作ります。'
+            Summary = '画面設計書の必須・桁数・入力チェック・イベントから、テスト仕様書の下書きを作ります。'
             Image = 'new-testspecdraft.png'
             Main = @('DesignPath', 'Screen', 'OutXlsx')
-            Labels = @{ DesignPath = '画面設計書（とコード定義書・メッセージ一覧）のフォルダ'; Screen = '画面 ID（カンマ区切り。空欄ならすべて）'; OutXlsx = '下書きの保存先' }
-            Output = @('OutXlsx'); OutputName = 'テスト仕様書の下書き'; Keywords = 'テストケース 単体テスト'
+            Labels = @{ DesignPath = '設計書のファイル・フォルダ'; Screen = '画面 ID'; OutXlsx = '下書きの保存先' }
+            Notes = @{
+                DesignPath = '画面設計書を入れます。コード定義書とメッセージ一覧も一緒に入れると、期待結果にメッセージの文言まで書きます。'
+                Screen = '空欄なら、すべての画面の分を作ります。選ぶときは、カンマで区切って入れます（例: SCR001, SCR002）。'; OutXlsx = '同じ名前のファイルがあると、作らずに止まります。'
+            }
+            Output = @('OutXlsx'); OutputName = 'テスト仕様書の下書き'; Keywords = 'テストケース 単体テスト コード値 メッセージ 期待結果 文言'
         }
         @{
             Id = 'TestSpec'; Label = 'テスト仕様書を確かめる'; Group = 'テスト'; Tool = 'Test-TestSpec.ps1'

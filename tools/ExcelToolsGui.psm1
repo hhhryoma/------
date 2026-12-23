@@ -30,7 +30,7 @@ function Get-GuiCatalog {
             Id = $t.Id; Label = $t.Label; Group = $t.Group; For = (@($groups | Where-Object Name -eq $t.Group))[0].For
             Tool = $t.Tool; ToolPath = (Join-Path $toolsDir $t.Tool); Set = [string](& $get 'Set' '')
             Summary = [string](& $get 'Summary' ''); Keywords = [string](& $get 'Keywords' '')
-            Main = @(& $get 'Main' @()); Labels = (& $get 'Labels' @{}); Kinds = (& $get 'Kinds' @{}); Extensions = (& $get 'Extensions' @{})
+            Main = @(& $get 'Main' @()); Labels = (& $get 'Labels' @{}); Notes = (& $get 'Notes' @{}); Kinds = (& $get 'Kinds' @{}); Extensions = (& $get 'Extensions' @{})
             Required = @(& $get 'Required' @()); Hide = @(& $get 'Hide' @()); Defaults = (& $get 'Defaults' @{}); Fixed = (& $get 'Fixed' @{})
             Verbatim = @(& $get 'Verbatim' @()); AllowEmpty = @(& $get 'AllowEmpty' @())
             Output = $output; OutputName = [string](& $get 'OutputName' $t.Label); Open = $open
@@ -190,8 +190,11 @@ function Get-GuiFields {
         $mainIndex = [array]::IndexOf([object[]]$Entry.Main, $p.Name)
         $default = $null
         if ($Entry.Defaults.ContainsKey($p.Name)) { $default = $Entry.Defaults[$p.Name] }
+        #     欄の下に出す説明。ツールの一覧の Notes（短い説明）、無ければヘルプ
+        $note = $text
+        if ($Entry.Notes.ContainsKey($p.Name)) { $note = [string]$Entry.Notes[$p.Name] }
         $fields.Add([pscustomobject]@{
-                Name = $p.Name; Label = $label; Help = $text; Kind = $kind; Multiple = $p.ParameterType.IsArray
+                Name = $p.Name; Label = $label; Help = $text; Note = $note; Kind = $kind; Multiple = $p.ParameterType.IsArray
                 Choices = $choices; Required = ($p.ParameterSets[$setName].IsMandatory -or $Entry.Required -contains $p.Name)
                 Main = ($mainIndex -ge 0); Order = $(if ($mainIndex -ge 0) { $mainIndex } else { 1000 + $order })
                 Default = $default; Extension = $ext; Type = $p.ParameterType
@@ -1075,7 +1078,8 @@ function New-GuiFieldControl {
     $name.MaximumSize = New-Object System.Drawing.Size(232, 0)
     $name.Margin = New-Object System.Windows.Forms.Padding(3, 8, 3, 0)
     $text = $Field.Label
-    if ($Field.Required) { $text += ' *' }
+    # 結果の保存先は、空欄なら既定の保存先を入れるので、必ず入れる印は付けない
+    if ($Field.Required -and $s.Entry.Output -notcontains $Field.Name) { $text += ' *' }
     if ($Field.Kind -ne 'Switch') { $name.Text = $text }
     $table.Controls.Add($name, 0, $row)
     $rows.Add($name)
@@ -1178,10 +1182,11 @@ function New-GuiFieldControl {
     $ctl.Margin = New-Object System.Windows.Forms.Padding(3, 4, 3, 0)
     $table.Controls.Add($panel, 1, $row)
     $rows.Add($panel)
-    $s.ToolTip.SetToolTip($ctl, $Field.Help)
+    # 短い説明のある欄では、入力するたびに長いヘルプが重ならないようにする（ヘルプは欄の名前と「ツールの説明」で見られる）
+    if ($Field.Note -eq $Field.Help) { $s.ToolTip.SetToolTip($ctl, $Field.Help) }
 
-    # 説明（ヘルプ）。結果の欄は、空欄のときの保存先も書く
-    $helpText = $Field.Help -replace '\s*\r?\n\s*', ' '
+    # 説明（短い説明か、ヘルプ）。結果の欄は、空欄のときの保存先も書く
+    $helpText = $Field.Note -replace '\s*\r?\n\s*', ' '
     if ($s.Entry.Output -contains $Field.Name) { $helpText = '空欄なら「ドキュメント\Excel ツールの結果」に保存します。' + $helpText }
     if ($helpText.Length -gt 220) { $helpText = $helpText.Substring(0, 219) + '…' }
     $hrow = Add-GuiTableRow
