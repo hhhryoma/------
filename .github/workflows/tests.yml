@@ -11,36 +11,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  shot:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - name: Shot
-        shell: cmd
-        run: powershell -NoProfile -ExecutionPolicy Bypass -STA -File tests\_shot.ps1
-  gui:
-    runs-on: windows-latest
-    timeout-minutes: 10
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # テストが固まっても、既定の 6 時間まで流し続けない（ふだんは長くて 20 分ほど）
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shell: [powershell, pwsh]
-        fix: [with, without]
-        exclude:
-          - {shell: powershell, fix: without}
+        include:
+          - name: Windows PowerShell 5.1
+            os: windows-latest
+            shell: powershell
+          - name: PowerShell 7 (Windows)
+            os: windows-latest
+            shell: pwsh
+          - name: PowerShell 7 (Linux)
+            os: ubuntu-latest
+            shell: pwsh
     defaults:
       run:
         shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v5
-      - if: matrix.fix == 'without'
+
+      - name: Run tests
         run: |
-          $p = Join-Path $PWD 'tools/ExcelToolsGui.psm1'
-          $t = [IO.File]::ReadAllText($p)
-          $u = $t.Replace('[void]$right.ColumnStyles.Add(', '[void](')
-          if ($t.Length -eq $u.Length) { throw 'not replaced' }
-          [IO.File]::WriteAllText($p, $u, (New-Object Text.UTF8Encoding($true)))
-      - run: |
-          & ./tests/Invoke-Tests.ps1 -Filter 'Start-ExcelTools'
+          & ./tests/Invoke-Tests.ps1
           exit $LASTEXITCODE
