@@ -219,8 +219,10 @@ function Get-PartRelationships {
         $relsName = '_rels/' + $PartName + '.rels'
     }
 
-    $doc = Read-PartXml -Package $Package -PartName $relsName
     $list = New-Object System.Collections.Generic.List[object]
+    # 無いことが多く、シートごとに呼ばれるので、開く前に有無を見る
+    if (-not $Package.Entries.ContainsKey($relsName.TrimStart('/').ToLowerInvariant())) { return ,$list }
+    $doc = Read-PartXml -Package $Package -PartName $relsName
     if ($null -eq $doc) { return ,$list }
 
     foreach ($rel in $doc.SelectNodes("//*[local-name()='Relationship']")) {
