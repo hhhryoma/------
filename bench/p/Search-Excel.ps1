@@ -906,7 +906,7 @@ function Search-OpenXmlWorkbook {
         $wbPr = $wbDoc.SelectSingleNode("//*[local-name()='workbookPr']")
         if ($null -ne $wbPr) { $date1904 = @('1', 'true') -contains $wbPr.GetAttribute('date1904') }
 
-        $wbRels = Get-PartRelationships -Package $pkg -PartName $wbPart
+        $__v=[Diagnostics.Stopwatch]::StartNew(); $wbRels = Get-PartRelationships -Package $pkg -PartName $wbPart; $global:T.wbrels+=$__v.Elapsed.TotalMilliseconds
         $relById = @{}
         $sstPart = $null; $stylesPart = $null
         foreach ($rel in $wbRels) {
@@ -945,7 +945,7 @@ function Search-OpenXmlWorkbook {
                 New-Hit -Kind 'シート名' -Sheet $sheetName -Cell $null -Text $sheetName
             }
 
-            $rel = $relById[(Get-RelationshipIdAttribute $sheet)]
+            $__v=[Diagnostics.Stopwatch]::StartNew(); $rel = $relById[(Get-RelationshipIdAttribute $sheet)]; $global:T.relid+=$__v.Elapsed.TotalMilliseconds
             if ($null -eq $rel) { continue }
             # グラフシートは、グラフとグラフに置いた図形の文字だけを見る
             if ($rel.Kind -eq 'chartsheet') {
@@ -956,8 +956,8 @@ function Search-OpenXmlWorkbook {
             if ($rel.Kind -ne 'worksheet' -and $rel.Kind -notmatch 'macrosheet') { continue }
 
             if ($wantValue -or $wantFormula -or $wantHeaderFooter -or $wantValidation) {
-                Search-WorksheetCells -Package $pkg -PartName $rel.Target -SheetName $sheetName `
-                    -Shared $shared -DateStyles $dateStyles -Date1904 $date1904
+                $__v=[Diagnostics.Stopwatch]::StartNew(); Search-WorksheetCells -Package $pkg -PartName $rel.Target -SheetName $sheetName `
+                    -Shared $shared -DateStyles $dateStyles -Date1904 $date1904; $global:T.cellsAll+=$__v.Elapsed.TotalMilliseconds
             }
 
             if ($wantComment -or $wantShape) {
@@ -969,7 +969,7 @@ function Search-OpenXmlWorkbook {
             }
         }
 
-        if ($wantDefinedName) { Search-DefinedNames -WorkbookXml $wbDoc }
+        $__v=[Diagnostics.Stopwatch]::StartNew(); if ($wantDefinedName) { Search-DefinedNames -WorkbookXml $wbDoc }; $global:T.names+=$__v.Elapsed.TotalMilliseconds
     }
     finally {
         $pkg.Zip.Dispose()
@@ -1513,8 +1513,8 @@ try {
         $script:CurrentFile = $entry.Relative
         $script:CurrentPath = $file.FullName
 
-        Write-Progress -Activity 'Excel を検索中' -Status ("{0}/{1}  {2}" -f $index, $files.Count, $entry.Relative) `
-            -PercentComplete ([int](100 * $index / $files.Count))
+        $__v=[Diagnostics.Stopwatch]::StartNew(); Write-Progress -Activity 'Excel を検索中' -Status ("{0}/{1}  {2}" -f $index, $files.Count, $entry.Relative) `
+            -PercentComplete ([int](100 * $index / $files.Count)); $global:T.progress+=$__v.Elapsed.TotalMilliseconds
 
         try {
             $cacheKey = $null
@@ -1545,7 +1545,7 @@ try {
                     throw 'パスワードで保護されているため読めません'
                 }
                 else {
-                    $hits = @(Search-OpenXmlWorkbook -FilePath $file.FullName)
+                    $__v=[Diagnostics.Stopwatch]::StartNew(); $hits = @(Search-OpenXmlWorkbook -FilePath $file.FullName); $global:T.book+=$__v.Elapsed.TotalMilliseconds
                 }
                 # 使い回す分は写しを置く（呼び出し側が結果を書き換えても、次の呼び出しに響かないように）
                 if ($cacheKey) { $cache[$cacheKey] = @($hits | ForEach-Object { $_.PSObject.Copy() }) }
