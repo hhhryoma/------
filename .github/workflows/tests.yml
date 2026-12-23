@@ -11,11 +11,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  shot:
-    runs-on: windows-latest
-    timeout-minutes: 10
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # テストが固まっても、既定の 6 時間まで流し続けない（ふだんは長くて 20 分ほど）
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows PowerShell 5.1
+            os: windows-latest
+            shell: powershell
+          - name: PowerShell 7 (Windows)
+            os: windows-latest
+            shell: pwsh
+          - name: PowerShell 7 (Linux)
+            os: ubuntu-latest
+            shell: pwsh
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v5
-      - name: Shot
-        shell: cmd
-        run: powershell -NoProfile -ExecutionPolicy Bypass -STA -File tests\_shot.ps1
+
+      - name: Run tests
+        run: |
+          & ./tests/Invoke-Tests.ps1
+          exit $LASTEXITCODE

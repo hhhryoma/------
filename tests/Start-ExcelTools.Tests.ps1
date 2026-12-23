@@ -542,6 +542,39 @@ Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行する
     finally { $form.Dispose() }
 }
 
+Test-Case 'Start-ExcelTools: どの処理でも、詳細な設定を出しても、いちばん下の欄までスクロールできる' -WindowsOnly {
+    $form = New-GuiWindow -SettingsPath (Join-Path (New-TestDir) '画面の設定.json') -Tool 'Search' -Quiet
+    try {
+        $form.Show()
+        $s = Get-GuiState
+        $short = New-Object System.Collections.Generic.List[string]
+        # 説明が折り返す所は窓の大きさで変わるので、大きさも変えて確かめる
+        foreach ($size in @(1180, 1040), @(1180, 700), @(1000, 760)) {
+            $form.Size = New-Object System.Drawing.Size($size[0], $size[1])
+            foreach ($advanced in $false, $true) {
+                $s.ShowAdvanced.Checked = $advanced
+                foreach ($t in $s.Catalog.Tools) {
+                    Select-GuiTool $t.Id
+                    [System.Windows.Forms.Application]::DoEvents()
+                    $range = $s.FieldsHost.DisplayRectangle.Height
+                    if ($range -lt $s.Fields.Height) { $short.Add(('{0}（{1}x{2}、詳細 {3}）: {4} < {5}' -f $t.Id, $size[0], $size[1], $advanced, $range, $s.Fields.Height)) }
+                }
+            }
+        }
+        # 選んだあとで詳細な設定を出したとき
+        foreach ($t in $s.Catalog.Tools) {
+            $s.ShowAdvanced.Checked = $false
+            Select-GuiTool $t.Id
+            $s.ShowAdvanced.Checked = $true
+            [System.Windows.Forms.Application]::DoEvents()
+            $range = $s.FieldsHost.DisplayRectangle.Height
+            if ($range -lt $s.Fields.Height) { $short.Add(('{0}（あとから詳細）: {1} < {2}' -f $t.Id, $range, $s.Fields.Height)) }
+        }
+        Assert-Equal '' ($short -join ' / ')
+    }
+    finally { $form.Dispose() }
+}
+
 Test-Case 'Start-ExcelTools: 1 つの数の欄は区切らずに読み（8,000 は 8000）、ほかのカンマ（7,5）は誤りとして知らせる。複数の数の欄は区切って読む' {
     $review = Get-TestEntry 'Review'
     $r = ConvertTo-GuiArguments $review (Get-GuiFields $review) @{ Path = @('a.xlsx'); OutDir = 'out'; MaxChars = '8,000' }

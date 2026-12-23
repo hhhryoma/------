@@ -1300,6 +1300,8 @@ function Update-GuiWrap {
         if ($l -eq $s.Summary) { $l.MaximumSize = New-Object System.Drawing.Size(([Math]::Max(300, $s.FieldsHost.ClientSize.Width - 10)), 0) }
         else { $l.MaximumSize = New-Object System.Drawing.Size($w, 0) }
     }
+    # 折り返して増えた高さを、スクロールの範囲に入れる（入れ直さないと、いちばん下の欄までスクロールできないことがある）
+    $s.FieldsHost.PerformLayout()
 }
 
 function Enable-GuiDrop {
