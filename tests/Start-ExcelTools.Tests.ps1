@@ -618,9 +618,16 @@ Test-Case 'Start-ExcelTools: どの処理でも、詳細な設定を出しても
         }
         Assert-Equal '' ($short -join ' / ')
 
+        # 説明の長い処理を選んだまま、窓を大きいところからいちばん小さくする
+        $s.ShowAdvanced.Checked = $false
+        Select-GuiTool 'Search'
+        $form.Size = New-Object System.Drawing.Size(1180, 860)
+        [System.Windows.Forms.Application]::DoEvents()
         $form.Size = $form.MinimumSize
         [System.Windows.Forms.Application]::DoEvents()
         $width = $s.Split.Panel2.ClientSize.Width
+        $need = [System.Windows.Forms.TextRenderer]::MeasureText($s.Summary.Text, $s.Summary.Font, (New-Object System.Drawing.Size($s.Summary.Width, 0)), [System.Windows.Forms.TextFormatFlags]::WordBreak).Height
+        Assert-True ($s.Summary.Right -le $width -and $s.Summary.Height -ge $need) ('処理の説明 {0} / 要る高さ {1}・幅 {2}' -f $s.Summary.Bounds, $need, $width)
         Assert-True ($s.FieldsHost.Right -le $width) ('入力欄の右端 {0} / 幅 {1}' -f $s.FieldsHost.Right, $width)
     }
     finally { $form.Dispose() }

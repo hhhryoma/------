@@ -862,10 +862,11 @@ function New-GuiWindow {
     $s.Title = $title
     $summary = New-Object System.Windows.Forms.Label
     $summary.AutoSize = $true
+    # 右側の幅いっぱいに置き、入らなければ折り返す
+    $summary.Dock = [System.Windows.Forms.DockStyle]::Fill
     $summary.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
     $right.Controls.Add($summary, 0, 1)
     $s.Summary = $summary
-    $s.WrapLabels.Add($summary)
 
     $host1 = New-Object System.Windows.Forms.Panel
     $host1.Dock = [System.Windows.Forms.DockStyle]::Fill
@@ -1148,7 +1149,7 @@ function Select-GuiTool {
         $table.RowStyles.Clear()
         $table.RowCount = 0
         $s.Bindings.Clear()
-        for ($i = $s.WrapLabels.Count - 1; $i -ge 1; $i--) { $s.WrapLabels.RemoveAt($i) }
+        $s.WrapLabels.Clear()
         $advancedHeader = $null
         foreach ($f in $fields) {
             if (-not $f.Main -and -not $advancedHeader) {
@@ -1427,13 +1428,10 @@ function Update-GuiAdvanced {
 }
 
 function Update-GuiWrap {
-    #     説明の文を、右側の幅で折り返す
+    #     入力欄の説明の文を、右側の幅で折り返す
     $s = $script:Gui
     $w = [Math]::Max(200, $s.FieldsHost.ClientSize.Width - 290)
-    foreach ($l in $s.WrapLabels) {
-        if ($l -eq $s.Summary) { $l.MaximumSize = New-Object System.Drawing.Size(([Math]::Max(300, $s.FieldsHost.ClientSize.Width - 10)), 0) }
-        else { $l.MaximumSize = New-Object System.Drawing.Size($w, 0) }
-    }
+    foreach ($l in $s.WrapLabels) { $l.MaximumSize = New-Object System.Drawing.Size($w, 0) }
     # 欄を出し入れしたり折り返したりして変わった高さを、スクロールの範囲に入れる（入れ直さないと、いちばん下の欄までスクロールできないことがある）
     $s.FieldsHost.PerformLayout()
 }
