@@ -11,6 +11,7 @@
 #       Main         最初から見せる入力欄（引数の名前。この順に並べる）
 #       Labels       入力欄の名前（省略時はヘルプの最初の文）
 #       Notes        入力欄の下に出す短い説明（省略時はヘルプ。空の文字なら出さない）。PowerShell を知らない人に向けて、引数の名前や専門の言葉を使わずに書く
+#       Details      「詳細な設定」の欄の名前と短い説明（引数の名前 = '名前', '短い説明'）。書き方は Labels・Notes と同じ
 #       Kinds        入力欄の種類（省略時は引数の型とヘルプから決める）。Text・File・Folder・Path・SaveFile・SaveFolder・Number・Date・Switch・Choice
 #       Required     画面では必ず入れてもらう引数（ツールでは省略できても、既定がカレントフォルダなどで画面に合わないもの）
 #       Hide         画面に出さない引数
@@ -26,6 +27,8 @@
 #       Console      PowerShell の画面で実行する（Copilot とのやり取りなど、途中で入力が要るもの）
 #       Image        イメージ図（gui\images の PNG のファイル名）。書くと「イメージ図」のボタンを出し、「ツールの説明」でも見られる
 #       Keywords     探すときの言葉
+#
+#     いくつもの処理にある同じ意味の欄は、Common に 1 回だけ書く（書き方は Details と同じ）。処理の Labels・Notes・Details に書いたものがあれば、そちらを使う
 
 @{
     Groups = @(
@@ -38,6 +41,38 @@
         @{ Name = '品質会議・基準値'; For = '管理者' }
     )
 
+    Common = @{
+        NoRecurse = '中のフォルダは見ない', 'チェックを入れると、入れたフォルダのすぐ下のファイルだけを見ます。'
+        NoExcel = 'Excel を使わずに読む', 'ふだんは外したままにします。チェックを入れると、古い形式（.xls・.xlsb）のファイルを読みません。'
+        CaseSensitive = '大文字と小文字を区別する', 'ふだんは区別しません。'
+        SheetNamePattern = '対象のシートの名前', '入れると、その名前のシートだけを対象にします。名前の一部でもかまいません（正規表現）。例: 画面|帳票'
+        SheetNameExclude = '除くシートの名前', '名前の一部でもかまいません。いくつもあるときは | で区切ります（正規表現）。例: 表紙|改訂履歴'
+        SkipHiddenSheets = '非表示のシートを除く', 'チェックを入れないと、非表示のシートも対象にします。'
+        HistorySheet = '改訂履歴のシートの名前', 'ふだんは空欄のままにします。「改訂履歴」「変更履歴」などではない名前のときに入れます（正規表現）。'
+        OutCsv = '結果の保存先（CSV）', '入れると、結果を CSV にも保存します。'
+        Extensions = '対象の拡張子', 'ふだんは空欄のままにします。Excel の中でも、決まった種類だけを対象にするときに入れます（例: .xlsx, .xlsm）。'
+        ListSheet = '一覧のシートの名前', '空欄なら、一覧の Excel のどのシートからも、見出しのそろった表を読みます。1 つに絞るときに入れます（正規表現）。'
+        Author = '作成者・改訂者の名前', '空欄なら、パソコンのユーザー名を入れます。'
+        Date = '作成日・改訂日', '日付の左にチェックを入れないと、今日の日付を入れます。'
+        KeyColumn = '行を見分ける列の見出し', 'ふだんは空欄のままにします。行を並べ替えたときに、値の重ならない列の見出しを入れます（例: 物理名, 項目ID）。'
+        NoRowAlign = '同じ番地のセルどうしで比べる', 'ふだんは外したままにします。チェックを入れると、行や列を足したときに、ずれた分も違いとして出ます。'
+        NoColumnAlign = '列のずれを合わせずに比べる', 'ふだんは外したままにします。チェックを入れると、列を足したときに、ずれた列も違いとして出ます。'
+        CompareFormat = 'セルの書式も比べる', '太字・文字の色・塗りつぶしなどの違いも出します。罫線や、文字の大きさ・種類などは比べません。'
+        CheckHistory = '改訂履歴の書き忘れも確かめる', '変えたのに改訂履歴に書いていない箇所を知らせます。'
+        Ignore = '結果から除く違い', '選ばなければ、全部出します。「表記」は全角・半角や空白だけの違い、「版情報」は改訂履歴のシートと、版数・更新日などの欄の違いです。'
+        OutHistory = '改訂履歴の下書きの保存先', '入れると、改訂履歴に書く文の下書きを CSV に保存します。'
+        OutMarkedDir = '色を付けた新版の保存先', '入れると、新版の写しを作り、変わったセルに色を付けます。元のファイルは変えません。'
+        BugList = '障害管理表', '障害管理表がテスト仕様書と同じフォルダにあるときに入れます。テスト仕様書とまちがえて読まないようにします。'
+        Phases = '工程の一覧（CSV）', 'ふだんは空欄のままにします。工程の名前が違うときに、ツールの test-quality フォルダの「工程.csv」を写して直したものを入れます。'
+        FunctionMap = '機能の名前の対応表（CSV）', '同じ機能の名前が、設計書やテスト仕様書で違うときに入れます。「機能」「別名」「設計書」の列を読みます。'
+        Rules = '規模の数え方（CSV）', 'ふだんは空欄のままにします。設計書の書き方が違って数えられないときに、ツールの estimate フォルダの「規模の数え方.csv」を写して直したものを入れます。'
+        Coefficients = '工数の係数表（CSV）', '空欄なら、例の係数で計算します。ツールの estimate フォルダの「係数表_サンプル.csv」を写し、自社の実績に直して入れてください。'
+        GanttUnit = '日付の列の単位', 'Day は 1 日ごと、Week は 1 週間ごとの列にします。Auto か空欄なら、期間の長さで決めます。'
+        Holidays = '休日の CSV', '無くてもかまいません。1 列目に日付を書いた CSV です。内閣府の「国民の祝日」の CSV も、そのまま使えます。'
+        HoursPerDay = '1 人日の時間', '空欄なら、8 時間で計算します。'
+        AsOf = '集計する日', 'この日の時点で集計します。日付の左にチェックを入れないと、今日です。'
+    }
+
     Tools = @(
         # ---------------------------------------------------------------- 設計書を作る・直す
         @{
@@ -49,6 +84,11 @@
             Notes = @{ Pattern = '大文字と小文字は区別しません。'; Path = 'フォルダを入れると、中のフォルダも全部探します。いくつでも入れられます。'; SimpleMatch = 'ふだんはチェックを入れたままにします。外すと、正規表現で探します。'; IncludeWord = 'チェックを外すと、Excel だけを探します。'; OutXlsx = '' }
             Required = @('Path'); Hide = @('Open'); Defaults = @{ SimpleMatch = $true; IncludeWord = $true }; Verbatim = @('Pattern')
             Output = @('OutXlsx'); OutputName = '検索'; Keywords = 'grep 検索 探す セル 数式 コメント 図形 グラフ 横断'
+            Details = @{
+                IgnoreWidth = '全角と半角を区別しない', 'チェックを入れると、「ＡＢＣ」と「ABC」、「ｶﾅ」と「カナ」を同じ文字として探します。'
+                Target = '探すところ', '選ばなければ、全部探します。Value はセルの値、Formula は数式、Comment はコメント、Shape は図形やグラフの文字、SheetName はシート名、HeaderFooter はヘッダーとフッター、DefinedName は名前の定義、Validation は入力規則です。'
+                FillMerged = '結合したセルを行ごとに出す', 'ふだんは外したままにします。チェックを入れると、縦に結合したセルの値を、結合したどの行にも出します。'
+            }
         }
         @{
             Id = 'Replace'; Label = '文字を置き換える（置換）'; Group = '設計書を作る・直す'; Tool = 'Replace-Excel.ps1'
@@ -67,6 +107,9 @@
             Output = @('OutXlsx'); OutputName = '置換'
             WhatIf = $true; Confirm = 'ファイルの文字を置き換えます（元に戻せません）。よろしいですか？'; ConfirmArguments = @{ Force = $true }
             Keywords = '置換 一括 小文字 大文字 グラフ 図形 SmartArt コメント ヘッダー フッター 正規表現'
+            Details = @{
+                Target = '置き換えるところ', '選ばなければ、数式のほかを全部置き換えます。Value はセルの文字、Formula は数式、Comment はコメント、Shape は図形やグラフの文字、HeaderFooter はヘッダーとフッター、Validation は入力規則です。'
+            }
         }
         @{
             Id = 'Terms'; Label = '表記ゆれを見つける'; Group = '設計書を作る・直す'; Tool = 'Test-ExcelTerms.ps1'
@@ -81,6 +124,10 @@
             }
             Required = @('Path'); Defaults = @{ IncludeWord = $true }
             Output = @('OutXlsx'); OutputName = '表記ゆれ'; Keywords = '用語 表記 用語集 CSV 自動 検出'
+            Details = @{
+                NoAuto = '用語集だけで確かめる', 'チェックを入れると、語の終わりの「ー」や、全角・半角の違いを自動では探しません。'
+                Target = '確かめるところ', '選ばなければ、シート名のほかを全部確かめます。Value はセルの値、Comment はコメント、Shape は図形の文字、SheetName はシート名です。'
+            }
         }
         @{
             Id = 'Glossary'; Label = '用語集の下書きを作る'; Group = '設計書を作る・直す'; Tool = 'New-GlossaryDraft.ps1'
@@ -96,6 +143,11 @@
             }
             Required = @('Path'); Defaults = @{ IncludeWord = $true }
             Output = @('OutXlsx'); OutputName = '用語集の下書き'; Keywords = '用語集 用語 表記ゆれ カタカナ 略語 CSV'
+            Details = @{
+                Kind = '集める言葉の種類', '選ばなければ、全部集めます。Katakana はカタカナ語、Abbreviation は略語、Word は用語です。'
+                MinCount = '集める言葉の出てくる回数', '空欄なら、3 回以上出てくる言葉を集めます。'
+                Exclude = '集めない言葉', 'カンマで区切って、いくつでも入れられます（例: データ, システム）。'
+            }
         }
         @{
             Id = 'Consistency'; Label = '設計書の整合性チェック'; Group = '設計書を作る・直す'; Tool = 'Test-DesignConsistency.ps1'
@@ -109,6 +161,10 @@
                 Where = 'ふだんは空欄のままにします。入れると、食い違いは調べず、その ID を使っている場所を一覧にします（例: T_ORDER, E0001）。'; OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = '整合性チェック'; Keywords = 'CRUD 影響調査 参照 基本設計 詳細設計 カラム コード 画面遷移 ID 一覧 基本設計書 画面項目 項目 過不足 名前 場所'
+            Details = @{
+                Rules = '参照のルール（CSV）', 'ふだんは空欄のままにします。設計書の書き方が違って確かめられないときに、ツールの consistency フォルダの「参照のルール.csv」を写して直したものを入れます。'
+                Exclude = '確かめない ID', 'ほかのシステムのテーブルなど、手元に定義の無い ID を入れます（正規表現）。例: ^EXT_'
+            }
         }
         @{
             Id = 'ScreenNumbers'; Label = '画面の丸数字を確かめる'; Group = '設計書を作る・直す'; Tool = 'Test-ScreenNumbers.ps1'
@@ -137,6 +193,10 @@
             }
             Kinds = @{ RecordFile = 'SaveFile' }; Extensions = @{ RecordFile = '.csv' }
             Required = @('Path', 'Wireframe'); Output = @('OutXlsx'); OutputName = 'スクリーンショットの状態'; Keywords = 'スクリーンショット 貼り替え ワイヤーフレーム 古い 記録'
+            Details = @{
+                Screen = '貼り替えなくてよい画面', '「貼り替えた画面を記録する」と一緒に使います。元は直したけれど、画像はそのままでよい画面の名前を入れます。'
+                RecordFile = '記録の保存先', '空欄なら、元のワイヤーフレームのフォルダの「スクリーンショットの記録.csv」に保存します。'
+            }
         }
         @{
             Id = 'NewDoc'; Label = '雛形から設計書を作る'; Group = '設計書を作る・直す'; Tool = 'New-DesignDocument.ps1'; Set = 'Create'
@@ -176,6 +236,9 @@
                 Description = '「前の版」を入れないときは、必ず入れます。'; Version = '空欄なら、1 つ上げます（1.0 → 1.1）。'
             }
             Fixed = @{ Bump = $true }; Hide = @('Bump'); WhatIf = $true; Confirm = '設計書の表紙・改訂履歴・ファイル名を書き換えます。よろしいですか？'; Keywords = '版数 改訂履歴 差分 改訂内容 指定'
+            Details = @{
+                Section = '改訂箇所', '改訂履歴の「改訂箇所」に書く文字です。空欄なら「全体」と書きます。'
+            }
         }
         @{
             Id = 'Ddl'; Label = 'テーブル定義書から DDL を作る'; Group = '設計書を作る・直す'; Tool = 'Export-TableDdl.ps1'
@@ -192,6 +255,13 @@
             }
             Kinds = @{ OutFile = 'SaveFile' }; Extensions = @{ OutFile = '.sql' }
             Required = @('Path'); Output = @('OutFile', 'OutXlsx'); OutputName = 'DDL'; Open = @('OutXlsx'); Keywords = 'SQL テーブル CSV NULL 一覧 桁数'
+            Details = @{
+                Table = '作るテーブル', '空欄なら、全部のテーブルの分を作ります。選ぶときは、テーブル ID を入れます（例: T_ORDER, M_*）。'
+                IncludeDrop = '先に DROP TABLE を書く', 'チェックを入れると、今あるテーブルを消してから作る SQL になります。実行すると、中のデータも消えます。'
+                Encoding = 'SQL の文字コード', '選ばなければ UTF8 です。UTF8BOM は、先頭に BOM の付いた UTF-8 です。'
+                TypeMap = '型の対応表（CSV）', 'ふだんは空欄のままにします。定義書の型の書き方が違うときに、ツールの ddl フォルダの「型の対応.csv」を写して直したものを入れます。'
+                Headers = 'テーブル定義書の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの ddl フォルダの「テーブル定義書の見出し.csv」を写して直したものを入れます。'
+            }
         }
         @{
             Id = 'Diagram'; Label = '画面遷移図・ER 図を作る'; Group = '設計書を作る・直す'; Tool = 'Export-DesignDiagram.ps1'
@@ -207,6 +277,10 @@
             }
             Extensions = @{ OutMarkdown = '.md' }
             Required = @('Path'); Output = @('OutXlsx', 'OutMarkdown'); OutputName = '画面遷移図とER図'; Open = @('OutXlsx'); Keywords = '画面遷移図 ER図 図 Mermaid 外部キー 遷移 Excel Markdown イベント テーブル 図形'
+            Details = @{
+                Columns = 'ER 図に書くカラム', '選ばなければ Key（主キーと外部キーだけ）です。All は全部のカラムを書き、None はカラムを書きません。'
+                Headers = 'テーブル定義書の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの ddl フォルダの「テーブル定義書の見出し.csv」を写して直したものを入れます。'
+            }
         }
 
         # ---------------------------------------------------------------- 変わったところを見る
@@ -244,6 +318,14 @@
                 NewVersion = '空欄なら、今の版と比べます。'
             }
             Kinds = @{ Path = 'File' }; Required = @('Version'); Keywords = 'SharePoint バージョン履歴 OneDrive Microsoft 現在'
+            Details = @{
+                SiteUrl = 'サイトの URL', 'ふだんは空欄のままにします。サブサイトにあるファイルのときに入れます。'
+                Method = '版の取り出し方', '選ばなければ Auto です（Excel で開けなければ、ブラウザーで取り出します）。Excel と Browser は、どちらかだけを使います。'
+                OutDir = '取り出した版の保存先', '空欄なら「ドキュメント\Excel ツールの結果\SharePoint の版」に保存します。'
+                OutHtml = '差分の画面の保存先', '空欄なら、取り出した版と同じフォルダに保存します。'
+                OutXlsx = '差分の一覧の保存先', '入れると、差分の一覧を Excel にも保存します。'
+                NoOpen = '差分の画面を開かない', 'ふだんは、終わると差分の画面が開きます。'
+            }
         }
         @{
             Id = 'Markdown'; Label = 'Markdown（文字）にする'; Group = '変わったところを見る'; Tool = 'Export-ExcelToMarkdown.ps1'
@@ -257,6 +339,9 @@
                 CellAddress = 'AI に「どこに書いてあるか」も答えさせたいときに、チェックを入れます。'
             }
             Required = @('Path', 'OutDir'); Hide = @('TextConv'); Open = @('OutDir'); Keywords = 'Markdown テキスト git Word ワード Copilot AI 差分'
+            Details = @{
+                Force = '前に作った分も作り直す', 'チェックを入れないと、前に作ったあとで変わっていないファイルは飛ばします。'
+            }
         }
 
         # ---------------------------------------------------------------- レビュー・提出
@@ -273,6 +358,15 @@
             }
             Output = @('OutXlsx'); OutputName = '提出前チェック'
             Confirm = '機械で直せる指摘を直します（ファイルを書き換えます）。よろしいですか？'; ConfirmWhen = 'Fix'; Keywords = '提出 納品 チェック 個人情報 情報漏れ 版数 スクリーンショット 変更履歴 コメント 隠し文字 プロパティ Word 機械 指摘 縦横比 拡大 表示 状態'
+            Details = @{
+                Check = '確かめる項目', '選ばなければ、全部です。View は体裁、Hidden は隠れた内容、Comment はコメント、Revision は Word の変更履歴、Word は消し忘れの言葉、Property は作成者など、Link は外部リンク、Error はエラー値、Macro はマクロ、Print は印刷、Version は版数、Picture は画像です。'
+                Words = '消し忘れとして探す言葉', 'ふだんは空欄のままにします（TODO・要確認・未定などを探します）。入れると、入れた言葉だけを探します（正規表現）。例: TODO|要確認'
+                AllowedNames = '残っていてもよい名前', 'ファイルの作成者などに残っていてもよい、自社名や部署名です。いくつもあるときは | で区切ります（正規表現）。'
+                Zoom = '表示倍率（%）', '空欄なら、100% でないシートを知らせます。'
+                FileNamePattern = 'ファイル名の決まり', '入れると、決まりに合わない名前のファイルを知らせます（正規表現）。例: ^DD\d{2}_'
+                RequirePageNumber = 'ページ番号の無いシートを知らせる', 'ヘッダーとフッターに、ページ番号があるかを見ます。'
+                HeaderFooterText = 'ヘッダー・フッターに要る文字', '入れると、ヘッダーにもフッターにもその文字が無いシートを知らせます（正規表現）。例: 社外秘'
+            }
         }
         @{
             Id = 'ResetView'; Label = '表示を整える（A1・倍率 100%）'; Group = 'レビュー・提出'; Tool = 'Reset-ExcelView.ps1'
@@ -287,6 +381,10 @@
                 BackupDir = 'フォルダを入れると、書き換える前のファイルをそこに残します。'
             }
             WhatIf = $true; Confirm = 'ファイルの表示の状態を書き換えます。よろしいですか？'; Keywords = '体裁 A1 倍率'
+            Details = @{
+                KeepTimestamp = 'ファイルの更新日時を変えない', '表示を直しただけのファイルが、更新されたように見えないようにします。'
+                Force = '直す所の無いファイルも書き直す', 'ふだんは外したままにします。'
+            }
         }
         @{
             Id = 'Review'; Label = 'AI（Copilot）にレビューさせる'; Group = 'レビュー・提出'; Tool = 'Invoke-DesignReview.ps1'
@@ -300,6 +398,16 @@
                 Recheck = '入れると、前の指摘が直ったかを確かめます。保存先は、前とは別のフォルダにします。「前の版の設計書」とは一緒に使えません。'
             }
             Required = @('Path', 'OutDir'); Open = @('OutDir'); Console = $true; Keywords = 'AI Copilot レビュー 観点表 前の版 再確認 Word Microsoft 365 Excel 指摘一覧 結果 部分'
+            Details = @{
+                MaxChars = '1 回に送る文字の数', '空欄なら、8000 文字までに分けて送ります。お使いの Copilot に入る文字の数に合わせます。'
+                PromptOnly = '依頼の文のファイルだけを作る', 'ふだんは外したままにします。コピーと貼り付けを自動でできないパソコンで使います。'
+                ImportOnly = '保存した回答から結果を作り直す', 'Copilot には送らず、保存先の answers フォルダにある回答を読みます。'
+                CheckOnly = '観点表だけを確かめる', '観点表を直したあとに、書き方のまちがいが無いかを確かめます。レビューはしません。'
+                SheetNameExclude = '送らないシートの名前', '表紙などを除くと、送る文字が減ります。いくつもあるときは | で区切ります（正規表現）。例: 表紙|改訂履歴'
+                Glossary = '用語集（CSV）', '無くてもかまいません。入れると、用語集を使って書き方の違う言葉も見つけます。'
+                TextFormat = '設計書の送り方', '選ばなければ Rows（1 行ずつの文字）です。Markdown は表の形で送るので伝わりやすくなりますが、文字が 1 割ほど増えます。'
+                AnswerMode = '回答の受け取り方', 'Auto か空欄なら、画面に合う方法を使います。Watch は、回答をコピーすると自動で次へ進みます。Enter は、コピーしてから Enter キーを押します。'
+            }
         }
         @{
             Id = 'Merge'; Label = '1 つの Excel にまとめる'; Group = 'レビュー・提出'; Tool = 'Merge-Excel.ps1'
@@ -319,7 +427,7 @@
             Summary = '担当者ごとなどに分かれた課題一覧・指摘一覧の行を、1 つの表につなげます。どのファイルのどの行だったかも分かります。元のファイルは変えません。'
             Image = 'join-exceltable.png'
             Main = @('Path', 'OutXlsx', 'Header', 'SheetNameExclude')
-            Labels = @{ Path = 'つなげるファイル・フォルダ'; OutXlsx = 'つなげた表の保存先'; Header = 'つなげる表の見出し'; SheetNameExclude = '読まないシートの名前'; SkipHiddenSheets = '非表示のシートを読まない' }
+            Labels = @{ Path = 'つなげるファイル・フォルダ'; OutXlsx = 'つなげた表の保存先'; Header = 'つなげる表の見出し'; SheetNameExclude = '読まないシートの名前' }
             Notes = @{
                 Path = '入れた順につなげます。いくつでも入れられます。'; OutXlsx = ''
                 Header = 'ふだんは空欄のままにします。違う表がつながったときに、つなげたい表の見出しを入れます（例: No, 指摘内容）。'
@@ -345,6 +453,10 @@
             Required = @('ListPath', 'Path', 'OutDir'); Output = @('OutXlsx'); OutputName = '取り出した結果'; Open = @('OutDir')
             Confirm = '保存先に同じ名前のファイルがあれば、上書きします。よろしいですか？'; ConfirmWhen = 'Overwrite'
             Keywords = 'ダウンロード SharePoint OneDrive 共有フォルダ ファイル名 リスト 一括 まとめて 集める 抜き出す コピー 納品'
+            Details = @{
+                Column = 'ファイル名の列の見出し', 'ふだんは空欄のままにします。「ファイル名」「名前」などではない列を読むときに入れます。'
+                NoExcel = 'Excel を使わずに読む', 'ふだんは外したままにします。チェックを入れると、古い形式（.xls・.xlsb）の一覧を読めません。'
+            }
         }
         @{
             Id = 'Pdf'; Label = 'PDF にする'; Group = 'レビュー・提出'; Tool = 'Export-ExcelToPdf.ps1'
@@ -359,19 +471,34 @@
                 FitToWidth = '横にはみ出して、ページが分かれるときにチェックを入れます。少し時間がかかります。'
             }
             Open = @('OutputRoot', 'Path'); Keywords = 'PDF 印刷'
+            Details = @{
+                SkipExisting = '変わっていないファイルは飛ばす', '元のファイルより新しい PDF があれば、作り直しません。'
+                IncludeHiddenSheets = '非表示のシートも PDF にする', '「シートごとに PDF にする」にチェックを入れたときだけ効きます。'
+                CountOnly = 'PDF のページ数だけを数える', 'PDF は作りません。フォルダにある PDF のページ数を数えます。'
+                IgnoreSmallPages = '小さすぎるページを数えない', '用紙の設定がずれてできた小さいページを、ページ数から除きます。PDF は変えません。'
+                SmallPageRatio = '小さすぎるとみなす割合', '空欄なら 0.2 です（いちばん大きいページの 20% より小さいページを除きます）。'
+                OpenMode = 'Excel での開き方', 'ふだんは選びません（Auto が Full か Simple に決めます）。「Open プロパティを取得できません」と出て失敗するときに、Simple を選びます。'
+                LogPath = '結果の保存先（CSV）', '入れると、ファイルごとのページ数などを CSV に保存します。'
+            }
         }
         @{
             Id = 'Register'; Label = '成果物一覧を作る'; Group = 'レビュー・提出'; Tool = 'New-DocumentRegister.ps1'
             Summary = '成果物の表紙と改訂履歴から、文書番号・版数・更新日などの一覧を作ります。古い版や、版数の食い違いも見つけます。'
             Image = 'new-documentregister.png'
             Main = @('Path', 'Planned', 'OutXlsx')
-            Labels = @{ Path = '成果物のフォルダ'; Planned = '成果物の予定'; Previous = '前回の成果物一覧（前回からの変化を見るとき）'; Findings = '指摘管理表（未完了の指摘を数えるとき）'; OutXlsx = '成果物一覧の保存先' }
+            Labels = @{ Path = '成果物のフォルダ'; Planned = '成果物の予定'; OutXlsx = '成果物一覧の保存先' }
             Notes = @{
                 Path = 'フォルダを入れると、中のフォルダも全部読みます。いくつでも入れられます。'
                 Planned = '無くてもかまいません。成果物の名前と予定日を書いた Excel か CSV を入れると、まだ出していないものも見つけます。'
                 OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = '成果物一覧'; Keywords = '納品物 納品 成果物 一覧 台帳 版数 未提出 前回 変化 指摘 予定 文書名 未完了'
+            Details = @{
+                Previous = '前回の成果物一覧', '入れると、前回から増えた・変わった・無くなった成果物が分かります。この画面で前に作った一覧を入れます。'
+                Findings = '指摘管理表', '入れると、まだ終わっていない指摘の数を、成果物ごとに出します。'
+                AsOf = '基準日', '予定日や指摘の期限を過ぎたかを、この日で決めます。日付の左にチェックを入れないと、今日です。'
+                AllVersions = '古い版も一覧に載せる', 'チェックを入れないと、いちばん新しい版だけを載せます。'
+            }
         }
 
         # ---------------------------------------------------------------- テスト
@@ -386,6 +513,9 @@
                 Screen = '空欄なら、すべての画面の分を作ります。選ぶときは、カンマで区切って入れます（例: SCR001, SCR002）。'; OutXlsx = '同じ名前のファイルがあると、作らずに止まります。'
             }
             Output = @('OutXlsx'); OutputName = 'テスト仕様書の下書き'; Keywords = 'テストケース 単体テスト コード値 メッセージ 期待結果 文言'
+            Details = @{
+                Force = '同じ名前の下書きを上書きする', 'チェックを入れると、前の下書きに書き足した内容も消えます。'
+            }
         }
         @{
             Id = 'TestSpec'; Label = 'テスト仕様書を確かめる'; Group = 'テスト'; Tool = 'Test-TestSpec.ps1'
@@ -399,6 +529,11 @@
                 OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = 'テスト仕様書のチェック'; Keywords = 'テストケース コード値 レビュー 不足 境界値 必須 異常系'
+            Details = @{
+                MinErrorRatio = '異常系のケースの割合', '空欄なら 0.2 です。ケースが 5 件以上あるのに、異常系が 2 割より少ない機能を知らせます。'
+                VagueWords = 'あいまいとみなす言葉', 'ふだんは空欄のままにします（「正しく」「正常に」などを探します）。入れると、期待結果から、入れた言葉だけを探します。'
+                Headers = 'テスト仕様書の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの test-quality フォルダの「見出し.csv」を写して直したものを入れます。'
+            }
         }
         @{
             Id = 'Evidence'; Label = 'テストのエビデンスを確かめる'; Group = 'テスト'; Tool = 'Test-TestEvidence.ps1'
@@ -412,6 +547,9 @@
                 OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = 'エビデンスのチェック'; Keywords = 'エビデンス 証跡 ハードコピー キャプチャ 使い回し'
+            Details = @{
+                Headers = 'テスト仕様書の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの test-quality フォルダの「見出し.csv」を写して直したものを入れます。'
+            }
         }
         @{
             Id = 'TestData'; Label = 'テストデータを作る'; Group = 'テスト'; Tool = 'New-TestData.ps1'
@@ -427,6 +565,14 @@
                 OutXlsx = ''
             }
             Required = @('Path', 'OutDir'); Output = @('OutXlsx'); OutputName = 'テストデータの一覧'; Open = @('OutDir'); Keywords = 'テストデータ INSERT CSV SQL 境界値 コード値 外部キー'
+            Details = @{
+                Rows = 'テーブルごとの行の数', '空欄なら、3 行です。最大や最小を試す行は、これとは別に作ります。'
+                BaseDate = '日付の始まり', '1 行目に入れる日付です。2 行目からは 1 日ずつ進めます。日付の左にチェックを入れないと、今日からです。'
+                NoBoundary = '最大・最小・空の行を作らない', 'チェックを入れると、ふつうの値の行だけを作ります。'
+                IncludeDelete = '先に DELETE 文を書く', 'チェックを入れると、テーブルの中身を消してから入れる SQL になります。'
+                Encoding = 'ファイルの文字コード', '選ばなければ、Excel でそのまま開ける UTF8BOM です。'
+                Headers = 'テーブル定義書の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの ddl フォルダの「テーブル定義書の見出し.csv」を写して直したものを入れます。'
+            }
         }
         @{
             Id = 'Trace'; Label = '要件・設計・テストのつながりを見る'; Group = 'テスト'; Tool = 'Test-Traceability.ps1'
@@ -442,6 +588,9 @@
                 OutXlsx = ''
             }
             Output = @('OutXlsx'); OutputName = '網羅'; Keywords = 'トレーサビリティ 網羅 抜け IF イベント バッチ メッセージ 基本設計書 帳票 画面 要件一覧 詳細設計書'
+            Details = @{
+                Rules = '網羅のルール（CSV）', 'ふだんは空欄のままにします。設計書の書き方が違って確かめられないときに、ツールの traceability フォルダの「網羅のルール.csv」を写して直したものを入れます。'
+            }
         }
         @{
             Id = 'CodeTrace'; Label = '設計書とソースの ID を突き合わせる'; Group = 'テスト'; Tool = 'Test-CodeTrace.ps1'
@@ -455,6 +604,11 @@
                 OutXlsx = ''
             }
             Required = @('DesignPath', 'SourcePath'); Output = @('OutXlsx'); OutputName = '設計とソースの突き合わせ'; Keywords = 'ソース 実装 製造 メッセージ ID 未使用 トレーサビリティ'
+            Details = @{
+                Kind = '確かめる ID の種類', '選ばなければ、Column のほかを全部確かめます。Message はメッセージ、Screen は画面、Table はテーブル、Column はカラムです。'
+                Exclude = '除くフォルダの名前', 'ふだんは空欄のままにします（bin・obj・node_modules などを除きます）。入れると、入れた名前のフォルダだけを除きます。'
+                Headers = 'テーブル定義書の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの ddl フォルダの「テーブル定義書の見出し.csv」を写して直したものを入れます。'
+            }
         }
         @{
             Id = 'Regression'; Label = '再テストするケースを選ぶ'; Group = 'テスト'; Tool = 'Select-RegressionTests.ps1'
@@ -469,6 +623,9 @@
                 OutXlsx = ''
             }
             Output = @('OutXlsx'); OutputName = '再テスト'; Keywords = '回帰テスト 改修 デグレ テストケース 差分'
+            Details = @{
+                Headers = 'テスト仕様書の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの test-quality フォルダの「見出し.csv」を写して直したものを入れます。'
+            }
         }
         @{
             Id = 'Similar'; Label = '障害の横展開の候補を探す'; Group = 'テスト'; Tool = 'Find-SimilarDefects.ps1'
@@ -486,6 +643,11 @@
             }
             Kinds = @{ Answer = 'File' }; Extensions = @{ OutPrompt = '.txt' }
             Required = @('BugList', 'DesignPath'); Output = @('OutXlsx', 'OutPrompt'); OutputName = '横展開の候補'; Keywords = '横展開 水平展開 類似 障害 バグ 不具合 Copilot AI カラム 依頼 判定 回答'
+            Details = @{
+                MaxCandidates = '障害 1 件に出す候補の数', '空欄なら、似ているものから 20 件までです。'
+                Headers = '障害管理表の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの test-quality フォルダの「見出し.csv」を写して直したものを入れます。'
+                TableHeaders = 'テーブル定義書の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの ddl フォルダの「テーブル定義書の見出し.csv」を写して直したものを入れます。'
+            }
         }
 
         # ---------------------------------------------------------------- 見積もり・進捗
@@ -494,13 +656,20 @@
             Summary = '設計書から画面・テーブルなどの数を数えて、規模（FP）と工数の目安を出します。'
             Image = 'measure-designsize.png'
             Main = @('Path', 'Baseline', 'OutXlsx')
-            Labels = @{ Path = '設計書のフォルダ'; Baseline = '前の版の設計書'; OutXlsx = '結果の保存先'; OutCoefficients = '実績で直した係数表の保存先（CSV）' }
+            Labels = @{ Path = '設計書のフォルダ'; Baseline = '前の版の設計書'; OutXlsx = '結果の保存先' }
             Notes = @{
                 Path = 'フォルダを入れると、中のフォルダも全部読みます。いくつでも入れられます。'
                 Baseline = '無くてもかまいません。入れると、前の版から変わった分の規模も出します。'
                 OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = '規模'; Keywords = '見積もり FP 工数 IF NESMA 係数表'
+            Details = @{
+                ExternalTables = 'ほかのシステムのテーブル', 'FP を数えるときに、ほかのシステムが管理するテーブルとして分けます。ID か名前を入れます（正規表現）。例: ^M_CUSTOMER'
+                DaysPerMonth = '1 人月の日数', '空欄なら、20 日で計算します。'
+                Summary = '画面には合計だけを出す', '画面や帳票ごとの一覧の代わりに、合計の工数や FP を出します。'
+                Actuals = '実績の工数（CSV）', '入れると、係数表の難易度ごとに、実績の平均を出します。「ID」か「名前」の列と、「工数」の列が要ります。'
+                OutCoefficients = '実績で直した係数表の保存先', '「実績の工数」と一緒に使います。次の見積もりで、係数表としてそのまま使えます。'
+            }
         }
         @{
             Id = 'Estimate'; Label = '見積書を検算する'; Group = '見積もり・進捗'; Tool = 'Test-ExcelEstimate.ps1'
@@ -513,6 +682,11 @@
                 OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = '見積書の検算'; Keywords = '見積書 検算 合計 単価 手入力 換算 日数'
+            Details = @{
+                Check = '確かめる項目', '選ばなければ、全部です。Sum は合計の範囲、Total は手入力の合計、Formula は周りと違う数式、TextNumber は文字になった数字、Conversion は人日と人月の換算、UnitPrice は単価、Rounding は端数の処理、Error はエラー値です。'
+                TotalLabel = '合計の行の見出し', 'ふだんは空欄のままにします。「合計」「小計」「計」などではない見出しのときに入れます（正規表現）。'
+                RoleHeader = '要員の列の見出し', 'ふだんは空欄のままにします。「要員」「ランク」「担当」などではない見出しのときに入れます（正規表現）。'
+            }
         }
         @{
             Id = 'WbsDraft'; Label = 'WBS の下書きを作る'; Group = '見積もり・進捗'; Tool = 'New-WbsDraft.ps1'
@@ -528,6 +702,14 @@
                 OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = 'WBS'; Keywords = 'WBS 計画 スケジュール 日程 工数 見積もり 担当 テスト レビュー 休日 単体 土日 工程 製造 詳細設計 配分'
+            Details = @{
+                GroupBy = 'まとめ方', '選ばなければ Phase（工程ごと）です。Function は、機能ごとにまとめます。'
+                Baseline = '前の版の設計書のフォルダ', '改修のときに入れます。新しい機能と変わった機能だけを WBS にします。'
+                Phases = '工程の配分（CSV）', 'ふだんは空欄のままにします。工程や割合を変えるときに、ツールの wbs フォルダの「工程の配分.csv」を写して直したものを入れます。'
+                BundleBelow = '小さいタスクをまとめる日数', '空欄なら、1 人日に満たない機能を、合わせて 1 人日以上になるようにまとめます。0 を入れると、まとめません。'
+                CommonTasks = '共通のタスク（CSV）', '会議や環境の準備なども WBS に入れます。ツールの wbs フォルダの「共通のタスク_ひな形.csv」を写して書きます。'
+                Gantt = 'ガントチャートを付ける', 'チェックを入れると、右に日付の列が並び、予定と実績のバーが出ます。'
+            }
         }
         @{
             Id = 'Progress'; Label = '進捗を見る（遅延・EVM）'; Group = '見積もり・進捗'; Tool = 'Measure-Progress.ps1'
@@ -542,6 +724,14 @@
                 OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = '進捗'; Keywords = 'WBS 遅延 EVM SPI ガントチャート 営業日'
+            Details = @{
+                SheetNamePattern = 'WBS のシートの名前', 'ブックに WBS の表がいくつもあるときに入れます（正規表現）。'
+                Headers = 'WBS の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの progress フォルダの「WBSの見出し.csv」を写して直したものを入れます。'
+                FillTemplate = '遅延リカバリ計画のひな形', 'docs の schedule-recovery フォルダのひな形を入れると、遅れの状況を書き込んだ計画書を作ります。'
+                OutFile = '遅延リカバリ計画の保存先', '「遅延リカバリ計画のひな形」と一緒に入れます。すでにあるファイルには書きません。'
+                OutGantt = '進捗管理票の保存先', '入れると、ガントチャートの付いた進捗管理票も作ります。すでにあるファイルには書きません。'
+                Exclude = '読まないファイル・フォルダ', 'WBS のフォルダに、関係のないファイルもあるときに入れます。'
+            }
         }
         @{
             Id = 'Gantt'; Label = 'ガントチャートの進捗管理票を作る'; Group = '見積もり・進捗'; Tool = 'Measure-Progress.ps1'
@@ -557,6 +747,12 @@
             }
             Hide = @('OutXlsx', 'FillTemplate', 'OutFile')
             Required = @('Path'); Output = @('OutGantt'); OutputName = '進捗管理票'; Keywords = 'ガントチャート 進捗管理票 WBS バー 線表 スケジュール 予定 進捗率 遅延'
+            Details = @{
+                AsOf = '基準日', 'この日の時点の遅れを見ます。日付の左にチェックを入れないと、今日で見ます。'
+                SheetNamePattern = 'WBS のシートの名前', 'ブックに WBS の表がいくつもあるときに入れます（正規表現）。'
+                Headers = 'WBS の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの progress フォルダの「WBSの見出し.csv」を写して直したものを入れます。'
+                Exclude = '読まないファイル・フォルダ', 'WBS のフォルダに、関係のないファイルもあるときに入れます。'
+            }
         }
         @{
             Id = 'Effort'; Label = '工数の実績を集計する'; Group = '見積もり・進捗'; Tool = 'Measure-Effort.ps1'
@@ -571,6 +767,11 @@
                 OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = '工数'; Keywords = '工数 日報 CPI WBS 予定工数'
+            Details = @{
+                Unit = '工数の単位', '選ばなければ、人日です。WBS の予定工数も、この単位で読みます。'
+                Tolerance = '知らせる超過の割合', '空欄なら 0.1 です（予定の工数を 1 割より多く超えそうなタスクを知らせます）。'
+                Headers = '工数実績の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの progress フォルダの「工数実績の見出し.csv」を写して直したものを入れます。'
+            }
         }
         @{
             Id = 'Actions'; Label = '議事録から宿題を抜き出す'; Group = '見積もり・進捗'; Tool = 'Export-ActionItems.ps1'
@@ -600,6 +801,14 @@
                 OutDir = '報告の Excel と文章を保存します。空欄なら、設定に書いた出力先に保存します。'
             }
             Open = @('OutDir'); Keywords = '週報 報告 工数実績 担当者 課題管理表'
+            Details = @{
+                IssueList = '課題管理表', '入れると、課題や QA の状況を報告に入れます。'
+                EffortLog = '工数実績', '入れると、今週と累計の工数や、予定を超えそうなタスクを報告に入れます。'
+                Unit = 'WBS の予定工数の単位', '選ばなければ、人日です。'
+                Since = '今週の始まりの日', '日付の左にチェックを入れないと、報告の基準日までの 7 日間を「今週」にします。'
+                Title = '報告のタイトル', '空欄なら「週次報告」です。ファイルの名前にも使います。'
+                HistoryCsv = '毎週の数字を残す CSV', '毎週同じファイルを入れると、前回との違いと、推移のグラフが出ます。無ければ、新しく作ります。'
+            }
         }
 
         # ---------------------------------------------------------------- 品質の集計・分析
@@ -616,6 +825,11 @@
                 OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = 'レビューの集計'; Keywords = '指摘 密度 ゾーン分析 基準値 指摘件数 指摘密度 指摘管理表 未完了'
+            Details = @{
+                SizeCsv = '設計書ごとの規模（CSV）', '入れると、ページ数などに対する指摘の多さを出します。「ファイル」と「ページ数」などの列を読みます。'
+                Limits = '基準値（CSV）', '空欄なら、例の数値と比べます。自社の基準値の CSV があれば入れてください。'
+                Headers = '指摘管理表の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの review-quality フォルダの「指摘管理表の見出し.csv」を写して直したものを入れます。'
+            }
         }
         @{
             Id = 'TestQuality'; Label = 'テストの品質を見る（密度・収束）'; Group = '品質の集計・分析'; Tool = 'Measure-TestQuality.ps1'
@@ -630,6 +844,17 @@
                 OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = 'テストの品質'; Keywords = 'バグ 収束 密度 仕様書 信頼度成長曲線 消化 障害管理表'
+            Details = @{
+                SizeCsv = '機能ごとの規模（CSV）', '入れると、規模に対するテストとバグの多さを出します。「機能」と「ステップ数」などの列を読みます。'
+                DesignUnit = '規模の単位', '「設計書のフォルダ」を入れたときに使います。選ばなければ FP です。'
+                FunctionKinds = '機能とみなす設計書', '「設計書のフォルダ」を入れたときに使います。空欄なら、画面・IF・帳票・バッチの設計書を機能とみなします。'
+                Limits = '基準値（CSV）', '空欄なら、例の数値と比べます。自社の基準値の CSV があれば入れてください。'
+                Headers = '仕様書・障害管理表の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの test-quality フォルダの「見出し.csv」を写して直したものを入れます。'
+                ConvergenceRate = '収束とみなす割合', '空欄なら 0.9 です。出そうなバグの 9 割が見つかったら、収束とみなします。'
+                MinBugs = '収束を決めるのに要るバグの数', '空欄なら 10 件です。これより少ないうちは「まだ判定できない」とします。'
+                MinProgress = '収束を決めるのに要る消化率', '空欄なら 0.5 です。テストが半分終わるまでは「まだ判定できない」とします。'
+                RecentDays = '新しいバグを数える日数', '空欄なら、最近の 7 日間と、その前の 7 日間を比べます。'
+            }
         }
         @{
             Id = 'DefectRemoval'; Label = '工程ごとの摘出を見る'; Group = '品質の集計・分析'; Tool = 'Measure-DefectRemoval.ps1'
@@ -643,6 +868,10 @@
                 OutXlsx = ''
             }
             Required = @('BugList'); Output = @('OutXlsx'); OutputName = '工程別の摘出'; Keywords = '摘出率 流出 工程 摘出工程 混入工程'
+            Details = @{
+                Headers = '障害管理表の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの test-quality フォルダの「見出し.csv」を写して直したものを入れます。'
+                FindingHeaders = '指摘管理表の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの review-quality フォルダの「指摘管理表の見出し.csv」を写して直したものを入れます。'
+            }
         }
         @{
             Id = 'ReviewEffect'; Label = 'レビューの効き目を見る'; Group = '品質の集計・分析'; Tool = 'Measure-ReviewEffectiveness.ps1'
@@ -657,6 +886,13 @@
                 OutXlsx = ''
             }
             Kinds = @{ ReviewLog = 'Path' }; Output = @('OutXlsx'); OutputName = 'レビューの効き目'; Keywords = 'レビュー 見逃し 摘出率 設計工程'
+            Details = @{
+                SizeCsv = '設計書のページ数（CSV）', '「設計書のフォルダ」の代わりに使います。ページ数などに対する指摘とバグの多さを出します。'
+                ReviewLog = 'レビュー記録', '入れると、レビューしていない設計書も分かります。'
+                Limits = '指摘の多さの基準値（CSV）', '空欄なら、例の数値と比べます。自社の基準値の CSV があれば入れてください。'
+                DesignPhases = '設計とみなす工程', '空欄なら、要件定義・基本設計・詳細設計です。'
+                Headers = '障害管理表の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの test-quality フォルダの「見出し.csv」を写して直したものを入れます。'
+            }
         }
         @{
             Id = 'AiVsHuman'; Label = 'AI と人の指摘を突き合わせる'; Group = '品質の集計・分析'; Tool = 'Compare-ReviewFindings.ps1'
@@ -670,6 +906,13 @@
                 OutXlsx = ''
             }
             Output = @('OutXlsx'); OutputName = 'AIと人の指摘'; Keywords = 'AI Copilot 一致率'
+            Details = @{
+                RowTolerance = '近い場所とみなす行の差', '空欄なら、2 行までの違いは近い場所とみなします。'
+                MinSimilarity = '似ているとみなす度合い', '場所の違う指摘を比べるときに使います。空欄なら 0.35 です。1 に近いほど、よく似たものだけを同じとみなします。'
+                Headers = '指摘管理表の見出し（CSV）', 'ふだんは空欄のままにします。見出しの名前が違って読めないときに、ツールの review-quality フォルダの「指摘管理表の見出し.csv」を写して直したものを入れます。'
+                Checklist = 'AI レビューの観点表', '空欄なら、用意してある詳細設計の観点表を使います。'
+                MinAiOnly = 'AI だけの指摘の数', 'AI だけの指摘がこの数以上ある観点を、見直す案として出します。空欄なら 2 件です。'
+            }
         }
         @{
             Id = 'CodeSize'; Label = 'ソースコードの規模を数える'; Group = '品質の集計・分析'; Tool = 'Measure-CodeSize.ps1'
@@ -683,6 +926,11 @@
                 OutXlsx = ''
             }
             Output = @('OutXlsx'); OutputName = 'ソースコードの規模'; Keywords = 'KLOC ステップ数 修正 削除 新規'
+            Details = @{
+                GroupBy = 'まとめ方', '選ばなければ Folder（フォルダごと）です。File は、ファイルごとに数えます。'
+                Depth = 'まとめるフォルダの深さ', '空欄なら 1 です（すぐ下のフォルダごと）。2 にすると、もう 1 つ下のフォルダごとにまとめます。'
+                Exclude = '除くフォルダの名前', 'ふだんは空欄のままにします（bin・obj・node_modules などを除きます）。入れると、入れた名前のフォルダだけを除きます。'
+            }
         }
 
         # ---------------------------------------------------------------- 品質会議・基準値
@@ -698,6 +946,24 @@
                 AsOf = '日付の左にチェックを入れないと、今日の時点で評価します。'
             }
             Open = @('OutDir'); Keywords = '品質評価 工程完了判定 実績 整合性 網羅'
+            Details = @{
+                DesignPath = '設計書のフォルダ', '設計書の食い違いやテストの漏れを確かめ、規模も数えます。'
+                BasicDesign = '基本設計書のフォルダ', 'ふだんは空欄のままにします。ファイルの名前から基本設計書と分からないときに入れます。'
+                Findings = '指摘管理表', 'レビューの指摘の数や多さを評価します。'
+                AiReview = 'AI のレビュー結果', '「AI（Copilot）にレビューさせる」で作ったレビュー結果です。人の指摘と比べます。'
+                ReviewLog = 'レビュー記録', 'レビューにかけた時間が足りているかも評価します。'
+                PageCsv = '設計書のページ数（CSV）', '入れると、指摘の多さをページ数に対して出します。空欄なら、設計書から数えた規模に対して出します。'
+                TestPath = 'テスト仕様書', 'テストの数や進み具合を評価します。'
+                BugList = '障害管理表', 'バグの数や多さを評価します。'
+                Requirement = '要件一覧', '設計とテストのある要件の割合を出します。設計書とテスト仕様書も入れてください。'
+                SizeCsv = '機能ごとの規模（CSV）', '入れると、ステップ数などに対するテストとバグの多さを出します。「ソースコードの規模を数える」の CSV を使えます。'
+                ReviewLimits = 'レビューの基準値（CSV）', '空欄なら、例の数値と比べます。自社の基準値の CSV があれば入れてください。'
+                TestLimits = 'テストの基準値（CSV）', '空欄なら、例の数値と比べます。自社の基準値の CSV があれば入れてください。'
+                Criteria = '○△× の決め方（CSV）', 'ふだんは空欄のままにします。○△× の決め方を変えるときに、ツールの quality-report フォルダの「判定基準.csv」を写して直したものを入れます。'
+                HistoryCsv = '実績を残す CSV', '毎回同じファイルを入れると、前回との違いと推移が出ます。無ければ、新しく作ります。'
+                Project = '案件の名前', '実績を残す CSV に書く名前です。空欄なら、保存先のフォルダの名前から決めます。'
+                Title = '品質評価の名前', '空欄なら「品質評価」です。ファイルの名前に使います。'
+            }
         }
         @{
             Id = 'Analysis'; Label = '品質評価の定性分析を書く（Copilot）'; Group = '品質会議・基準値'; Tool = 'Invoke-QualityAnalysis.ps1'
@@ -709,6 +975,12 @@
                 Path = '「品質評価を作る」で作ったブックを入れます。このブックに書き込みます。フォルダを入れると、いちばん新しいものを使います。'
             }
             Kinds = @{ Path = 'Path' }; Open = @('Path'); Console = $true; Keywords = 'Copilot 定性分析 ブック 指標'
+            Details = @{
+                PromptOnly = '依頼の文のファイルだけを作る', 'ふだんは外したままにします。コピーと貼り付けを自動でできないパソコンで使います。'
+                ImportOnly = '保存した回答をブックに書き込む', 'Copilot には送らず、「定性分析の回答.txt」で終わる名前のファイルに保存した回答を読みます。'
+                Force = '記入済みのところも書き直す', 'チェックを入れないと、分析と対策をもう書いてある指標は変えません。'
+                Previous = '前回の品質評価', '空欄なら、同じフォルダから前回のものを探します。前回の対策が効いたかも、Copilot に書いてもらいます。'
+            }
         }
         @{
             Id = 'Limits'; Label = '品質の基準値を作る'; Group = '品質会議・基準値'; Tool = 'New-QualityLimits.ps1'
@@ -722,6 +994,11 @@
                 OutCsv = ''
             }
             Output = @('OutCsv'); OutputName = '基準値'; Keywords = '基準値 実績 CSV'
+            Details = @{
+                Sigma = 'Sigma のときの幅', '平均から標準偏差の何倍までを基準値にするかです。空欄なら 1 倍です。'
+                Percentiles = 'Percentile のときの下限と上限', '空欄なら 25, 75 です。低いほうから 25% と 75% のところを、下限と上限にします。'
+                MinSamples = '基準値にするのに要る実績の数', '空欄なら 3 件です。これより少ないものは参考にとどめ、基準値の CSV には書きません。'
+            }
         }
     )
 }

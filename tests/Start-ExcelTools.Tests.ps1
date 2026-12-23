@@ -116,19 +116,30 @@ Test-Case 'Start-ExcelTools: 入力欄の種類・名前・必須は、ツール
     Assert-Equal 'Path' @(Get-GuiFields (Get-TestEntry 'Quality') | Where-Object Name -eq 'Config')[0].Kind '括弧の中の「。」で文を切らない（設定ファイルか、それを置いたフォルダ）'
     Assert-Equal 'SaveFile' @(Get-GuiFields (Get-TestEntry 'Pdf') | Where-Object Name -eq 'LogPath')[0].Kind '「保存します」の CSV は保存先'
     Assert-Equal @('Path:Path[]*', 'Checklist:File', 'OutDir:SaveFolder*', 'Baseline:Path', 'Recheck:Path') (Get-FieldKeys @(Get-GuiFields (Get-TestEntry 'Review') | Where-Object Main)) 'AI レビューは前の版・前のレビュー結果（ファイルかフォルダ）も最初から出す'
-    Assert-Equal '改訂履歴のシート名の正規表現' @(Get-GuiFields (Get-TestEntry 'Compare') | Where-Object Name -eq 'HistorySheet')[0].Label 'ヘルプからの名前（長いときは最後の「、」のあと）'
-    Assert-Equal '結果を CSV に保存します' @(Get-GuiFields (Get-TestEntry 'Search') | Where-Object Name -eq 'OutCsv')[0].Label '括弧を除いても、英数字と日本語の間の空白は残す（CSV（UTF-8・BOM 付き）に保存）'
+    $help = { param($Id, $Name) @(Get-GuiFields (Get-TestEntry $Id) | Where-Object Name -eq $Name)[0].Help }
+    Assert-Equal '改訂履歴のシート名の正規表現' (Get-GuiLabel -Help (& $help 'Compare' 'HistorySheet') -Name 'HistorySheet') 'ヘルプからの名前（長いときは最後の「、」のあと）'
+    Assert-Equal '結果を CSV に保存します' (Get-GuiLabel -Help (& $help 'Search' 'OutCsv') -Name 'OutCsv') '括弧を除いても、英数字と日本語の間の空白は残す（CSV（UTF-8・BOM 付き）に保存）'
     Assert-Equal '設計書の一覧を Excel に保存します' (Get-GuiLabel -Help '設計書（Word を含む）の一覧を Excel（xlsx）に保存します。続きの文。' -Name 'OutXlsx') '日本語の間の括弧は詰める'
     Assert-Match (Get-GuiFileFilter ([pscustomobject]@{ Kind = 'Paths'; Extension = ''; Help = 'Excel・Word のフォルダまたはファイル。' })) '^Excel・Word \([^|]*\)\|[^|]*\*\.docx' 'Word も選べる引数では、Word のファイルも一覧に出す'
     Assert-NotMatch (Get-GuiFileFilter ([pscustomobject]@{ Kind = 'Paths'; Extension = ''; Help = 'Excel のフォルダまたはファイル。' })) 'docx'
 }
 
-Test-Case 'Start-ExcelTools: すべての処理で、最初から見せる欄に、短く分かりやすい説明がある' {
+Test-Case 'Start-ExcelTools: すべての処理で、すべての入力欄に、短く分かりやすい説明がある' {
     $catalog = Get-GuiCatalog
+    $usedCommon = @{}
     foreach ($t in $catalog.Tools) {
-        $names = @(Get-GuiFields $t | ForEach-Object { $_.Name })
-        Assert-Equal @() @($t.Notes.Keys | Where-Object { $names -notcontains $_ }) "$($t.Id) の Notes にある、入力欄に無い名前"
+        $fields = @(Get-GuiFields $t)
+        $names = @($fields | ForEach-Object { $_.Name })
+        foreach ($part in 'Labels', 'Notes', 'Details') { Assert-Equal @() @($t.$part.Keys | Where-Object { $names -notcontains $_ }) "$($t.Id) の $part にある、入力欄に無い名前" }
+        foreach ($f in @($fields | Where-Object { -not $_.Main })) {
+            Assert-True (-not $t.Labels.ContainsKey($f.Name) -and -not $t.Notes.ContainsKey($f.Name)) "$($t.Id): 「詳細な設定」の欄は Details に書く（$($f.Name)）"
+            if (-not $t.Details.ContainsKey($f.Name)) { $usedCommon[$f.Name] = 1 + [int]$usedCommon[$f.Name] }
+        }
+        Assert-Equal @() @($fields | Where-Object { $_.Main -and $t.Details.ContainsKey($_.Name) } | ForEach-Object { $_.Name }) "$($t.Id) の Details にある、最初から見せる欄"
     }
+    $common = $catalog.Tools[0].Common
+    Assert-Equal @() @($common.Keys | Where-Object { [int]$usedCommon[$_] -lt 2 }) 'Common にある、2 つ以上の処理で使っていない名前'
+    foreach ($pair in @(@($common.Values) + @($catalog.Tools | ForEach-Object { @($_.Details.Values) }) | Where-Object { $_ -is [string] })) { throw "「名前, 短い説明」の 2 つを書いていない: $pair" }
 
     # PowerShell を知らない人には分からない言葉（引数の名前・スクリプトの名前など）
     $jargon = '(?<![A-Za-z0-9])-[A-Za-z]{2,}|\.ps1|\.NET|ワイルドカード|カレントフォルダ|文字列|オブジェクト'
@@ -136,19 +147,31 @@ Test-Case 'Start-ExcelTools: すべての処理で、最初から見せる欄に
         $label = $entry.Label
         Assert-True ($entry.Summary.Length -le 80) "${label}: 説明が長い（$($entry.Summary.Length) 文字）"
         Assert-NotMatch $entry.Summary $jargon "${label}: 説明"
-        foreach ($f in @(Get-GuiFields $entry | Where-Object Main)) {
-            Assert-True ($entry.Notes.ContainsKey($f.Name)) "${label}: 「$($f.Label)」の短い説明（Notes）が無い"
+        $fields = @(Get-GuiFields $entry)
+        Assert-Equal @() @($fields | Group-Object Label | Where-Object Count -gt 1 | ForEach-Object { $_.Name }) "${label}: 同じ名前の欄"
+        foreach ($f in $fields) {
+            Assert-True ($f.Note -ne $f.Help) "${label}: 「$($f.Label)」（$($f.Name)）の短い説明が無い（最初から見せる欄は Notes、ほかは Details に書く）"
             Assert-True ($f.Note -or $entry.Output -contains $f.Name) "${label}: 「$($f.Label)」の説明が空"
-            Assert-True ($f.Note.Length -le 100) "${label}: 「$($f.Label)」の説明が長い（$($f.Note.Length) 文字）"
+            # 選択肢の欄は、選択肢（英語の名前）の意味も書くので長くてよい。画面では 220 文字まで出る
+            $max = $(if ($f.Kind -eq 'Choice') { 180 } else { 100 })
+            Assert-True ($f.Note.Length -le $max) "${label}: 「$($f.Label)」の説明が長い（$($f.Note.Length) 文字）"
+            # DB の名前と文字コードは、選択肢の名前だけで分かる
+            if ($f.Kind -eq 'Choice' -and @('Database', 'Encoding') -notcontains $f.Name) {
+                $silent = @($f.Choices | Where-Object { $_ -match '^[A-Za-z]+$' -and $f.Note.IndexOf($_) -lt 0 })
+                Assert-Equal @() $silent "${label}: 「$($f.Label)」の説明に、意味を書いていない選択肢"
+            }
             Assert-True ($f.Label.Length -le 25) "${label}: 「$($f.Label)」の名前が長い"
             Assert-NotMatch ($f.Label + $f.Note) $jargon "${label}: 「$($f.Label)」"
             Assert-True ($f.Help.Length -gt 0 -and $f.Help -ne $f.Note) "${label}: ヘルプはそのまま残す（$($f.Name)）"
         }
     }
 
-    # 短い説明の無い欄は、ツールのヘルプを出す
-    $target = @(Get-GuiFields (Get-TestEntry 'Search') | Where-Object Name -eq 'Target')[0]
+    # 短い説明を書いていない欄は、ツールのヘルプを出す
+    $bare = Join-Path (New-TestDir) '一覧.psd1'
+    [System.IO.File]::WriteAllText($bare, "@{ Groups = @(@{ Name = 'A'; For = '担当者' }); Tools = @(@{ Id = 'BareSearch'; Label = '探す'; Group = 'A'; Tool = 'Search-Excel.ps1'; Main = @('Pattern') }) }", (New-Object System.Text.UTF8Encoding($true)))
+    $target = @(Get-GuiFields @((Get-GuiCatalog $bare).Tools)[0] | Where-Object Name -eq 'Target')[0]
     Assert-Equal $target.Help $target.Note
+    Assert-True ($target.Help.Length -gt 0)
 }
 
 Test-Case 'Start-ExcelTools: 入力から引数を作る（空は渡さず、必須の欠け・数と日付の誤りを知らせ、ワイルドカードのパスは逃がす）' {
@@ -177,7 +200,7 @@ Test-Case 'Start-ExcelTools: 入力から引数を作る（空は渡さず、必
 
     $effort = Get-TestEntry 'Effort'
     $r = ConvertTo-GuiArguments $effort (Get-GuiFields $effort) @{ Path = @('a.xlsx'); HoursPerDay = '７.５'; Tolerance = 'たくさん'; AsOf = '2026/10/20' }
-    Assert-Equal @('「超過の見込みとみなす、予定工数を超える割合」は数で入れてください') $r.Errors
+    Assert-Equal @('「知らせる超過の割合」は数で入れてください') $r.Errors
     Assert-Equal @('Tolerance') $r.ErrorFields
     Assert-Equal '7.5' ([string]$r.Arguments['HoursPerDay']) '全角の数字も読む'
     Assert-True ($r.Arguments['AsOf'] -is [datetime] -and $r.Arguments['AsOf'].Day -eq 20) '日付の引数には日付を渡す'
@@ -515,6 +538,28 @@ Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行する
         $s.Find.Text = '見つからない言葉'
         Assert-True (-not (Select-GuiFound)) '見つからなければ選び直さない'
         Assert-Equal 'Check' $s.Entry.Id
+    }
+    finally { $form.Dispose() }
+}
+
+Test-Case 'Start-ExcelTools: どの処理でも、詳細な設定を出しても、いちばん下の欄までスクロールできる' -WindowsOnly {
+    $form = New-GuiWindow -SettingsPath (Join-Path (New-TestDir) '画面の設定.json') -Tool 'Search' -Quiet
+    try {
+        $form.Show()
+        $s = Get-GuiState
+        $short = New-Object System.Collections.Generic.List[string]
+        $form.Size = New-Object System.Drawing.Size(1000, 760)
+        foreach ($t in $s.Catalog.Tools) {
+            $s.ShowAdvanced.Checked = $false
+            Select-GuiTool $t.Id
+            foreach ($advanced in $false, $true) {
+                $s.ShowAdvanced.Checked = $advanced
+                [System.Windows.Forms.Application]::DoEvents()
+                $range = $s.FieldsHost.DisplayRectangle.Height
+                if ($range -lt $s.Fields.Height) { $short.Add(('{0}（詳細 {1}）: {2} < {3}' -f $t.Id, $advanced, $range, $s.Fields.Height)) }
+            }
+        }
+        Assert-Equal '' ($short -join ' / ')
     }
     finally { $form.Dispose() }
 }
