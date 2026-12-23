@@ -10,7 +10,7 @@ Test-Case 'New-IntegrationTestDraft: 画面遷移・業務の流れ・データ�
     $find = { param($content) $c = @($cases | Where-Object { $_.Content -eq $content }); Assert-Equal 1 $c.Count $content; $c[0] }
 
     # 画面遷移: イベント定義・画面概要・画面一覧の 3 か所に書いてある遷移を 1 件にし、引き渡し項目と備考の条件を入れる
-    Assert-Equal 6 (& $of '画面遷移').Count
+    Assert-Equal 6 @(& $of '画面遷移').Count
     $link = & $find '受注一覧（SCR001） → 受注詳細（SCR003）: 受注番号リンク'
     Assert-Equal "1. 受注一覧（SCR001）を開く`n2. 「受注番号リンク」（一覧の受注番号押下）を行う" $link.Steps
     Assert-Equal "受注詳細（SCR003）が開く`n元の画面で選んだ・入力した「受注番号」が、開いた画面に引き継がれる" $link.Expected
@@ -31,7 +31,7 @@ Test-Case 'New-IntegrationTestDraft: 画面遷移・業務の流れ・データ�
 
     # 同時の操作: 「他のユーザーにより更新されています」を出す 2 つのイベント
     Assert-Equal @('受注詳細（SCR003）「更新」: ほかの人が先に更新したとき', '受注詳細（SCR003）「キャンセル」: ほかの人が先に更新したとき') @(& $of '同時の操作' | ForEach-Object { $_.Content })
-    Assert-Match (& $of '同時の操作')[0].Expected '^2 人目に E0006「他のユーザーにより更新されています。'
+    Assert-Match @(& $of '同時の操作')[0].Expected '^2 人目に E0006「他のユーザーにより更新されています。'
 
     # IF: 設計書の 0 件・エラー・後処理を期待結果にする
     Assert-Equal '0バイトのファイルを送信する' (& $find '出荷指示データ（IF001）: 対象のデータが 0 件').Expected
@@ -67,12 +67,12 @@ Test-Case 'New-IntegrationTestDraft: 帳票・バッチ・受信の IF と、論
     $data = @($cases | Where-Object { $_.Viewpoint -eq 'データのつながり' })
     $pair = { param($pattern) @($data | Where-Object { $_.Content -match $pattern }) }
     foreach ($to in @('顧客一覧（SCR001）', '顧客台帳（RPT001）', '集計（BAT001）')) {
-        Assert-Equal 1 (& $pair ('^顧客編集（SCR002）「保存」 → ' + [regex]::Escape($to))).Count "保存 → $to"
-        Assert-Equal 1 (& $pair ('^顧客データ（IF002） → ' + [regex]::Escape($to))).Count "受信 → $to"
+        Assert-Equal 1 @(& $pair ('^顧客編集（SCR002）「保存」 → ' + [regex]::Escape($to))).Count "保存 → $to"
+        Assert-Equal 1 @(& $pair ('^顧客データ（IF002） → ' + [regex]::Escape($to))).Count "受信 → $to"
     }
-    Assert-Equal "更新した 顧客（M_CUSTOMER）の内容が、顧客台帳（RPT001）に出る" (& $pair '「保存」 → 顧客台帳')[0].Expected
-    Assert-Equal "削除した 顧客（M_CUSTOMER）のデータが、顧客台帳（RPT001）に出ない" (& $pair '「削除」 → 顧客台帳')[0].Expected
-    Assert-Equal "1. 顧客データ（IF002）を受信して取り込む`n2. 集計（BAT001）を実行する" (& $pair '顧客データ（IF002） → 集計')[0].Steps
+    Assert-Equal "更新した 顧客（M_CUSTOMER）の内容が、顧客台帳（RPT001）に出る" @(& $pair '「保存」 → 顧客台帳')[0].Expected
+    Assert-Equal "削除した 顧客（M_CUSTOMER）のデータが、顧客台帳（RPT001）に出ない" @(& $pair '「削除」 → 顧客台帳')[0].Expected
+    Assert-Equal "1. 顧客データ（IF002）を受信して取り込む`n2. 集計（BAT001）を実行する" @(& $pair '顧客データ（IF002） → 集計')[0].Steps
 
     # 遷移先を画面名で書いたもの・一覧に無い画面・分からない書き方
     Assert-Equal 1 @($cases | Where-Object { $_.Content -eq '顧客一覧（SCR001） → 顧客編集（SCR002）: 編集' }).Count
