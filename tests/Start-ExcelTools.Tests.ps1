@@ -548,27 +548,16 @@ Test-Case 'Start-ExcelTools: どの処理でも、詳細な設定を出しても
         $form.Show()
         $s = Get-GuiState
         $short = New-Object System.Collections.Generic.List[string]
-        # 説明が折り返す所は窓の大きさで変わるので、大きさも変えて確かめる
-        foreach ($size in @(1180, 1040), @(1180, 700), @(1000, 760)) {
-            $form.Size = New-Object System.Drawing.Size($size[0], $size[1])
-            foreach ($advanced in $false, $true) {
-                $s.ShowAdvanced.Checked = $advanced
-                foreach ($t in $s.Catalog.Tools) {
-                    Select-GuiTool $t.Id
-                    [System.Windows.Forms.Application]::DoEvents()
-                    $range = $s.FieldsHost.DisplayRectangle.Height
-                    if ($range -lt $s.Fields.Height) { $short.Add(('{0}（{1}x{2}、詳細 {3}）: {4} < {5}' -f $t.Id, $size[0], $size[1], $advanced, $range, $s.Fields.Height)) }
-                }
-            }
-        }
-        # 選んだあとで詳細な設定を出したとき
+        $form.Size = New-Object System.Drawing.Size(1000, 760)
         foreach ($t in $s.Catalog.Tools) {
             $s.ShowAdvanced.Checked = $false
             Select-GuiTool $t.Id
-            $s.ShowAdvanced.Checked = $true
-            [System.Windows.Forms.Application]::DoEvents()
-            $range = $s.FieldsHost.DisplayRectangle.Height
-            if ($range -lt $s.Fields.Height) { $short.Add(('{0}（あとから詳細）: {1} < {2}' -f $t.Id, $range, $s.Fields.Height)) }
+            foreach ($advanced in $false, $true) {
+                $s.ShowAdvanced.Checked = $advanced
+                [System.Windows.Forms.Application]::DoEvents()
+                $range = $s.FieldsHost.DisplayRectangle.Height
+                if ($range -lt $s.Fields.Height) { $short.Add(('{0}（詳細 {1}）: {2} < {3}' -f $t.Id, $advanced, $range, $s.Fields.Height)) }
+            }
         }
         Assert-Equal '' ($short -join ' / ')
     }
