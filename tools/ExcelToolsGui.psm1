@@ -1374,6 +1374,7 @@ function Get-GuiFileFilter {
     if ($Field.Kind -eq 'SaveFile' -and $Field.Extension) { return ('{0} (*{1})|*{1}|{2}' -f $Field.Extension.TrimStart('.').ToUpperInvariant(), $Field.Extension, $all) }
     $first = Get-GuiFirstSentence $help
     if ($first -match 'CSV' -and $first -notmatch 'Excel|xlsx|ブック') { return ('CSV (*.csv)|*.csv|{0}' -f $all) }
+    if ($first -match 'Word|docx') { return ('Excel・Word (*.xlsx;*.xlsm;*.xls;*.xlsb;*.docx;*.docm)|*.xlsx;*.xlsm;*.xls;*.xlsb;*.docx;*.docm|{0}' -f $all) }
     if ($first -match 'Excel|xlsx|xlsm|ブック|テンプレート|雛形') { return ('Excel・CSV (*.xlsx;*.xlsm;*.xls;*.xlsb;*.csv)|*.xlsx;*.xlsm;*.xls;*.xlsb;*.csv|{0}' -f $all) }
     return $all
 }
