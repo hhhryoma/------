@@ -72,28 +72,28 @@ function Save-Panel($Ctl, [string] $Name) {
     for ($i = 0; $i -lt $b.Length; $i += 3000) { "@@PNG $Name " + $b.Substring($i, [Math]::Min(3000, $b.Length - $i)) }
     "@@SIZE $Name $($q.Width) $($q.Height)"
 }
-[System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point(1915, 1075)
+
 $form.Location = New-Object System.Drawing.Point(0, 0)
-$form.Size = New-Object System.Drawing.Size(1180, 1040)
-Select-GuiTool 'CopyListed'; Save-Shot $form 'copylisted' @{}
-$s.ShowAdvanced.Checked = $true
-Wait-Paint 500
-foreach ($c in @($s.FieldsHost.Parent, $s.FieldsHost.Parent.Parent)) { if ($c -is [System.Windows.Forms.SplitContainer]) { try { $c.SplitterDistance = $c.Height - 120 } catch { "split: $_" } } }
-Select-GuiTool 'Search'; Save-Shot $form 'search-adv' @{}
-foreach ($t in (Get-GuiCatalog).Tools) {
-    Select-GuiTool $t.Id
-    Wait-Paint 250
-    $h = $s.FieldsHost
-    $total = $h.DisplayRectangle.Height; $view = $h.ClientSize.Height; $y = 0; $n = 0
-    "@@INFO $($t.Id) total=$total view=$view"
-    while ($true) {
-        $h.AutoScrollPosition = New-Object System.Drawing.Point(0, $y)
-        Wait-Paint 180
-        $top = -$h.AutoScrollPosition.Y
-        Save-Panel $h ('adv-{0}-{1}-{2}' -f $t.Id, $n, $top)
-        $n++
-        if ($top + $view -ge $total -or $n -gt 6) { break }
-        $y = $top + $view
+function Get-Sizes([string] $Tag) {
+    $h = $s.FieldsHost; $tb = $s.Fields
+    $last = 0; foreach ($c in $tb.Controls) { if ($c.Visible -and $c.Bottom -gt $last) { $last = $c.Bottom } }
+    '{0}: disp={1} table={2} last={3} max={4} pref={5}' -f $Tag, $h.DisplayRectangle.Height, $tb.Height, $last, $h.VerticalScroll.Maximum, $tb.GetPreferredSize((New-Object System.Drawing.Size($h.ClientSize.Width, 0))).Height
+}
+foreach ($mode in 'main', 'adv') {
+    foreach ($size in 1040, 700) {
+        $form.Size = New-Object System.Drawing.Size(1180, $size)
+        $s.ShowAdvanced.Checked = ($mode -eq 'adv')
+        Wait-Paint 300
+        foreach ($t in (Get-GuiCatalog).Tools) {
+            Select-GuiTool $t.Id
+            Wait-Paint 60
+            $a = Get-Sizes 'A'
+            $s.FieldsHost.PerformLayout(); Wait-Paint 30
+            $b = Get-Sizes 'B'
+            $s.Fields.PerformLayout(); $s.FieldsHost.PerformLayout(); Wait-Paint 30
+            $c = Get-Sizes 'C'
+            "@@INFO $mode $size $($t.Id) $a | $b | $c"
+        }
     }
 }
 $form.Close()
