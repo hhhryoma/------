@@ -123,20 +123,17 @@ Test-Case 'Start-ExcelTools: 入力欄の種類・名前・必須は、ツール
     Assert-NotMatch (Get-GuiFileFilter ([pscustomobject]@{ Kind = 'Paths'; Extension = ''; Help = 'Excel のフォルダまたはファイル。' })) 'docx'
 }
 
-Test-Case 'Start-ExcelTools: README.md の「どれを選ぶ？」の処理は、最初から見せる欄のすべてに、短く分かりやすい説明がある' {
+Test-Case 'Start-ExcelTools: すべての処理で、最初から見せる欄に、短く分かりやすい説明がある' {
     $catalog = Get-GuiCatalog
     foreach ($t in $catalog.Tools) {
         $names = @(Get-GuiFields $t | ForEach-Object { $_.Name })
         Assert-Equal @() @($t.Notes.Keys | Where-Object { $names -notcontains $_ }) "$($t.Id) の Notes にある、入力欄に無い名前"
     }
 
-    $readme = [System.IO.File]::ReadAllText((Join-Path $script:RepoRoot 'README.md'), [System.Text.Encoding]::UTF8)
-    $labels = @([regex]::Matches($readme, '(?m)^\| .+ \| \*\*(?<label>.+?)\*\* \| \[図\]') | ForEach-Object { $_.Groups['label'].Value })
-    Assert-True ($labels.Count -gt 5) "README の表を読めていない（$($labels.Count) 行）"
     # PowerShell を知らない人には分からない言葉（引数の名前・スクリプトの名前など）
     $jargon = '(?<![A-Za-z0-9])-[A-Za-z]{2,}|\.ps1|\.NET|ワイルドカード|カレントフォルダ|文字列|オブジェクト'
-    foreach ($label in $labels) {
-        $entry = @($catalog.Tools | Where-Object Label -eq $label)[0]
+    foreach ($entry in $catalog.Tools) {
+        $label = $entry.Label
         Assert-True ($entry.Summary.Length -le 80) "${label}: 説明が長い（$($entry.Summary.Length) 文字）"
         Assert-NotMatch $entry.Summary $jargon "${label}: 説明"
         foreach ($f in @(Get-GuiFields $entry | Where-Object Main)) {
