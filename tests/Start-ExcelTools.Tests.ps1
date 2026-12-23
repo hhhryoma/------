@@ -599,7 +599,7 @@ Test-Case 'Start-ExcelTools: 問い合わせ用の内容に、処理・入れた
     foreach ($p in '選んでいる処理: 文字を探す（検索）（Search）', '最後の実行: まだ実行していません', '入力の誤り: 「探す文字」を入れてください', '（空のまま）', "ツールの版: $version", 'PowerShell \d', 'コピーした日時: 2026/12/23 17:05', '（ありません）') { Assert-Match $text $p }
 }
 
-Test-Case 'Start-ExcelTools: どの処理でも、詳細な設定を出しても、いちばん下の欄までスクロールできる' -WindowsOnly {
+Test-Case 'Start-ExcelTools: どの処理でも、詳細な設定を出しても、いちばん下の欄までスクロールできる。窓を小さくしても右端が切れない' -WindowsOnly {
     $form = New-GuiWindow -SettingsPath (Join-Path (New-TestDir) '画面の設定.json') -Tool 'Search' -Quiet
     try {
         $form.Show()
@@ -617,6 +617,11 @@ Test-Case 'Start-ExcelTools: どの処理でも、詳細な設定を出しても
             }
         }
         Assert-Equal '' ($short -join ' / ')
+
+        $form.Size = $form.MinimumSize
+        [System.Windows.Forms.Application]::DoEvents()
+        $width = $s.Split.Panel2.ClientSize.Width
+        Assert-True ($s.FieldsHost.Right -le $width) ('入力欄の右端 {0} / 幅 {1}' -f $s.FieldsHost.Right, $width)
     }
     finally { $form.Dispose() }
 }

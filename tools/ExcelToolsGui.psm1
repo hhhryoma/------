@@ -843,6 +843,8 @@ function New-GuiWindow {
     $right = New-Object System.Windows.Forms.TableLayoutPanel
     $right.Dock = [System.Windows.Forms.DockStyle]::Fill
     $right.ColumnCount = 1
+    # 幅を決めておかないと、窓を小さくしたときに中身の幅のまま残り、右端が切れる
+    [void]$right.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
     $right.RowCount = 7
     $right.Padding = New-Object System.Windows.Forms.Padding(8, 4, 8, 4)
     foreach ($style in @('AutoSize', 'AutoSize', 'Percent', 'AutoSize', 'AutoSize', 'Absolute', 'AutoSize')) {
