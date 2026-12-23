@@ -16,6 +16,9 @@ function Get-GuiCatalog {
     $toolsDir = $PSScriptRoot
     $groups = @($data.Groups | ForEach-Object { [pscustomobject]@{ Name = $_.Name; For = $_.For } })
     $groupNames = @($groups | ForEach-Object { $_.Name })
+    #     いくつもの処理にある同じ意味の欄の、名前と短い説明（引数の名前 → 名前, 短い説明）
+    $common = @{}
+    if ($data.ContainsKey('Common')) { $common = $data.Common }
     $ids = @{}
     $tools = foreach ($t in $data.Tools) {
         if (-not $t.Id -or -not $t.Label -or -not $t.Tool) { throw "ツールの一覧に Id・Label・Tool の無い行があります: $($t | Out-String)" }
@@ -30,7 +33,7 @@ function Get-GuiCatalog {
             Id = $t.Id; Label = $t.Label; Group = $t.Group; For = (@($groups | Where-Object Name -eq $t.Group))[0].For
             Tool = $t.Tool; ToolPath = (Join-Path $toolsDir $t.Tool); Set = [string](& $get 'Set' '')
             Summary = [string](& $get 'Summary' ''); Keywords = [string](& $get 'Keywords' '')
-            Main = @(& $get 'Main' @()); Labels = (& $get 'Labels' @{}); Notes = (& $get 'Notes' @{}); Kinds = (& $get 'Kinds' @{}); Extensions = (& $get 'Extensions' @{})
+            Main = @(& $get 'Main' @()); Labels = (& $get 'Labels' @{}); Notes = (& $get 'Notes' @{}); Details = (& $get 'Details' @{}); Common = $common; Kinds = (& $get 'Kinds' @{}); Extensions = (& $get 'Extensions' @{})
             Required = @(& $get 'Required' @()); Hide = @(& $get 'Hide' @()); Defaults = (& $get 'Defaults' @{}); Fixed = (& $get 'Fixed' @{})
             Verbatim = @(& $get 'Verbatim' @()); AllowEmpty = @(& $get 'AllowEmpty' @())
             Output = $output; OutputName = [string](& $get 'OutputName' $t.Label); Open = $open
@@ -182,17 +185,21 @@ function Get-GuiFields {
         $choices = @($p.Attributes | Where-Object { $_ -is [System.Management.Automation.ValidateSetAttribute] } | ForEach-Object { $_.ValidValues })
         $kind = Get-GuiFieldKind -Name $p.Name -Type $p.ParameterType -Help $text -HasChoices ($choices.Count -gt 0)
         if ($Entry.Kinds.ContainsKey($p.Name)) { $kind = $Entry.Kinds[$p.Name] }
+        #     名前と、欄の下に出す説明。ツールの一覧の Labels・Notes、Details、Common の順に使い、無ければヘルプから作る
         $label = Get-GuiLabel -Help $text -Name $p.Name
+        $note = $text
+        $short = $null
+        if ($Entry.Details.ContainsKey($p.Name)) { $short = @($Entry.Details[$p.Name]) }
+        elseif ($Entry.Common.ContainsKey($p.Name)) { $short = @($Entry.Common[$p.Name]) }
+        if ($short) { $label = [string]$short[0]; $note = [string]$short[1] }
         if ($Entry.Labels.ContainsKey($p.Name)) { $label = $Entry.Labels[$p.Name] }
+        if ($Entry.Notes.ContainsKey($p.Name)) { $note = [string]$Entry.Notes[$p.Name] }
         $ext = ''
         if ($kind -eq 'SaveFile') { $ext = Get-GuiExtension -Name $p.Name -Help $text }
         if ($Entry.Extensions.ContainsKey($p.Name)) { $ext = $Entry.Extensions[$p.Name] }
         $mainIndex = [array]::IndexOf([object[]]$Entry.Main, $p.Name)
         $default = $null
         if ($Entry.Defaults.ContainsKey($p.Name)) { $default = $Entry.Defaults[$p.Name] }
-        #     欄の下に出す説明。ツールの一覧の Notes（短い説明）、無ければヘルプ
-        $note = $text
-        if ($Entry.Notes.ContainsKey($p.Name)) { $note = [string]$Entry.Notes[$p.Name] }
         $fields.Add([pscustomobject]@{
                 Name = $p.Name; Label = $label; Help = $text; Note = $note; Kind = $kind; Multiple = $p.ParameterType.IsArray
                 Choices = $choices; Required = ($p.ParameterSets[$setName].IsMandatory -or $Entry.Required -contains $p.Name)
