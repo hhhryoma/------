@@ -123,6 +123,34 @@ Test-Case 'Start-ExcelTools: 入力欄の種類・名前・必須は、ツール
     Assert-NotMatch (Get-GuiFileFilter ([pscustomobject]@{ Kind = 'Paths'; Extension = ''; Help = 'Excel のフォルダまたはファイル。' })) 'docx'
 }
 
+Test-Case 'Start-ExcelTools: すべての処理で、最初から見せる欄に、短く分かりやすい説明がある' {
+    $catalog = Get-GuiCatalog
+    foreach ($t in $catalog.Tools) {
+        $names = @(Get-GuiFields $t | ForEach-Object { $_.Name })
+        Assert-Equal @() @($t.Notes.Keys | Where-Object { $names -notcontains $_ }) "$($t.Id) の Notes にある、入力欄に無い名前"
+    }
+
+    # PowerShell を知らない人には分からない言葉（引数の名前・スクリプトの名前など）
+    $jargon = '(?<![A-Za-z0-9])-[A-Za-z]{2,}|\.ps1|\.NET|ワイルドカード|カレントフォルダ|文字列|オブジェクト'
+    foreach ($entry in $catalog.Tools) {
+        $label = $entry.Label
+        Assert-True ($entry.Summary.Length -le 80) "${label}: 説明が長い（$($entry.Summary.Length) 文字）"
+        Assert-NotMatch $entry.Summary $jargon "${label}: 説明"
+        foreach ($f in @(Get-GuiFields $entry | Where-Object Main)) {
+            Assert-True ($entry.Notes.ContainsKey($f.Name)) "${label}: 「$($f.Label)」の短い説明（Notes）が無い"
+            Assert-True ($f.Note -or $entry.Output -contains $f.Name) "${label}: 「$($f.Label)」の説明が空"
+            Assert-True ($f.Note.Length -le 100) "${label}: 「$($f.Label)」の説明が長い（$($f.Note.Length) 文字）"
+            Assert-True ($f.Label.Length -le 25) "${label}: 「$($f.Label)」の名前が長い"
+            Assert-NotMatch ($f.Label + $f.Note) $jargon "${label}: 「$($f.Label)」"
+            Assert-True ($f.Help.Length -gt 0 -and $f.Help -ne $f.Note) "${label}: ヘルプはそのまま残す（$($f.Name)）"
+        }
+    }
+
+    # 短い説明の無い欄は、ツールのヘルプを出す
+    $target = @(Get-GuiFields (Get-TestEntry 'Search') | Where-Object Name -eq 'Target')[0]
+    Assert-Equal $target.Help $target.Note
+}
+
 Test-Case 'Start-ExcelTools: 入力から引数を作る（空は渡さず、必須の欠け・数と日付の誤りを知らせ、ワイルドカードのパスは逃がす）' {
     $search = Get-TestEntry 'Search'
     $fields = Get-GuiFields $search
@@ -378,7 +406,12 @@ Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行する
         $s = Get-GuiState
         Assert-Equal '文字を探す（検索）' $s.Title.Text
         Assert-Equal @('Pattern', 'Path', 'SimpleMatch', 'IncludeWord', 'OutXlsx') @($s.Bindings | Where-Object { $_.Field.Main } | ForEach-Object { $_.Field.Name })
-        Assert-Equal $true $s.Bindings[2].Input.Checked '最初の値（入力した文字そのものを探す）'
+        Assert-Equal $true $s.Bindings[2].Input.Checked '最初の値（入れた文字をそのまま探す）'
+        # 欄の下には短い説明を出し、必ず入れる欄に印を付ける
+        $texts = @($s.WrapLabels | ForEach-Object { $_.Text })
+        Assert-True ($texts -contains '大文字と小文字は区別しません。') ($texts -join ' / ')
+        Assert-True ($texts -contains '空欄なら「ドキュメント\Excel ツールの結果」に保存します。') ($texts -join ' / ')
+        Assert-Equal @('探す文字 *', '探すファイル・フォルダ *', '結果の保存先') @($s.Bindings | Where-Object { $_.Field.Main -and $_.Field.Kind -ne 'Switch' } | ForEach-Object { $_.Rows[0].Text })
         # 表示していない画面では Visible が false になるので、画面が覚えている状態で確かめる
         Assert-True (-not $s.WhatIfShown) '書き換えない処理には「試しに実行」を出さない'
         Assert-True (@($s.Tree.Nodes | ForEach-Object { $_.Text }) -contains '担当者向け') '一覧'
@@ -395,6 +428,10 @@ Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行する
         Assert-Equal $out $s.ResultPath
         Assert-True $s.OpenButton.Enabled '結果を開く'
         Assert-Equal '最近使ったもの|文字を探す（検索）' ('{0}|{1}' -f $s.Tree.Nodes[0].Text, $s.Tree.Nodes[0].Nodes[0].Text) '実行した処理は一覧の先頭の「最近使ったもの」に出る'
+
+        # 結果の保存先は空欄でよいので、ツールでは必ず要る引数でも、必ず入れる印を付けない
+        Select-GuiTool 'Merge'
+        Assert-Equal @('まとめるファイル・フォルダ *', 'まとめたブックの保存先') @($s.Bindings | Where-Object { @('Path', 'OutXlsx') -contains $_.Field.Name } | ForEach-Object { $_.Rows[0].Text })
 
         # 入力の誤りは実行しない
         Select-GuiTool 'Compare'
