@@ -215,13 +215,14 @@
             Id = 'AddSheet'; Label = '雛形のシートからシートを足す'; Group = '設計書を作る・直す'; Tool = 'New-DesignDocument.ps1'; Set = 'AddSheet'
             Summary = '一覧の 1 行ごとに、雛形のシートをコピーして、ブックにシートを足します。最初は「試しに実行」で確かめてください。'
             Image = 'new-designdocument-addsheet.png'
-            Main = @('Book', 'TemplateSheet', 'List', 'SheetName')
-            Labels = @{ Book = 'シートを足すブック'; TemplateSheet = '雛形のシートの名前'; List = '一覧'; SheetName = '足すシートの名前' }
+            Main = @('Book', 'TemplateSheet', 'List', 'SheetName', 'BackupDir')
+            Labels = @{ Book = 'シートを足すブック'; TemplateSheet = '雛形のシートの名前'; List = '一覧'; SheetName = '足すシートの名前'; BackupDir = '書き換える前のファイルの保存先' }
             Notes = @{
                 Book = '雛形のシートが入っているブックです。このブックを書き換えます。'
                 TemplateSheet = 'コピーするシートの名前です。埋めたいところに {{テーブルID}} のように書いておきます。非表示のシートでもかまいません。'
                 List = 'テーブル一覧などの Excel か CSV です。{{ }} の中と同じ見出しの列を読みます。'
                 SheetName = '例: {{テーブルID}}。一覧の見出しを {{ }} で囲んで入れます。'
+                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えても、そこから元に戻せます。'
             }
             Open = @('Book'); WhatIf = $true; Confirm = 'ブックにシートを足して上書きします。よろしいですか？'; Keywords = '雛形 シート'
         }
@@ -235,9 +236,10 @@
                 Path = 'フォルダも入れられます。いくつでも入れられます。'; CompareWith = '前の版のファイルかフォルダを入れると、変わったところを調べて、改訂内容を自動で書きます。'
                 Description = '「前の版」を入れないときは、必ず入れます。'; Version = '空欄なら、1 つ上げます（1.0 → 1.1）。'
             }
-            Fixed = @{ Bump = $true }; Hide = @('Bump'); WhatIf = $true; Confirm = '設計書の表紙・改訂履歴・ファイル名を書き換えます。よろしいですか？'; Keywords = '版数 改訂履歴 差分 改訂内容 指定'
+            Fixed = @{ Bump = $true }; Hide = @('Bump'); WhatIf = $true; Confirm = '設計書の版を上げます。名前に版数があれば新しい名前で保存し（前の版も残ります）、無ければ上書きします。よろしいですか？'; Keywords = '版数 改訂履歴 差分 改訂内容 指定'
             Details = @{
                 Section = '改訂箇所', '改訂履歴の「改訂箇所」に書く文字です。空欄なら「全体」と書きます。'
+                BackupDir = '書き換える前のファイルの保存先', '名前に版数が無い設計書を上書きするときに使います。空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。'
             }
         }
         @{
