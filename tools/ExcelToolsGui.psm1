@@ -644,6 +644,134 @@ function Get-GuiValuesToSave {
     return $keep
 }
 
+# ---------------------------------------------------------------- 問い合わせ用の内容（「問い合わせ用にコピー」）
+
+
+$script:GuiHint = '左で、やりたいことを選んでください。ファイルやフォルダは、エクスプローラーからこの画面にドラッグ＆ドロップでも入れられます。'
+
+function Get-GuiToolsVersion {
+    #     ツールの版（いちばん新しいスクリプトの更新日時と、中身から作った 8 桁の目印）。同じ版なら、どの PC でも同じ目印になる
+    param([string] $ToolsDir = $PSScriptRoot)
+    $root = (Get-Item -LiteralPath $ToolsDir).FullName.TrimEnd('\', '/')
+    $files = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $root -Recurse -File)) {
+        if (@('.ps1', '.psm1', '.psd1', '.cmd') -contains $f.Extension) { $files[$f.FullName.Substring($root.Length + 1).Replace('\', '/')] = $f }
+    }
+    if ($files.Count -eq 0) { return '分かりません' }
+    # 並べ方が地域の設定で変わらないようにする
+    $names = [string[]]@($files.Keys)
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $newest = [datetime]::MinValue
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($name in $names) {
+            if ($files[$name].LastWriteTime -gt $newest) { $newest = $files[$name].LastWriteTime }
+            foreach ($bytes in @(, [System.Text.Encoding]::UTF8.GetBytes($name + "`n")) + @(, [System.IO.File]::ReadAllBytes($files[$name].FullName))) { [void]$sha.TransformBlock($bytes, 0, $bytes.Length, $null, 0) }
+        }
+        [void]$sha.TransformFinalBlock((New-Object byte[] 0), 0, 0)
+        $mark = -join ($sha.Hash | Select-Object -First 4 | ForEach-Object { $_.ToString('x2') })
+    }
+    finally { $sha.Dispose() }
+    return ('{0}（{1}）' -f $newest.ToString('yyyy/MM/dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture), $mark)
+}
+
+function Get-GuiInstallText {
+    #     ツールの置き場所。Install-ExcelTools.ps1 で入れたものなら、配布元と、更新を最後に確かめた日時も書く（配布元は見に行かない）
+    param([string] $ToolsDir = $PSScriptRoot)
+    $path = Join-Path (Split-Path -Parent $ToolsDir) 'install.json'
+    if (-not (Test-Path -LiteralPath $path)) { return ('フォルダから直接（{0}）' -f $ToolsDir) }
+    try { $info = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return ('この PC に入れたもの（install.json を読めません: {0}）' -f $path) }
+    # PowerShell 7 の ConvertFrom-Json は、日時の文字を日時にする
+    $checked = [datetime]::MinValue
+    if ($info.LastCheck -is [datetime]) { $checked = $info.LastCheck }
+    elseif ($info.LastCheck) { try { $checked = [datetime]::ParseExact([string]$info.LastCheck, 'yyyy-MM-ddTHH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture) } catch { } }
+    $text = 'この PC に入れたもの（配布元: {0}' -f $info.Source
+    if ($checked -gt [datetime]::MinValue) { $text += '、更新を確かめた日時: {0}' -f $checked.ToString('yyyy/MM/dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture) }
+    if (-not $info.Fingerprint) { $text += '、写せていないファイルあり' }
+    return ($text + '）')
+}
+
+function Get-GuiEnvironmentText {
+    #     Windows・PowerShell・Excel の版
+    $excel = 'Excel は見つかりません'
+    if ($script:IsWindowsOs) {
+        foreach ($hive in 'HKCU', 'HKLM') {
+            try {
+                $exe = (Get-ItemProperty -LiteralPath ('{0}:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\excel.exe' -f $hive) -ErrorAction Stop).'(default)'
+                $excel = 'Excel ' + (Get-Item -LiteralPath $exe.Trim('"') -ErrorAction Stop).VersionInfo.ProductVersion
+                break
+            }
+            catch { }
+        }
+    }
+    return ('{0} / PowerShell {1} / {2}' -f [Environment]::OSVersion.VersionString, $PSVersionTable.PSVersion, $excel)
+}
+
+function Format-GuiInputLines {
+    #     入力欄に入れた内容（「・欄の名前: 値」。空の欄は書かない）。最初からチェックの付いている欄は、外したときだけ書く
+    param($Fields, $Values)
+    foreach ($f in $Fields) {
+        $v = $Values[$f.Name]
+        if ($f.Kind -eq 'Switch') {
+            if ($v -and -not $f.Default) { '・{0}: チェックあり' -f $f.Label }
+            elseif (-not $v -and $f.Default) { '・{0}: チェックなし' -f $f.Label }
+            continue
+        }
+        if (Test-GuiEmpty $v) { continue }
+        $items = @($v | Where-Object { -not (Test-GuiEmpty $_) } | ForEach-Object { if ($_ -is [datetime]) { $_.ToString('yyyy/MM/dd', [System.Globalization.CultureInfo]::InvariantCulture) } else { ([string]$_).Trim() } })
+        $text = @($items | Select-Object -First 5) -join '、'
+        if ($text.Length -gt 500) { $text = $text.Substring(0, 500) + '…' }
+        if ($items.Count -gt 5) { $text += '、ほか {0} 件' -f ($items.Count - 5) }
+        '・{0}: {1}' -f $f.Label, $text
+    }
+}
+
+function Select-GuiLogTail {
+    #     記録の欄の文字から、最後の実行の分（Header の行から後ろ。無ければ全部）を取り出す。
+    #     長いときは後ろを残す（エラーは最後に出るため）。1 行目（処理の名前）は残す
+    param([string] $Text, [string] $Header, [int] $MaxLines = 80, [int] $MaxLength = 6000)
+    $lines = @($Text -split '\r?\n' | Where-Object { $_ -ne $script:GuiHint } | ForEach-Object { $l = $_.TrimEnd(); if ($l.Length -gt 300) { $l = $l.Substring(0, 300) + '…' }; $l })
+    $start = 0
+    if ($Header) { for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ($lines[$i] -eq $Header) { $start = $i; break } } }
+    $end = $lines.Count - 1
+    while ($end -ge $start -and -not $lines[$end]) { $end-- }
+    while ($start -le $end -and -not $lines[$start]) { $start++ }
+    if ($end -lt $start) { return '' }
+    $length = $lines[$start].Length
+    $from = $end + 1
+    while ($from - 1 -gt $start -and $end - $from + 2 -lt $MaxLines -and $length + $lines[$from - 1].Length + 1 -le $MaxLength) { $from--; $length += $lines[$from].Length + 1 }
+    $out = @($lines[$start])
+    if ($from - $start -gt 1) { $out += '（途中の {0} 行は省きました）' -f ($from - $start - 1) }
+    if ($from -le $end) { $out += $lines[$from..$end] }
+    return ($out -join "`r`n")
+}
+
+function Format-GuiSupportText {
+    #     問い合わせ用の内容。Info: Label・Id・LastRun・Errors・Version・Install・Environment・Time・Inputs・Log
+    param($Info)
+    $out = New-Object System.Collections.Generic.List[string]
+    $out.Add('【Excel ツールの問い合わせ】')
+    $out.Add('困っていること: （ここに書いてください）')
+    $out.Add('')
+    $out.Add(('選んでいる処理: {0}（{1}）' -f $Info.Label, $Info.Id))
+    $out.Add('最後の実行: {0}' -f $Info.LastRun)
+    foreach ($e in @($Info.Errors)) { if ($e) { $out.Add('入力の誤り: {0}' -f $e) } }
+    $out.Add('')
+    $out.Add('入れた内容:')
+    $inputs = @($Info.Inputs | Where-Object { $_ })
+    if ($inputs.Count -eq 0) { $inputs = @('（空のまま）') }
+    foreach ($l in $inputs) { $out.Add($l) }
+    $out.Add('')
+    $out.Add('ツールの版: {0}' -f $Info.Version)
+    $out.Add('置き場所: {0}' -f $Info.Install)
+    $out.Add('PC: {0}' -f $Info.Environment)
+    $out.Add('コピーした日時: {0}' -f $Info.Time.ToString('yyyy/MM/dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture))
+    $out.Add('')
+    $out.Add('記録:')
+    if ($Info.Log) { $out.Add($Info.Log) } else { $out.Add('（ありません）') }
+    return ($out -join "`r`n")
+}
+
 # ---------------------------------------------------------------- 画面（Windows Forms。Windows でだけ使う）
 #     画面の状態は $script:Gui に置く（イベントの処理はこのモジュールの中で動くので、$script: で同じものを見る）
 
@@ -659,7 +787,7 @@ function New-GuiWindow {
     $s = @{
         Catalog = (Get-GuiCatalog @catalogArgs); SettingsPath = $SettingsPath; Settings = (Read-GuiSettings $SettingsPath)
         InitialPaths = @($Path | Where-Object { $_ }); Bindings = (New-Object System.Collections.Generic.List[object]); WrapLabels = (New-Object System.Collections.Generic.List[object])
-        Entry = $null; Run = $null; RunArguments = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastConsoleScript = $null; AutoOutputs = @{}
+        Entry = $null; Run = $null; RunArguments = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastConsoleScript = $null; AutoOutputs = @{}; LastRun = $null; LastSupport = ''
         Quiet = [bool]$Quiet; QuietAnswer = $true; CanDrop = ([System.Threading.Thread]::CurrentThread.GetApartmentState() -eq [System.Threading.ApartmentState]::STA)
     }
     $script:Gui = $s
@@ -715,6 +843,8 @@ function New-GuiWindow {
     $right = New-Object System.Windows.Forms.TableLayoutPanel
     $right.Dock = [System.Windows.Forms.DockStyle]::Fill
     $right.ColumnCount = 1
+    # 幅を決めておかないと、窓を小さくしたときに中身の幅のまま残り、右端が切れる
+    [void]$right.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
     $right.RowCount = 7
     $right.Padding = New-Object System.Windows.Forms.Padding(8, 4, 8, 4)
     foreach ($style in @('AutoSize', 'AutoSize', 'Percent', 'AutoSize', 'AutoSize', 'Absolute', 'AutoSize')) {
@@ -732,10 +862,11 @@ function New-GuiWindow {
     $s.Title = $title
     $summary = New-Object System.Windows.Forms.Label
     $summary.AutoSize = $true
+    # 右側の幅いっぱいに置き、入らなければ折り返す
+    $summary.Dock = [System.Windows.Forms.DockStyle]::Fill
     $summary.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
     $right.Controls.Add($summary, 0, 1)
     $s.Summary = $summary
-    $s.WrapLabels.Add($summary)
 
     $host1 = New-Object System.Windows.Forms.Panel
     $host1.Dock = [System.Windows.Forms.DockStyle]::Fill
@@ -806,10 +937,12 @@ function New-GuiWindow {
     $s.FolderButton = New-GuiButton '保存先のフォルダを開く'
     $s.OpenButton.Enabled = $false
     $s.FolderButton.Enabled = $false
+    $s.SupportButton = New-GuiButton '問い合わせ用にコピー'
+    $s.ToolTip.SetToolTip($s.SupportButton, '選んだ処理・入れた内容・ツールの版・記録（エラーの文も）をまとめて写します。Teams やメールに貼り付けて送れます')
     $s.ResultLabel = New-Object System.Windows.Forms.Label
     $s.ResultLabel.AutoSize = $true
     $s.ResultLabel.Margin = New-Object System.Windows.Forms.Padding(6, 8, 0, 0)
-    foreach ($c in @($s.OpenButton, $s.FolderButton, $s.ResultLabel)) { $resultRow.Controls.Add($c) }
+    foreach ($c in @($s.OpenButton, $s.FolderButton, $s.SupportButton, $s.ResultLabel)) { $resultRow.Controls.Add($c) }
 
     $s.Timer = New-Object System.Windows.Forms.Timer
     $s.Timer.Interval = 200
@@ -833,6 +966,7 @@ function New-GuiWindow {
     $s.ImageButton.Add_Click({ Invoke-GuiSafe { Show-GuiToolHelp -Image } })
     $s.HelpButton.Add_Click({ Invoke-GuiSafe { Show-GuiToolHelp } })
     $s.CopyButton.Add_Click({ Invoke-GuiSafe { Copy-GuiCommand } })
+    $s.SupportButton.Add_Click({ Invoke-GuiSafe { Copy-GuiSupport } })
     $host1.Add_Resize({ Update-GuiWrap })
     $form.Add_Load({ $d = 300; if ($script:Gui.Settings.Splitter -ge 150) { $d = $script:Gui.Settings.Splitter }; try { $script:Gui.Split.SplitterDistance = $d } catch { } })
     $form.Add_FormClosing({ Close-GuiWindow $_ })
@@ -841,7 +975,7 @@ function New-GuiWindow {
         foreach ($c in @($form, $host1, $table, $log, $tree)) { Enable-GuiDrop $c $null }
     }
 
-    Write-GuiLog '左で、やりたいことを選んでください。ファイルやフォルダは、エクスプローラーからこの画面にドラッグ＆ドロップでも入れられます。' 'Gray'
+    Write-GuiLog $script:GuiHint 'Gray'
     Update-GuiTree ''
     $first = $Tool
     if (-not $first) { $first = $s.Settings.LastTool }
@@ -1002,6 +1136,7 @@ function Select-GuiTool {
     if ($s.Entry -and $s.Entry.Id -eq $entry.Id -and $s.Bindings.Count -gt 0) { return }
     if ($s.Entry) { Save-GuiCurrentValues }
     $s.Entry = $entry
+    $s.LastErrors = @()
     $s.Title.Text = $entry.Label
     $s.Summary.Text = $entry.Summary
     $fields = Get-GuiFields $entry
@@ -1014,7 +1149,7 @@ function Select-GuiTool {
         $table.RowStyles.Clear()
         $table.RowCount = 0
         $s.Bindings.Clear()
-        for ($i = $s.WrapLabels.Count - 1; $i -ge 1; $i--) { $s.WrapLabels.RemoveAt($i) }
+        $s.WrapLabels.Clear()
         $advancedHeader = $null
         foreach ($f in $fields) {
             if (-not $f.Main -and -not $advancedHeader) {
@@ -1293,13 +1428,10 @@ function Update-GuiAdvanced {
 }
 
 function Update-GuiWrap {
-    #     説明の文を、右側の幅で折り返す
+    #     入力欄の説明の文を、右側の幅で折り返す
     $s = $script:Gui
     $w = [Math]::Max(200, $s.FieldsHost.ClientSize.Width - 290)
-    foreach ($l in $s.WrapLabels) {
-        if ($l -eq $s.Summary) { $l.MaximumSize = New-Object System.Drawing.Size(([Math]::Max(300, $s.FieldsHost.ClientSize.Width - 10)), 0) }
-        else { $l.MaximumSize = New-Object System.Drawing.Size($w, 0) }
-    }
+    foreach ($l in $s.WrapLabels) { $l.MaximumSize = New-Object System.Drawing.Size($w, 0) }
     # 欄を出し入れしたり折り返したりして変わった高さを、スクロールの範囲に入れる（入れ直さないと、いちばん下の欄までスクロールできないことがある）
     $s.FieldsHost.PerformLayout()
 }
@@ -1522,7 +1654,8 @@ function Invoke-GuiRun {
     Write-GuiLog ''
     $mode = ''
     if ($whatIf) { $mode = '（試しに実行。ファイルは書き換えません）' }
-    Write-GuiLog ('■ {0}{1}　{2}' -f $entry.Label, $mode, (Format-GuiTime (Get-Date))) 'Blue'
+    $s.LastRun = @{ Header = ('■ {0}{1}　{2}' -f $entry.Label, $mode, (Format-GuiTime (Get-Date))); State = '実行中' }
+    Write-GuiLog $s.LastRun.Header 'Blue'
     Write-GuiLog (Format-GuiCommandLine $entry.ToolPath $arguments) 'Gray'
     if ($entry.Console) {
         $consoleScript = New-GuiConsoleScript $entry.ToolPath $arguments $entry.Label
@@ -1532,6 +1665,7 @@ function Invoke-GuiRun {
             $exe = (Get-Process -Id $PID).Path
             Start-Process -FilePath $exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $consoleScript))
         }
+        $s.LastRun.State = 'PowerShell の画面で実行（その画面に出た文字は、ここには入りません）'
         Set-GuiResult $entry $arguments
         $s.RecentChanged = $false
         Update-GuiTree $s.Find.Text
@@ -1576,7 +1710,8 @@ function Update-GuiRun {
         $s.Timer.Stop()
         $s.Run = $null
         Set-GuiRunning $false
-        Write-GuiLog ('エラー: ' + $_.Exception.Message) 'Red'
+        $s.LastRun.State = 'エラー: ' + $_.Exception.Message
+        Write-GuiLog $s.LastRun.State 'Red'
         return
     }
     foreach ($m in $r.Messages) { Write-GuiLog $m.Text $m.Color -NoNewLine:$m.NoNewLine }
@@ -1606,12 +1741,14 @@ function Update-GuiRun {
         Write-GuiLog $r.Summary.Text
     }
     if ($r.Succeeded) {
-        Write-GuiLog ('終わりました（{0:N1} 秒）' -f $r.Seconds) 'Green'
+        $s.LastRun.State = '終わりました（{0:N1} 秒）' -f $r.Seconds
+        Write-GuiLog $s.LastRun.State 'Green'
         $s.Status.Text = '終わりました'
         Set-GuiResult $s.Entry $s.RunArguments $s.RunStarted
         if ($s.ResultPath -and $s.OpenResult.Checked -and -not $s.Quiet) { Open-GuiPath $s.ResultPath }
     }
     else {
+        $s.LastRun.State = $r.Error
         Write-GuiLog $r.Error 'Red'
         $s.Status.Text = $r.Error
         if ($r.Summary) {
@@ -1704,6 +1841,28 @@ function Copy-GuiCommand {
     try { [System.Windows.Forms.Clipboard]::SetText($text); Write-GuiLog 'コマンドをクリップボードに写しました:' 'Gray' }
     catch { Write-GuiLog 'クリップボードに写せませんでした。次のコマンドを写してください:' 'DarkYellow' }
     Write-GuiLog $text
+}
+
+function Copy-GuiSupport {
+    #     問い合わせに要ること（選んだ処理・入れた内容・ツールの版・記録）をまとめて、クリップボードに写す
+    $s = $script:Gui
+    $values = @{}
+    foreach ($b in $s.Bindings) { $values[$b.Field.Name] = Get-GuiControlValue $b }
+    $last = 'まだ実行していません'
+    $header = ''
+    if ($s.LastRun) { $header = $s.LastRun.Header; $last = '{0} → {1}' -f $header.Substring(2), $s.LastRun.State }
+    $inputs = @(Format-GuiInputLines @($s.Bindings | ForEach-Object { $_.Field }) $values)
+    if ($s.WhatIfShown) { $inputs += '・試しに実行: ' + $(if ($s.WhatIf.Checked) { 'チェックあり' } else { 'チェックなし' }) }
+    $s.LastSupport = Format-GuiSupportText @{
+        Label = $s.Entry.Label; Id = $s.Entry.Id; LastRun = $last; Errors = $s.LastErrors; Inputs = $inputs; Log = (Select-GuiLogTail $s.Log.Text $header)
+        Version = (Get-GuiToolsVersion); Install = (Get-GuiInstallText); Environment = (Get-GuiEnvironmentText); Time = (Get-Date)
+    }
+    # ほかのアプリがクリップボードを使っている間は写せないので、少し待ってくり返す
+    try { [System.Windows.Forms.Clipboard]::SetDataObject($s.LastSupport, $true, 10, 100) }
+    catch { throw 'クリップボードに写せませんでした。少し待ってから、もう一度押してください' }
+    $text = "コピーしました。Teams やメールに貼り付け、「困っていること」を書いて送ってください。`n`nファイルの場所や、入れた文字・記録に出た文字（設計書の文など）も入っています。送る前に、見せてよい内容かを確かめてください。"
+    if ($s.Entry.Console) { $text += "`n`nPowerShell の画面に文字が出ていれば、その画面の写真も一緒に送ってください。" }
+    [void](Show-GuiMessage $text)
 }
 
 function New-GuiPicture {

@@ -452,6 +452,11 @@ Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行する
         Assert-True $s.OpenButton.Enabled '結果を開く'
         Assert-Equal '最近使ったもの|文字を探す（検索）' ('{0}|{1}' -f $s.Tree.Nodes[0].Text, $s.Tree.Nodes[0].Nodes[0].Text) '実行した処理は一覧の先頭の「最近使ったもの」に出る'
 
+        # 問い合わせ用にコピー: 入れた内容と、最後の実行の記録が入る
+        Copy-GuiSupport
+        foreach ($p in '選んでいる処理: 文字を探す（検索）', '最後の実行: 文字を探す（検索）.+ → 終わりました', '・探す文字: TODO', 'ツールの版: \d{4}/', '記録:\r\n■ 文字を探す（検索）[\s\S]+件ヒット') { Assert-Match $s.LastSupport $p }
+        if ($s.CanDrop) { Assert-Equal $s.LastSupport ([System.Windows.Forms.Clipboard]::GetText()) 'クリップボード' }
+
         # 結果の保存先は空欄でよいので、ツールでは必ず要る引数でも、必ず入れる印を付けない
         Select-GuiTool 'Merge'
         Assert-Equal @('まとめるファイル・フォルダ *', 'まとめたブックの保存先') @($s.Bindings | Where-Object { @('Path', 'OutXlsx') -contains $_.Field.Name } | ForEach-Object { $_.Rows[0].Text })
@@ -461,6 +466,8 @@ Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行する
         Invoke-GuiRun
         Assert-Equal @('「旧（変更前）のファイル・フォルダ」を入れてください', '「新（変更後）のファイル・フォルダ」を入れてください') $s.LastErrors
         Assert-True ($null -eq $s.Run) '実行していない'
+        Copy-GuiSupport
+        Assert-Match $s.LastSupport '入力の誤り: 「旧（変更前）のファイル・フォルダ」を入れてください'
         Assert-Equal 'MistyRose|Window' ('{0}|{1}' -f $s.Bindings[0].Input.BackColor.Name, $s.Bindings[2].Input.BackColor.Name) '誤りのある欄の色を変える'
         Assert-Equal '' $s.Bindings[2].Input.Text '誤りがあるときは、結果の欄に既定の保存先を入れない'
 
@@ -542,7 +549,57 @@ Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行する
     finally { $form.Dispose() }
 }
 
-Test-Case 'Start-ExcelTools: どの処理でも、詳細な設定を出しても、いちばん下の欄までスクロールできる' -WindowsOnly {
+Test-Case 'Start-ExcelTools: 問い合わせ用の内容に、処理・入れた内容・ツールの版・最後の実行の記録をまとめる' {
+    # 入れた内容: 空の欄は書かず、最初からチェックの付いた欄は外したときだけ書く。多いファイルは 5 つまで
+    $entry = Get-TestEntry 'Search'
+    $lines = @(Format-GuiInputLines (Get-GuiFields $entry) @{ Pattern = ' 顧客コード '; Path = @(1..7 | ForEach-Object { "D:\設計書\$_.xlsx" }); SimpleMatch = $false; IncludeWord = $true; OutXlsx = ''; CaseSensitive = $true; NoRecurse = $false; In = @() })
+    Assert-Equal @('・探す文字: 顧客コード', '・探すファイル・フォルダ: D:\設計書\1.xlsx、D:\設計書\2.xlsx、D:\設計書\3.xlsx、D:\設計書\4.xlsx、D:\設計書\5.xlsx、ほか 2 件',
+        '・入れた文字をそのまま探す: チェックなし', '・大文字と小文字を区別する: チェックあり') $lines
+    $date = [pscustomobject]@{ Name = 'AsOf'; Label = '基準日'; Kind = 'Date'; Default = $null }
+    Assert-Equal @('・基準日: 2026/12/01') @(Format-GuiInputLines @($date) @{ AsOf = [datetime]'2026-12-01' }) '日付'
+
+    # 記録: 最後の実行の分だけ。ツールが出した「■」の行では切らない。長いときは 1 行目と後ろを残す
+    $head = '■ 文字を探す（検索）　10:01:00'
+    $log = "$head`n前の実行`n`n$head`n& 'x'`n■ ツールの見出し`n" + ((1..200 | ForEach-Object { "行 $_" }) -join "`n") + "`nエラー: 開けません`n`n"
+    Assert-Equal @($head, '（途中の 200 行は省きました）', '行 199', '行 200', 'エラー: 開けません') @((Select-GuiLogTail $log $head -MaxLines 4) -split '\r?\n')
+    Assert-Equal @($head, "& 'x'", '■ ツールの見出し', '行 1') @(@((Select-GuiLogTail $log $head -MaxLines 500) -split '\r?\n') | Select-Object -First 4)
+    Assert-True ((Select-GuiLogTail $log $head -MaxLength 100).Length -le 140) '長さ'
+    Assert-Match (Select-GuiLogTail (('あ' * 5000) + "`nエラー: 止まりました")) '^あ{300}…\r\nエラー: 止まりました$'
+    Assert-Equal '' (Select-GuiLogTail "`n`n")
+
+    # 版: 中身が同じなら、置き場所が違っても同じ目印。スクリプトが変わると変わり、結果などのほかのファイルでは変わらない
+    $dir = New-TestDir
+    foreach ($d in 'a', 'b') {
+        $tools = Join-Path (Join-Path $dir $d) 'tools'
+        New-Item -ItemType Directory -Force (Join-Path $tools 'gui') | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $tools 'x.ps1'), 'x')
+        [System.IO.File]::WriteAllText((Join-Path $tools 'gui/一覧.psd1'), '@{}')
+        foreach ($f in 'x.ps1', 'gui/一覧.psd1') { (Get-Item -LiteralPath (Join-Path $tools $f)).LastWriteTime = [datetime]'2026-12-01 09:05' }
+    }
+    $a = Join-Path $dir 'a/tools'; $b = Join-Path $dir 'b/tools'
+    $version = Get-GuiToolsVersion $a
+    Assert-Match $version '^2026/12/01 09:05（[0-9a-f]{8}）$'
+    [System.IO.File]::WriteAllText((Join-Path $b 'メモ.csv'), 'y')
+    Assert-Equal $version (Get-GuiToolsVersion $b)
+    [System.IO.File]::WriteAllText((Join-Path $b 'x.ps1'), 'y')
+    (Get-Item -LiteralPath (Join-Path $b 'x.ps1')).LastWriteTime = [datetime]'2026-12-02 10:00'
+    Assert-Match (Get-GuiToolsVersion $b) '^2026/12/02 10:00（'
+    Assert-True ((Get-GuiToolsVersion $b).Substring(16) -ne $version.Substring(16)) '中身が変わると、目印も変わる'
+    Assert-Match (Get-GuiToolsVersion) '^\d{4}/\d\d/\d\d \d\d:\d\d（[0-9a-f]{8}）$'
+
+    # 置き場所: 入れたものなら配布元と、更新を確かめた日時（配布元には触らない）
+    Assert-Equal ('フォルダから直接（{0}）' -f $a) (Get-GuiInstallText $a)
+    $json = Join-Path $dir 'a/install.json'
+    [System.IO.File]::WriteAllText($json, '{"Source":"\\\\server\\share\\tools","Fingerprint":"abc","LastCheck":"2026-12-20T08:30:00"}')
+    Assert-Equal 'この PC に入れたもの（配布元: \\server\share\tools、更新を確かめた日時: 2026/12/20 08:30）' (Get-GuiInstallText $a)
+    [System.IO.File]::WriteAllText($json, '{"Source":"\\\\server\\share\\tools","Fingerprint":"","LastCheck":"0001-01-01T00:00:00"}')
+    Assert-Equal 'この PC に入れたもの（配布元: \\server\share\tools、写せていないファイルあり）' (Get-GuiInstallText $a)
+
+    $text = Format-GuiSupportText @{ Label = '文字を探す（検索）'; Id = 'Search'; LastRun = 'まだ実行していません'; Errors = @('「探す文字」を入れてください'); Inputs = @(); Version = $version; Install = '場所'; Environment = (Get-GuiEnvironmentText); Time = [datetime]'2026-12-23 17:05'; Log = '' }
+    foreach ($p in '選んでいる処理: 文字を探す（検索）（Search）', '最後の実行: まだ実行していません', '入力の誤り: 「探す文字」を入れてください', '（空のまま）', "ツールの版: $version", 'PowerShell \d', 'コピーした日時: 2026/12/23 17:05', '（ありません）') { Assert-Match $text $p }
+}
+
+Test-Case 'Start-ExcelTools: どの処理でも、詳細な設定を出しても、いちばん下の欄までスクロールできる。窓を小さくしても右端が切れない' -WindowsOnly {
     $form = New-GuiWindow -SettingsPath (Join-Path (New-TestDir) '画面の設定.json') -Tool 'Search' -Quiet
     try {
         $form.Show()
@@ -560,6 +617,18 @@ Test-Case 'Start-ExcelTools: どの処理でも、詳細な設定を出しても
             }
         }
         Assert-Equal '' ($short -join ' / ')
+
+        # 説明の長い処理を選んだまま、窓を大きいところからいちばん小さくする
+        $s.ShowAdvanced.Checked = $false
+        Select-GuiTool 'Search'
+        $form.Size = New-Object System.Drawing.Size(1180, 860)
+        [System.Windows.Forms.Application]::DoEvents()
+        $form.Size = $form.MinimumSize
+        [System.Windows.Forms.Application]::DoEvents()
+        $width = $s.Split.Panel2.ClientSize.Width
+        $need = [System.Windows.Forms.TextRenderer]::MeasureText($s.Summary.Text, $s.Summary.Font, (New-Object System.Drawing.Size($s.Summary.Width, 0)), [System.Windows.Forms.TextFormatFlags]::WordBreak).Height
+        Assert-True ($s.Summary.Right -le $width -and $s.Summary.Height -ge $need) ('処理の説明 {0} / 要る高さ {1}・幅 {2}' -f $s.Summary.Bounds, $need, $width)
+        Assert-True ($s.FieldsHost.Right -le $width) ('入力欄の右端 {0} / 幅 {1}' -f $s.FieldsHost.Right, $width)
     }
     finally { $form.Dispose() }
 }
