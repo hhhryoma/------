@@ -95,6 +95,18 @@ Test-Case 'New-IntegrationTestDraft: 帳票・バッチ・受信の IF と、論
     Assert-Throws { & $IntegrationDraft $dir -OutXlsx $out -Force -Target 'ZZZ' 6>$null 3>$null } 'に合う画面・帳票・バッチ・IF がありません: ZZZ'
 }
 
+Test-Case 'New-IntegrationTestDraft: 使用テーブルを右の欄に書いた帳票と、1 つのブックの送信・受信の IF を読む' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '帳票設計書_RPT001.xlsx') ([ordered]@{ '帳票概要' = @(@('帳票ID', 'RPT001', '帳票名', '受注伝票'), @('使用テーブル', 'T_ORDER(R)、T_LOG(C)', '備考', 'なし'), @('出力', 'PDF', '', '')) })
+    New-SheetsBook (Join-Path $dir 'IF定義書.xlsx') ([ordered]@{
+            '受注受信' = @(@('IF ID', 'IF001', 'IF名', '受注データ'), @('連携区分', '受信'), @(), @('項目名', '桁数', '登録先'), @('受注番号', '12', 'T_ORDER.ORDER_NO'))
+            '実績送信' = @(@('IF ID', 'IF002', 'IF名', '実績データ'), @('連携区分', '送信'), @(), @('項目名', '桁数', '設定元'), @('受注番号', '12', 'T_ORDER.ORDER_NO')) })
+    $cases = @(& $IntegrationDraft $dir -OutXlsx (Join-Path (New-TestDir) 'IT.xlsx') 6>$null)
+    Assert-Equal @('受注データ（IF001） → 受注伝票（RPT001）: T_ORDER', '受注データ（IF001） → 実績データ（IF002）: T_ORDER') @($cases | Where-Object { $_.Viewpoint -eq 'データのつながり' } | ForEach-Object { $_.Content } | Sort-Object)
+    Assert-Equal 1 @($cases | Where-Object { $_.Content -eq '受注データ（IF001）: 受信したデータを取り込む' }).Count
+    Assert-Equal 1 @($cases | Where-Object { $_.Content -eq '実績データ（IF002）: 対象のデータを送信する' }).Count
+}
+
 Test-Case 'New-IntegrationTestDraft: 設計書が無いときと、拡張子の誤りを知らせる・Get-Help でヘルプが表示される' {
     $dir = New-TestDir
     New-SheetsBook (Join-Path $dir 'メモ.xlsx') ([ordered]@{ 'メモ' = @(, @('a', 'b')) })

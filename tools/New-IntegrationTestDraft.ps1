@@ -129,7 +129,7 @@ foreach ($book in $books.Values) {
         $node = $found[$sheetName]
         if (-not $node -and $only.Count -eq 1) { $node = $nodes[$only[0]] }
         if (-not $node) { continue }
-        $node.Sheets.Add([pscustomobject]@{ File = $book.File; Path = $book.Path; Sheet = $sheetName; Grid = $book.Sheets[$sheetName]; Book = $book })
+        $node.Sheets.Add([pscustomobject]@{ File = $book.File; Path = $book.Path; Sheet = $sheetName; Grid = $book.Sheets[$sheetName] })
         foreach ($r in (Get-RequirementIds $book.Sheets[$sheetName])) { if (-not $node.Requirements.Contains($r)) { $node.Requirements.Add($r) } }
     }
 }
@@ -151,18 +151,22 @@ foreach ($ev in $design.Events) {
 foreach ($node in @($nodes.Values | Where-Object { $_.Kind -ne '画面' })) {
     $uses = [ordered]@{}
     $place = $null
-    if ($node.Kind -eq 'IF') { $node.Direction = Get-IfDirection $node.Sheets[0].Book }
+    if ($node.Kind -eq 'IF') {
+        # 1 つのブックに IF がいくつもあるときのために、その IF のシートだけで向きを決める
+        $own = [ordered]@{}
+        foreach ($s in $node.Sheets) { $own[$s.Path + '|' + $s.Sheet] = $s.Grid }
+        $node.Direction = Get-IfDirection ([pscustomobject]@{ Sheets = $own })
+    }
     foreach ($s in $node.Sheets) {
         if (-not $place) { $place = [pscustomobject]@{ File = $s.File; Path = $s.Path; Sheet = $s.Sheet; Row = $s.Grid.Rows[0] } }
         $default = $(if ($node.Direction -eq '受信') { 'C' } else { 'R' })
-        $tableCell = Find-LabelCell $s.Grid '使用テーブル'
-        $asTable = $false
-        foreach ($t in (Find-DesignTables $s.Grid @('使用テーブル'))) {
-            if ($t.ColumnOf.Count -lt 3) { continue }
-            $asTable = $true
-            foreach ($dr in $t.Rows) { [void]@(Add-Uses $uses ([string]$dr.Cells[$t.ColumnOf['使用テーブル']]) $default) }
+        # 「使用テーブル | T_ORDER(R)」のように右に値を書いたものと、使用テーブルの列のある表
+        $beside = Find-LabelCell $s.Grid '使用テーブル'
+        $value = $(if ($beside) { $beside.Value.Normalize($nfkc) } else { '' })
+        if ($useRx.IsMatch($value) -or $bareRx.IsMatch($value)) { [void]@(Add-Uses $uses $value $default) }
+        else {
+            foreach ($t in (Find-DesignTables $s.Grid @('使用テーブル'))) { foreach ($dr in $t.Rows) { [void]@(Add-Uses $uses ([string]$dr.Cells[$t.ColumnOf['使用テーブル']]) $default) } }
         }
-        if ($tableCell -and -not $asTable) { [void]@(Add-Uses $uses $tableCell.Value $default) }
         if ($node.Kind -eq 'IF') {
             foreach ($t in (Find-DesignTables $s.Grid @('項目名', '桁数') '項目名')) {
                 $from = @(@('設定元', '取得元', '登録先', '設定先', '格納先', '反映先', '対応項目') | Where-Object { $t.ColumnOf.ContainsKey($_) })[0]
