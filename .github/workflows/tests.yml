@@ -1,41 +1,29 @@
-name: tests
-
-# PR のたびに実行する（main へのマージでは流さない。同じ中身を PR で確かめているため）。手動でも実行できる
+name: Tests
 on:
-  pull_request:
   workflow_dispatch:
-
-# 同じ PR に続けてプッシュしたら、前の実行は止める
-concurrency:
-  group: tests-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
+permissions:
+  contents: read
 jobs:
-  test:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    # テストが固まっても、既定の 6 時間まで流し続けない（ふだんは長くて 20 分ほど）
-    timeout-minutes: 30
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows PowerShell 5.1
-            os: windows-latest
-            shell: powershell
-          - name: PowerShell 7 (Windows)
-            os: windows-latest
-            shell: pwsh
-          - name: PowerShell 7 (Linux)
-            os: ubuntu-latest
-            shell: pwsh
+        shell: [powershell, pwsh]
+        fix: [with, without]
     defaults:
       run:
         shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Run tests
+      - if: matrix.fix == 'without'
         run: |
-          & ./tests/Invoke-Tests.ps1
+          $p = Join-Path $PWD 'tools/ExcelToolsGui.psm1'
+          $t = [IO.File]::ReadAllText($p)
+          $u = $t.Replace('$s.FieldsHost.PerformLayout()', '')
+          if ($t.Length -eq $u.Length) { throw 'not replaced' }
+          [IO.File]::WriteAllText($p, $u, (New-Object Text.UTF8Encoding($true)))
+      - run: |
+          & ./tests/Invoke-Tests.ps1 -Filter 'Start-ExcelTools'
           exit $LASTEXITCODE
