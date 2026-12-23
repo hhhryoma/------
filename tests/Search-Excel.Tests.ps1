@@ -548,6 +548,41 @@ Test-Case 'Search-Excel: 一致しないセルを先に除いても、結果は 
     Assert-Equal @('番地なし!C2', '番地なし!B3') @(& $SearchExcel -Pattern '受注番号' -Path $path -SheetNamePattern '番地なし' 6>$null | ForEach-Object { $_.Location }) '番地の無いセル'
 }
 
+Test-Case 'Search-Excel: 図形・グラフの文字は、空白だけが別の部分に分かれていても、空白を含めて一致する（英数字と日本語が混ざると Excel が分ける）' {
+    $path = Join-Path (New-TestDir) '図形.xlsx'
+    New-SheetsBook $path ([ordered]@{ 'S' = @(@('項目'), @('値')) })
+    Add-TestDrawing $path @(@{ Kind = 'sp'; Name = '図1'; Text = 'X'; From = @(1, 1); To = @(4, 4) }, @{ Kind = 'sp'; Name = '図2'; Text = 'Y'; From = @(1, 6); To = @(4, 9) })
+    Edit-ZipText $path 'xl/drawings/drawing1.xml' { param($x) $x.Replace('<a:r><a:t>X</a:t></a:r>', '<a:r><a:t>Order</a:t></a:r><a:r><a:t> </a:t></a:r><a:r><a:t>一覧</a:t></a:r>').Replace('<a:t>Y</a:t>', '<a:t> </a:t>') }
+    Assert-Equal @('Order 一覧') @(Invoke-Search -Pattern 'Order 一覧' -Path $path -Target Shape -SimpleMatch | ForEach-Object { $_.Text })
+    Assert-Equal 0 (Invoke-Search -Pattern 'Order一覧' -Path $path -Target Shape -SimpleMatch).Count '空白の無い語には一致しない'
+    Assert-Equal @('図1') @(Invoke-Search -Pattern '[\s\S]' -Path $path -Target Shape | ForEach-Object { $_.Name }) '空白だけの図形は出さない'
+}
+
+Test-Case 'Search-Excel・Replace-Excel: 開けないフォルダがあれば、中のファイルを見ていないことを警告で知らせる' {
+    # 管理者（root）はどのフォルダも開けるので、確かめられない
+    if (-not $script:OnWindows -and (& id -u) -eq '0') { return }
+    $dir = New-TestDir
+    foreach ($n in '開ける', '開けない') {
+        New-Item -ItemType Directory -Path (Join-Path $dir $n) | Out-Null
+        New-SheetsBook (Join-Path (Join-Path $dir $n) "$n.xlsx") ([ordered]@{ 'S' = @(@('受注'), @('値')) })
+    }
+    $closed = Join-Path $dir '開けない'
+    if ($script:OnWindows) { & icacls $closed /deny '*S-1-1-0:(RD)' | Out-Null } else { & chmod 000 $closed }
+    try {
+        $search = @(& $SearchExcel '受注' $dir -SimpleMatch -NoExcel 6>$null 3>&1)
+        $replace = @(& (Join-Path $script:ToolsDir 'Replace-Excel.ps1') '受注' '販売' $dir -SimpleMatch -WhatIf 6>$null 3>&1)
+        $noRecurse = @(& $SearchExcel '受注' $dir -SimpleMatch -NoExcel -NoRecurse 6>$null 3>&1 | Where-Object { $_ -match '開けない' })
+    }
+    finally { if ($script:OnWindows) { & icacls $closed /remove:d '*S-1-1-0' | Out-Null } else { & chmod 755 $closed } }
+    foreach ($r in @($search, '検索'), @($replace, '置換')) {
+        $warnings = @($r[0] | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        Assert-Equal 1 $warnings.Count ('{0}: {1}' -f $r[1], ($warnings -join ' / '))
+        Assert-Match "$($warnings[0])" '開けないため、中のファイルを見ていません: .*開けない' $r[1]
+        Assert-Equal @('開ける/開ける.xlsx') @($r[0] | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] } | ForEach-Object { ConvertTo-Slash $_.File }) $r[1]
+    }
+    Assert-Equal 0 $noRecurse.Count 'サブフォルダを見ないときは知らせない'
+}
+
 Test-Case 'Search-Excel: Get-Help でヘルプが表示される' {
     $h = Get-Help $SearchExcel
     Assert-Match $h.Synopsis 'grep'

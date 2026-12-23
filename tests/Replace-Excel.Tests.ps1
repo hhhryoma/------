@@ -495,6 +495,44 @@ Test-Case 'Replace-Excel: 一致しない文字列・セルを先に除いても
     Assert-Equal @('A1|受注 → 売上', 'C1|受注一覧 → 販売一覧', 'D1|受注残 → 販売残', 'F1|販売元 → 仕入先') @($r | Where-Object Kind -eq '値' | ForEach-Object { '{0}|{1}' -f $_.Cell, $_.Change } | Sort-Object)
 }
 
+Test-Case 'Replace-Excel: 数式のあるブックでセルの文字を置換したら、開いたときに再計算させる（置換したセルを参照する数式が、古い文字のまま表示されないように）' {
+    $make = {
+        param([string] $Cell, [string] $Formula)
+        $path = Join-Path (New-TestDir) '参照.xlsx'
+        New-SheetsBook $path ([ordered]@{ '表紙' = @(@('受注管理システム'), @('X')); '本文' = @(@('Y'), @('別')) })
+        if ($Cell) { Edit-ZipText $path 'xl/worksheets/sheet1.xml' { param($x) [regex]::Replace($x, '<c r="A1"[^>]*>.*?</c>', $Cell) } }
+        if ($Formula) { Edit-ZipText $path 'xl/worksheets/sheet2.xml' { param($x) [regex]::Replace($x, '<c r="A1"[^>]*>.*?</c>', $Formula) } }
+        Edit-ZipText $path 'xl/workbook.xml' { param($x) [regex]::Replace($x, '<calcPr[^>]*/>', '').Replace('</workbook>', '<calcPr calcId="191029"/></workbook>') }
+        return $path
+    }
+    $formula = '<c r="A1" t="str"><f>表紙!A1</f><v>受注管理システム</v></c>'
+    $calc = { param($Path) [regex]::Match((Read-PartText $Path 'xl/workbook.xml'), '<calcPr[^>]*/>').Value }
+    $a = @{ Pattern = '受注管理'; Replacement = '販売管理'; Force = $true }
+
+    $file = & $make '' $formula
+    Assert-Equal @('表紙!A1') @(Invoke-Replace ($a + @{ Path = $file }) | ForEach-Object { $_.Location })
+    Assert-Equal '<calcPr calcId="191029" fullCalcOnLoad="1"/>' (& $calc $file) '共有文字列'
+    Assert-Match (Read-PartText $file 'xl/worksheets/sheet2.xml') '<f>表紙!A1</f><v>受注管理システム</v>' '数式と計算結果は書き換えない'
+    Assert-WellFormed $file
+
+    $file = & $make '' $formula
+    $null = Invoke-Replace ($a + @{ Path = $file; SheetNamePattern = '^表紙$' })
+    Assert-Equal '<calcPr calcId="191029" fullCalcOnLoad="1"/>' (& $calc $file) '数式が対象外のシートにあるとき'
+
+    $file = & $make '<c r="A1" t="inlineStr"><is><t>受注管理システム</t></is></c>' '<x:c xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" r="A1"><x:f ca="1">LEN(表紙!A1)</x:f><x:v>8</x:v></x:c>'
+    $null = Invoke-Replace ($a + @{ Path = $file })
+    Assert-Equal '<calcPr calcId="191029" fullCalcOnLoad="1"/>' (& $calc $file) 'セル内の文字列'
+
+    $file = & $make '' ''
+    $null = Invoke-Replace ($a + @{ Path = $file })
+    Assert-Equal '<calcPr calcId="191029"/>' (& $calc $file) '数式の無いブックは変えない'
+
+    $file = & $make '<c r="A1"><v>1</v></c>' $formula
+    Add-TestDrawing $file @(@{ Kind = 'sp'; Name = '図1'; Text = '受注管理'; From = @(1, 1); To = @(4, 4) })
+    Assert-Equal @('図形') @(Invoke-Replace ($a + @{ Path = $file }) | ForEach-Object { $_.Kind })
+    Assert-Equal '<calcPr calcId="191029"/>' (& $calc $file) '図形だけを置換したときは変えない'
+}
+
 Test-Case 'Replace-Excel: Get-Help でヘルプが表示される' {
     $h = Get-Help $ReplaceExcel
     Assert-Match $h.Synopsis '置換'
