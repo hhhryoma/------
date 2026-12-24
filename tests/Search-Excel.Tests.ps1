@@ -551,6 +551,82 @@ Test-Case 'Search-Excel: 一致しないセルを先に除いても、結果は 
     Assert-Equal @('番地なし!C2', '番地なし!B3') @(& $SearchExcel -Pattern '受注番号' -Path $path -SheetNamePattern '番地なし' 6>$null | ForEach-Object { $_.Location }) '番地の無いセル'
 }
 
+Test-Case 'Search-Excel: 共有文字列は一致しそうなものだけ読んでも、結果は全部読んだときと同じ。途中で切れたブックは知らせる' {
+    $dir = New-TestDir
+    $path = Join-Path $dir '文字列.xlsx'
+    New-SheetsBook $path ([ordered]@{ 'S' = @(@('見出し'), @('値')) })
+    $main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    $items = @(
+        '<si><t>顧客コード</t></si>', '<si/>', '<si><t>受注番号</t></si>', '<si><r><rPr><b/></rPr><t>受</t></r><r><t xml:space="preserve">注 一覧</t></r></si>', '<si><t>&#21463;注日</t></si>',
+        '<si><t>a&amp;b</t></si>', '<si />', '<si><t>受</t><rPh sb="0" eb="1"><t>ID</t></rPh><phoneticPr fontId="1"/></si>', '<si><t>_x5728_庫</t></si>', "<si>`n<t>在庫`r`n番号</t>`n</si>", '<si><t/></si>',
+        '<si><t>site</t></si>', '<si><t xml:space="preserve"> ID </t></si>', '<si><t>ＩＤ</t></si>', '<si><t>出荷先</t></si>')
+    $table = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="{0}"{1}>{2}</sst>'
+    $cells = for ($i = 0; $i -lt $items.Count; $i++) { '<row r="{0}"><c r="A{0}" t="s"><v>{1}</v></c></row>' -f ($i + 1), $i }
+    Set-TestZipParts $path @{
+        'xl/worksheets/sheet1.xml' = '<worksheet xmlns="{0}"><sheetData>{1}</sheetData></worksheet>' -f $main, (-join $cells)
+        'xl/_rels/workbook.xml.rels' = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="../xl/./worksheets/sheet1.xml"/><Relationship Id="rIdS" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="/xl/sharedStrings.xml"/></Relationships>'
+        'xl/sharedStrings.xml' = $table -f $main, '', (-join $items)
+    }
+    foreach ($c in @('受注', 'A3 A4 A5'), @('注 一', 'A4'), @('番号', 'A3 A10'), @('a&b', 'A6'), @('在庫', 'A9 A10'), @('ID', 'A13'), @('si', 'A12'), @('t', 'A12'), @('r', ''), @('preserve', ''),
+        @('&', 'A6'), @('出荷先', 'A15'), @('見つからない語', '')) {
+        Assert-Equal $c[1] ((& $SearchExcel $c[0] $path -SimpleMatch -Target Value 6>$null | ForEach-Object { $_.Cell }) -join ' ') $c[0]
+    }
+    foreach ($c in @('受注(番号|日)', 'A3 A5'), @('^受.*', 'A3 A4 A5 A8'), @('在庫\s番号', 'A10'), @('在庫\n番号', 'A10'), @('(出荷|顧客)', 'A1 A15')) {
+        Assert-Equal $c[1] ((& $SearchExcel $c[0] $path -Target Value 6>$null | ForEach-Object { $_.Cell }) -join ' ') $c[0]
+    }
+    Assert-Equal 'A13 A14' ((& $SearchExcel 'ID' $path -SimpleMatch -IgnoreWidth -Target Value 6>$null | ForEach-Object { $_.Cell }) -join ' ') '全角と半角を区別しない'
+    Assert-Equal '' ((& $SearchExcel 'id' $path -SimpleMatch -CaseSensitive -Target Value 6>$null | ForEach-Object { $_.Cell }) -join ' ') '大文字と小文字を区別する'
+
+    # 途中で切れているテーブルは、語が残りの部分にあったかもしれないので、見つからなかったことにしない
+    Edit-ZipText $path 'xl/sharedStrings.xml' { param($x) $x.Substring(0, $x.IndexOf('<si><t>出荷先')) }
+    $broken = @(& $SearchExcel '出荷先' $path -SimpleMatch 6>$null 3>&1)
+    Assert-Equal 1 $broken.Count '切れたテーブル'
+    Assert-Match "$($broken[0])" '読めませんでした: 文字列.xlsx' '切れたテーブル'
+}
+
+Test-Case 'Search-Excel: ファイルが多くて同時に読むときも、結果・順番・読めなかったファイルの知らせは、1 つずつ読んだときと同じ' {
+    # 少ないファイルでも必ず同時に読む写しを作って比べる
+    $toolDir = New-TestDir
+    Copy-Item -LiteralPath (Join-Path $script:ToolsDir 'ExcelTools.psm1') -Destination $toolDir
+    $text = [System.IO.File]::ReadAllText($SearchExcel)
+    foreach ($e in @('(?m)^(\$aheadFiles\s*= )\d+', '${1}1'), @('(?m)^(\$aheadAfter\s*= )\d+', '${1}0'), @('(?m)^(\$aheadRest\s*= )\d+', '${1}0'),
+        @('(\$ahead = Start-SearchAhead \$index)', '$1; $global:TestAhead = $ahead.Workers.Count')) {
+        Assert-Equal 1 ([regex]::Matches($text, $e[0])).Count $e[0]
+        $text = [regex]::Replace($text, $e[0], $e[1])
+    }
+    $together = Join-Path $toolDir 'Search-Excel.ps1'
+    [System.IO.File]::WriteAllText($together, $text, (New-Object System.Text.UTF8Encoding($true)))
+
+    $dir = New-TestDir
+    foreach ($i in 1..14) { New-SheetsBook (Join-Path $dir ('設計書{0:00}.xlsx' -f $i)) ([ordered]@{ 'S' = @(@('受注番号', '数'), @("受注$i", $i)); '受注一覧' = @(@('x'), @('受注')) }) }
+    New-WordDoc (Join-Path $dir '設計書05の説明.docx') @('受注の説明', '出荷の説明')
+    [System.IO.File]::WriteAllText((Join-Path $dir '設計書03の写し.xlsx'), 'PK こわれたファイル')
+    [System.IO.File]::WriteAllBytes((Join-Path $dir '設計書07の保護.xlsx'), [byte[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1))
+    [System.IO.File]::WriteAllBytes((Join-Path $dir '設計書09の古い形式.xls'), [byte[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1))
+
+    $list = {
+        param($Found)
+        @($Found | ForEach-Object {
+            if ($_ -is [System.Management.Automation.WarningRecord]) { "警告: $_" }
+            else { ($_.File, $_.Location, $_.Sheet, $_.Cell, $_.Kind, $_.Text, $_.Name, $_.Path, $_.Number) -join '|' }
+        })
+    }
+    foreach ($o in @{ Pattern = '受注' }, @{ Pattern = '\d' }, @{ Pattern = '見つからない語' }, @{ Pattern = '受注'; Target = 'Value'; FillMerged = $true; SheetNameExclude = '一覧'; CaseSensitive = $true }) {
+        $global:TestAhead = 0
+        $one  = @(& $list @(& $SearchExcel @o -Path $dir -IncludeWord -NoExcel 6>$null 3>&1))
+        $many = @(& $list @(& $together @o -Path $dir -IncludeWord -NoExcel 6>$null 3>&1))
+        Assert-Equal $one $many $o.Pattern
+        Assert-Equal 2 @($many -match '^警告: 読めませんでした').Count '読めなかったファイル'
+        if ([Environment]::ProcessorCount -ge 2) { Assert-True ($global:TestAhead -ge 1) '同時に読んでいる' }
+    }
+    # 途中でやめても、残りを読み終えるまで待たずに終わり、次の検索もできる
+    Assert-Equal 2 @(& $together '受注' $dir -NoExcel 6>$null 3>$null | Select-Object -First 2).Count '途中でやめる'
+    $hits = @(& $together '受注番号' $dir -NoExcel 6>$null 3>$null)
+    Assert-Equal 14 $hits.Count '次の検索'
+    Assert-Equal @('SearchExcelHit') @($hits | ForEach-Object { $_.GetType().Name } | Select-Object -Unique) '結果の型'
+    Remove-Variable -Name TestAhead -Scope Global
+}
+
 Test-Case 'Search-Excel: 図形・グラフの文字は、空白だけが別の部分に分かれていても、空白を含めて一致する（英数字と日本語が混ざると Excel が分ける）' {
     $path = Join-Path (New-TestDir) '図形.xlsx'
     New-SheetsBook $path ([ordered]@{ 'S' = @(@('項目'), @('値')) })
