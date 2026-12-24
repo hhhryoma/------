@@ -1,37 +1,41 @@
 name: tests
+
+# PR のたびに実行する（main へのマージでは流さない。同じ中身を PR で確かめているため）。手動でも実行できる
 on:
+  pull_request:
   workflow_dispatch:
+
+# 同じ PR に続けてプッシュしたら、前の実行は止める
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  bench:
-    name: ${{ matrix.shell }}
-    runs-on: windows-latest
-    timeout-minutes: 15
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # テストが固まっても、既定の 6 時間まで流し続けない（ふだんは長くて 20 分ほど）
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shell: [powershell, pwsh]
+        include:
+          - name: Windows PowerShell 5.1
+            os: windows-latest
+            shell: powershell
+          - name: PowerShell 7 (Windows)
+            os: windows-latest
+            shell: pwsh
+          - name: PowerShell 7 (Linux)
+            os: ubuntu-latest
+            shell: pwsh
     defaults:
       run:
         shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/checkout@v5
-        with:
-          ref: main
-          path: base
-      - shell: pwsh
-        env:
-          PYTHONUTF8: "1"
+
+      - name: Run tests
         run: |
-          python tests/_bench/toexcel.py docs/design-sample b96 12
-          python tests/_bench/toexcel.py docs/design-sample b480 60
-          python tests/_bench/mksst.py 1 sst1
-          python tests/_bench/mksst.py 4 mixed
-          python tests/_bench/mkuniq.py uniq
-          python tests/_bench/mkahead.py
-          Copy-Item docs/design-sample mixed/ds -Recurse
-          Copy-Item tests/fixtures mixed/fx -Recurse
-          Get-ChildItem mixed -Recurse -Include *.xls,*.xlsb | Remove-Item
-          [IO.File]::WriteAllText("$PWD/mixed/broken.xlsx", "PK broken")
-          [IO.File]::WriteAllBytes("$PWD/mixed/locked.xlsx", [byte[]](0xD0,0xCF,0x11,0xE0,0xA1,0xB1,0x1A,0xE1))
-      - run: ./tests/_bench/run.ps1 "$PWD/base"
+          & ./tests/Invoke-Tests.ps1
+          exit $LASTEXITCODE
