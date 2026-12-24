@@ -32,21 +32,30 @@ function ConvertTo-ColumnName {
     return $name
 }
 
+$script:ColumnIndexes = @{}   # 列の文字 → 列番号（Get-ColumnIndex）
+
 function Get-ColumnIndex {
     # "AB12" のようなセル番地から列番号（1 始まり）を取り出す
     param([string] $Ref)
 
+    # セルの数だけ呼ばれることがあるので、列の文字だけ（"AB"）のときは、一度求めた番号を使う
+    $col = $script:ColumnIndexes[$Ref]
+    if ($null -ne $col) { return $col }
     $col = 0
     foreach ($ch in $Ref.ToUpperInvariant().ToCharArray()) {
         if ($ch -lt 'A' -or $ch -gt 'Z') { break }
         $col = $col * 26 + ([int]$ch - 64)
     }
+    if ($Ref.Length -le 3 -and $Ref -match '^[A-Za-z]+$') { $script:ColumnIndexes[$Ref] = $col }
     return $col
 }
+
+$script:XmlSpecial = [regex]::new('[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF<>&"'']')   # XML の文字にするとき、除く文字と置き換える文字（ConvertTo-XmlText）
 
 function ConvertTo-XmlText {
     param([string] $Text)
     if ($null -eq $Text) { return '' }
+    if (-not $script:XmlSpecial.IsMatch($Text)) { return $Text }
     $Text = [regex]::Replace($Text, '[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]', '')
     return [System.Security.SecurityElement]::Escape($Text)
 }
@@ -1370,34 +1379,50 @@ function Export-Workbook {
         }
         [void]$rels.Append('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">')
 
+        # セルの数だけ回るので、列の名前は先に求め、文字だけのセル（ほとんどのセル）は関数を呼ばずに書く
+        $colNames = @(for ($i = 1; $i -le $colCount; $i++) { ConvertTo-ColumnName $i })
+        $linkTargets = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)   # リンク先のパス → file:/// 形式
         $r = 1; $linkCount = 0
         foreach ($row in $s.Rows) {
             $r++
-            [void]$xml.Append(('<row r="{0}">' -f $r))
+            [void]$xml.Append('<row r="').Append($r).Append('">')
+            $linkColumn = -1
+            if ($row.Link) { $linkColumn = $row.Link.Column }
             for ($i = 0; $i -lt $colCount; $i++) {
                 $raw = $row.Values[$i]
+                if ($null -eq $raw) { continue }
+                if ($raw -is [string]) {
+                    if ($raw.Length -eq 0) { continue }
+                    if ($raw.Length -gt 32767) { $raw = $raw.Substring(0, 32767) }
+                    if ($script:XmlSpecial.IsMatch($raw)) { $raw = ConvertTo-XmlText $raw }
+                    [void]$xml.Append('<c r="').Append($colNames[$i]).Append($r)
+                    if ($i -eq $linkColumn) { [void]$xml.Append('" s="3" t="inlineStr"><is><t xml:space="preserve">') }
+                    else { [void]$xml.Append('" s="2" t="inlineStr"><is><t xml:space="preserve">') }
+                    [void]$xml.Append($raw).Append('</t></is></c>')
+                    continue
+                }
                 if ($raw -is [int] -or $raw -is [long] -or $raw -is [double]) {
                     # 数値は数値のセルとして書く（文字列にすると Excel で「数値が文字列として保存」の警告が出る）
-                    [void]$xml.Append(('<c r="{0}{1}" s="2"><v>{2}</v></c>' -f (ConvertTo-ColumnName ($i + 1)), $r, ([double]$raw).ToString('R', $invariant)))
+                    [void]$xml.Append(('<c r="{0}{1}" s="2"><v>{2}</v></c>' -f $colNames[$i], $r, ([double]$raw).ToString('R', $invariant)))
                     continue
                 }
                 if ($raw -is [datetime]) {
                     # 日付は日付のセルとして書く（Excel で並べ替え・計算ができ、Search-Excel では yyyy/MM/dd で読める）
-                    [void]$xml.Append(('<c r="{0}{1}" s="4"><v>{2}</v></c>' -f (ConvertTo-ColumnName ($i + 1)), $r, (ConvertTo-ExcelDate $raw).ToString('R', $invariant)))
+                    [void]$xml.Append(('<c r="{0}{1}" s="4"><v>{2}</v></c>' -f $colNames[$i], $r, (ConvertTo-ExcelDate $raw).ToString('R', $invariant)))
                     continue
                 }
                 if ($raw -is [System.Collections.IDictionary] -and $raw.Contains('StyleId')) {
                     # 書式を決めたセル（説明のシートの色の凡例など。ガントチャートのあるブックのスタイルの番号）
                     $content = ConvertTo-InlineStringXml $raw.Text
-                    if ($content) { [void]$xml.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f (ConvertTo-ColumnName ($i + 1)), $r, [int]$raw.StyleId, $content)) }
-                    else { [void]$xml.Append(('<c r="{0}{1}" s="{2}"/>' -f (ConvertTo-ColumnName ($i + 1)), $r, [int]$raw.StyleId)) }
+                    if ($content) { [void]$xml.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f $colNames[$i], $r, [int]$raw.StyleId, $content)) }
+                    else { [void]$xml.Append(('<c r="{0}{1}" s="{2}"/>' -f $colNames[$i], $r, [int]$raw.StyleId)) }
                     continue
                 }
                 $content = ConvertTo-InlineStringXml $raw
                 if (-not $content) { continue }
                 $style = 2
-                if ($row.Link -and $row.Link.Column -eq $i) { $style = 3 }
-                [void]$xml.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f (ConvertTo-ColumnName ($i + 1)), $r, $style, $content))
+                if ($i -eq $linkColumn) { $style = 3 }
+                [void]$xml.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f $colNames[$i], $r, $style, $content))
             }
             [void]$xml.Append('</row>')
 
@@ -1411,13 +1436,18 @@ function Export-Workbook {
                 $linkCount++
                 # Excel が他ブックへのリンクを保存するときと同じ file:/// 形式にする。URI で意味を持つ文字（% # ? 空白など）は %xx にする
                 # （そのままでは「#」から後ろをブックの中の場所と、「%41」を「A」と読まれ、別のファイルを開くため）。日本語などはそのまま
-                $target = [regex]::Replace($row.Link.Path, '[\x00-\x20"#%<>?\[\]^`{|}\x7F]', { param($m) '%{0:X2}' -f [int][char]$m.Value })
-                if ($target.StartsWith('/')) { $target = 'file://' + $target } else { $target = 'file:///' + $target }
+                $target = $linkTargets[$row.Link.Path]
+                if ($null -eq $target) {
+                    $target = [regex]::Replace($row.Link.Path, '[\x00-\x20"#%<>?\[\]^`{|}\x7F]', { param($m) '%{0:X2}' -f [int][char]$m.Value })
+                    if ($target.StartsWith('/')) { $target = 'file://' + $target } else { $target = 'file:///' + $target }
+                    $target = ConvertTo-XmlText $target
+                    $linkTargets[$row.Link.Path] = $target
+                }
                 $tip = ''
                 if ($row.Link.Tooltip) { $tip = ' tooltip="{0}"' -f (ConvertTo-XmlText $row.Link.Tooltip) }
                 # Location が空ならファイルを開くだけのリンクにする
                 if ($row.Link.Location) { $tip = (' location="{0}"' -f (ConvertTo-XmlText $row.Link.Location)) + $tip }
-                [void]$rels.Append(('<Relationship Id="rIdL{0}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{1}" TargetMode="External"/>' -f $linkCount, (ConvertTo-XmlText $target)))
+                [void]$rels.Append(('<Relationship Id="rIdL{0}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{1}" TargetMode="External"/>' -f $linkCount, $target))
                 [void]$links.Append(('<hyperlink ref="{0}{1}" r:id="rIdL{2}"{3}/>' -f (ConvertTo-ColumnName ($row.Link.Column + 1)), $r, $linkCount, $tip))
             }
         }
@@ -5142,6 +5172,133 @@ function Read-RegexSequence {
         if ($score -gt $bestScore) { $best = $set; $bestScore = $score }
     }
     if ($best) { return $best }
+}
+
+# ---------------------------------------------------------------- 何ファイルかを同時に処理する
+#     ファイルごとに時間のかかるツール（検索・提出前チェック・差分）で使う。少し処理してみて、残りにまだ時間がかかりそうなら、
+#     そのツール自身を別の実行空間（runspace）でも動かし、残りを分けて処理する。1 つ分の処理のしかたは変わらない（どちらも Read）。
+#     結果は、1 つずつ処理したときと同じ順に受け取る。使う側の形:
+#       $read = { param($Item, $Ahead) 1 つ分を処理して、結果を @{ Later = $false; … } で返す }
+#       if (Test-ToolWorker $PSCommandPath) { Invoke-ToolWorker $read; return }     # 別の実行空間で動いているとき
+#       $work = New-ToolWork $PSCommandPath @{ ツールの引数 } $items
+#       try { for (…) { $result = Get-ToolResult $work $i $read } } finally { Stop-ToolWork $work }
+#     Items の 1 つ分は @{ Length = ファイルの大きさ; … }。同時に読まれるので、中身は文字と数だけにする。
+#     Ahead は、順番より先に処理しているとき $true。Excel を使うもの・読めなかったものは Later を $true にして返すと、順番が来たときに 1 つだけで処理し直す
+
+$script:AheadAfter     = 500    # 1 つずつ処理してみる時間（ミリ秒）
+$script:AheadRest      = 1500   # 残りにこれより長くかかりそうなら、同時に処理する（ミリ秒）。始めるのにも 0.5 秒ほどかかるので、短いときは始めない
+$script:MaxAheadLength = 2MB    # これより大きいファイルは、同時には処理しない（いくつも開くとメモリを使いすぎる）
+
+function New-ToolWork {
+    #     Serial: 同時には処理しない
+    param([string] $Tool, [hashtable] $Options, [object[]] $Items, [switch] $Serial)
+
+    $rest = [long]0
+    foreach ($item in $Items) { $rest += $item.Length }
+    return [pscustomobject]@{
+        Tool = $Tool; Options = $Options; Items = $Items; Serial = [bool]$Serial
+        Workers = $null; Queue = $null; Results = $null                        # 同時に処理しているとき（Start-ToolWorkers）
+        Watch = New-Object System.Diagnostics.Stopwatch; Done = [long]0; Rest = $rest   # 1 つずつ処理した時間と、済んだ・残りの大きさ
+    }
+}
+
+function Test-ToolWorker {
+    #     Tool が、別の実行空間で動いているか（その中から呼んだほかのツールは $false）
+    param([string] $Tool)
+    return ($global:ExcelToolsWorker -is [hashtable] -and $global:ExcelToolsWorker.Tool -eq $Tool)
+}
+
+function Invoke-ToolWorker {
+    #     別の実行空間で、まだ処理していないものが無くなるまで処理する
+    param([scriptblock] $Read)
+    $shared = $global:ExcelToolsWorker
+    $next = 0
+    while ($shared.Queue.TryDequeue([ref]$next)) { $shared.Results[$next] = Invoke-ToolItem $shared.Items[$next] $Read }
+}
+
+function Invoke-ToolItem {
+    #     1 つ分を、順番より先に処理する
+    param($Item, [scriptblock] $Read)
+    if ($Item.Length -gt $script:MaxAheadLength) { return @{ Later = $true } }
+    try { return (& $Read $Item $true) }
+    catch { return @{ Later = $true } }
+}
+
+function Start-ToolWorkers {
+    #     From 番目（0 始まり）からを、別の実行空間でも処理し始める。始められなければ、ここだけで処理する
+    param($Work, [int] $From)
+
+    $Work.Workers = New-Object System.Collections.Generic.List[object]
+    $Work.Queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[int]'                     # まだ誰も処理していないものの番号
+    $Work.Results = New-Object 'System.Collections.Concurrent.ConcurrentDictionary[int,object]'       # 番号 → 結果
+    for ($i = $From; $i -lt $Work.Items.Count; $i++) { $Work.Queue.Enqueue($i) }
+    $shared = @{ Tool = $Work.Tool; Items = $Work.Items; Queue = $Work.Queue; Results = $Work.Results; Culture = [System.Threading.Thread]::CurrentThread.CurrentCulture }
+    $code = {
+        param($Shared, $Options)
+        [System.Threading.Thread]::CurrentThread.CurrentCulture = $Shared.Culture
+        $global:ExcelToolsWorker = $Shared
+        & $Shared.Tool @Options
+    }
+    $count = [math]::Min([Environment]::ProcessorCount - 1, 3)   # ここでも処理するので、足すのは 3 つまで
+    try {
+        for ($i = 0; $i -lt $count; $i++) {
+            $ps = [powershell]::Create()
+            [void]$ps.AddScript($code.ToString()).AddArgument($shared).AddArgument($Work.Options)
+            $Work.Workers.Add([pscustomobject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke() })
+        }
+    }
+    catch { Write-Verbose ("同時に処理できないので、1 つずつ処理します: {0}" -f $_.Exception.Message) }
+}
+
+function Receive-ToolResult {
+    #     同時に処理しているときの、Index 番目の結果。まだ無ければ、待つあいだに、ここでも残りを処理する。処理できていなければ $null
+    param($Work, [int] $Index, [scriptblock] $Read)
+
+    $result = $null
+    $next = 0
+    while (-not $Work.Results.TryRemove($Index, [ref]$result)) {
+        if ($Work.Queue.TryDequeue([ref]$next)) {
+            $Work.Results[$next] = Invoke-ToolItem $Work.Items[$next] $Read
+            continue
+        }
+        # 残りは、どれかの実行空間が処理している途中。どれも終わっているのに結果が無ければ（途中で止まったなど）、呼び出し側で処理する
+        if (@($Work.Workers | Where-Object { -not $_.Handle.IsCompleted }).Count -eq 0) {
+            if (-not $Work.Results.TryRemove($Index, [ref]$result)) { return $null }
+            break
+        }
+        Start-Sleep -Milliseconds 5
+    }
+    return $result
+}
+
+function Get-ToolResult {
+    #     Index 番目（0 始まり）の結果。はじめから順に呼ぶ
+    param($Work, [int] $Index, [scriptblock] $Read)
+
+    $item = $Work.Items[$Index]
+    $result = $null
+    if ($Work.Workers) { $result = Receive-ToolResult $Work $Index $Read }
+    if ($null -eq $result -or $result.Later) {
+        $Work.Watch.Start()
+        $result = & $Read $item $false
+        $Work.Watch.Stop()
+    }
+    $Work.Done += $item.Length
+    $Work.Rest -= $item.Length
+    if (-not $Work.Serial -and $null -eq $Work.Workers -and $Work.Items.Count - $Index -gt 3 -and $Work.Watch.ElapsedMilliseconds -ge $script:AheadAfter -and
+        $Work.Watch.ElapsedMilliseconds * $Work.Rest / [math]::Max($Work.Done, 1) -ge $script:AheadRest) { Start-ToolWorkers $Work ($Index + 1) }
+    return $result
+}
+
+function Stop-ToolWork {
+    param($Work)
+    if ($null -eq $Work -or $null -eq $Work.Workers) { return }
+    $next = 0
+    while ($Work.Queue.TryDequeue([ref]$next)) { }   # 途中でやめたときは、残りを処理させない
+    foreach ($w in $Work.Workers) {
+        try { $w.PowerShell.Stop() } catch { }
+        $w.PowerShell.Dispose()
+    }
 }
 
 Export-ModuleMember -Function *

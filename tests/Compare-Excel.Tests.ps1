@@ -1174,3 +1174,59 @@ Test-Case 'Compare-Excel: Get-Help でヘルプが表示される' {
     Assert-Match $h.Synopsis '差分'
     Assert-True (@($h.parameters.parameter | Where-Object { -not $_.description }).Count -eq 0) '説明のないパラメーター'
 }
+
+Test-Case 'Compare-Excel: 組が多くて同時に比べるときも、差分・順番・知らせ・一覧・改訂履歴の下書き・HTML は、1 組ずつ比べたときと同じ' {
+    $together = Join-Path (New-TogetherTools) 'Compare-Excel.ps1'
+    $old = New-TestDir; $new = New-TestDir
+    foreach ($i in 1..6) {
+        $rows = @(1..12 | ForEach-Object { , @($_, "項目$_", (10 * $_)) })
+        New-SheetsBook (Join-Path $old "設計書$i.xlsx") ([ordered]@{ '一覧' = @(@('No', '項目名', '桁数')) + $rows; '説明' = @(@('説明'), @("説明$i")) })
+        $changed = @($rows | Where-Object { $_[0] -ne $i } | ForEach-Object { , @($_[0], $_[1], $(if ($_[0] -eq 12) { 999 } else { $_[2] })) })
+        New-SheetsBook (Join-Path $new "設計書$i.xlsx") ([ordered]@{ '一覧' = @(@('No', '項目名', '桁数')) + $changed; '説明' = @(@('説明'), @("説明$i")); '改訂履歴' = @(@('版数', '改訂内容'), @('1.1', "項目$i を削除")) })
+    }
+    foreach ($d in $old, $new) {
+        New-SheetsBook (Join-Path $d '設計書4の同じ.xlsx') ([ordered]@{ 'S' = @(@('項目'), @('値')) })
+        [System.IO.File]::WriteAllText((Join-Path $d '設計書3の写し.xlsx'), 'PK こわれたファイル')
+        [System.IO.File]::WriteAllBytes((Join-Path $d '設計書2の古い形式.xls'), [byte[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1))
+        New-WordDoc (Join-Path $d '設計書5の説明.docx') @('受注の説明', $(if ($d -eq $old) { '出荷の説明' } else { '出荷と返品の説明' }))
+    }
+    New-SheetsBook (Join-Path $old '削除.xlsx') ([ordered]@{ 'S' = @(@('項目'), @('値')) })
+
+    foreach ($o in @{ CheckHistory = $true; Ignore = @('版情報') }, @{ KeyColumn = @('項目名'); CompareFormat = $true }) {
+        $global:TestAhead = 0
+        $lists = foreach ($tool in $CompareExcel, $together) {
+            $out = New-TestDir
+            $save = @{ OutXlsx = (Join-Path $out '差分.xlsx'); OutHtml = (Join-Path $out '差分.html'); OutHistory = (Join-Path $out '下書き.csv') }
+            $list = @(& $tool $old $new @o @save -NoExcel 6>$null 3>&1 | ForEach-Object {
+                    if ($_ -is [System.Management.Automation.WarningRecord]) { "警告: $_" }
+                    else { ($_.File, $_.Sheet, $_.Location, $_.OldLocation, $_.Kind, $_.Change, $_.Old, $_.New, $_.Detail, $_.Tag) -join '|' }
+                })
+            foreach ($n in 1, 2) {
+                $rows = (Read-XlsxSheet $save.OutXlsx $n).Rows
+                $list += @($rows.Keys | Sort-Object { [int]$_ } | ForEach-Object { $row = $rows[$_]; @($row.Keys | Sort-Object | ForEach-Object { '{0}={1}' -f $_, $row[$_] }) -join '|' })
+            }
+            $list += [System.IO.File]::ReadAllText($save.OutHistory)
+            $list += [regex]::Replace([System.IO.File]::ReadAllText($save.OutHtml), '"created":"[^"]*"', '')
+            , $list
+        }
+        Assert-Equal 2 @($lists[0] -match '^警告: .*比較できませんでした').Count '比べられなかったファイル'
+        Assert-Equal $lists[0].Count $lists[1].Count '行の数'
+        for ($i = 0; $i -lt $lists[0].Count; $i++) { Assert-True ($lists[0][$i] -ceq $lists[1][$i]) ("{0} 行目: {1}" -f $i, $lists[0][$i].Substring(0, [math]::Min(80, $lists[0][$i].Length))) }
+        if ([Environment]::ProcessorCount -ge 2) { Assert-True ($global:TestAhead -ge 1) '同時に比べている' }
+    }
+    Remove-Variable -Name TestAhead -Scope Global
+}
+
+Test-Case 'Compare-Excel: 中身がまったく同じファイルは読まずに「同じ」とし、開けないファイル・キーの重複は、同じ中身でも今までどおり知らせる' {
+    $old = New-TestDir; $new = New-TestDir
+    New-SheetsBook (Join-Path $old '同じ.xlsx') ([ordered]@{ 'S' = @(@('No', '項目'), @(1, '重複'), @(2, '重複')) })
+    [System.IO.File]::WriteAllText((Join-Path $old 'こわれた.xlsx'), 'PK こわれたファイル')
+    Copy-Item -Path (Join-Path $old '*') -Destination $new
+    $out = Join-Path (New-TestDir) '差分.xlsx'
+    $result = @(& $CompareExcel $old $new -OutXlsx $out 6>$null 3>&1)
+    Assert-Equal 1 $result.Count '開けないファイルの知らせだけ'
+    Assert-Match "$($result[0])" 'こわれた.xlsx: 比較できませんでした' '開けないファイル'
+    $rows = (Read-XlsxSheet $out 2).Rows
+    Assert-Equal @('こわれた.xlsx 失敗', '同じ.xlsx 同じ') @($rows.Keys | Where-Object { [int]$_ -gt 1 } | ForEach-Object { '{0} {1}' -f $rows[$_]['A'], $rows[$_]['B'] } | Sort-Object) 'ファイル別'
+    Assert-Match (@(& $CompareExcel (Join-Path $old '同じ.xlsx') (Join-Path $new '同じ.xlsx') -KeyColumn '項目' 6>$null 3>&1) -join '') '重複' 'キーの重複'
+}

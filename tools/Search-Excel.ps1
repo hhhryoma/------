@@ -1498,8 +1498,7 @@ $sheetXmlSettings.IgnoreComments = $true
 
 function Read-SearchFile {
     #     1 つのファイルを検索する。戻り値: @{ Hits; Error（読めなかった理由。読めたら $null）; Later }
-    #     Ahead: 順番より先に読むとき。Excel で読むもの・大きいもの（同時に開くとメモリを使いすぎる）・読めなかったものは、
-    #     Later を $true にして返し、順番が来たときに 1 つだけで読む
+    #     Ahead: 順番より先に読むとき。Excel で読むものと読めなかったものは、Later を $true にして返し、順番が来たときに 1 つだけで読む
     param($Entry, [switch] $Ahead)
 
     $file = $Entry.Info
@@ -1507,7 +1506,6 @@ function Read-SearchFile {
     $script:CurrentPath = $file.FullName
     $result = @{ Hits = @(); Error = $null; Later = $false }
     try {
-        if ($Ahead -and $file.Length -gt $maxAheadLength) { $result.Later = $true; return $result }
         $ext = $file.Extension.ToLowerInvariant()
         $sig = Get-FileSignature -FilePath $file.FullName
 
@@ -1537,102 +1535,9 @@ function Read-SearchFile {
     return $result
 }
 
-# ---- 同時に読む（ファイルが多いとき） ----
-#     少し読んでみて、残りにまだ時間がかかりそうなら、この検索ツール自身を別の実行空間（runspace）でも動かし、残りのファイルを分けて読む。
-#     1 つのファイルの読み方は変わらない（どちらも Read-SearchFile）。結果は、1 つずつ読んだときと同じファイルの順に返す。
-#     別の実行空間には、$global:ExcelToolsSearchWorker で、読むファイルの並びと結果の置き場所を渡す。
-
-$aheadFiles     = 8      # 同時に読むのは、ファイルがこの数以上のとき
-$aheadAfter     = 500    # 1 つずつ読んでみる時間（ミリ秒）
-$aheadRest      = 1500   # 残りにこれより長くかかりそうなら、同時に読む（ミリ秒）。始めるのにも 0.5 秒ほどかかるので、短い検索では始めない
-$maxAheadLength = 2MB    # これより大きいファイルは、同時には読まない
-
-function Start-SearchAhead {
-    #     From 番目（0 始まり）からのファイルを、別の実行空間でも読み始める。始められなければ $null
-    param([int] $From)
-
-    $count = [math]::Min([Environment]::ProcessorCount - 1, 3)   # ここでも読むので、足すのは 3 つまで
-    if ($count -lt 1) { return $null }
-
-    $queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[int]'
-    for ($i = $From; $i -lt $files.Count; $i++) { $queue.Enqueue($i) }
-    $shared = @{
-        Paths     = [string[]]@($files | ForEach-Object { $_.Info.FullName })
-        Relatives = [string[]]@($files | ForEach-Object { $_.Relative })
-        Queue     = $queue                                                             # まだ誰も読んでいないファイルの番号
-        Results   = New-Object 'System.Collections.Concurrent.ConcurrentDictionary[int,object]'   # 番号 → Read-SearchFile の結果
-        Culture   = [System.Threading.Thread]::CurrentThread.CurrentCulture
-    }
-    $options = @{
-        Pattern = $Pattern; Target = $Target; SimpleMatch = $SimpleMatch; CaseSensitive = $CaseSensitive; IgnoreWidth = $IgnoreWidth; FillMerged = $FillMerged
-        SkipHiddenSheets = $SkipHiddenSheets; SheetNamePattern = $SheetNamePattern; SheetNameExclude = $SheetNameExclude; NoExcel = $true
-    }
-    $code = {
-        param($Tool, $Shared, $Options)
-        [System.Threading.Thread]::CurrentThread.CurrentCulture = $Shared.Culture
-        $global:ExcelToolsSearchWorker = $Shared
-        & $Tool @Options
-    }
-    $workers = New-Object System.Collections.Generic.List[object]
-    try {
-        for ($i = 0; $i -lt $count; $i++) {
-            $ps = [powershell]::Create()
-            [void]$ps.AddScript($code.ToString()).AddArgument($toolPath).AddArgument($shared).AddArgument($options)
-            $workers.Add([pscustomobject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke() })
-        }
-    }
-    catch { Write-Verbose ("同時に読めないので、1 つずつ読みます: {0}" -f $_.Exception.Message) }
-    return [pscustomobject]@{ Queue = $queue; Results = $shared.Results; Workers = $workers }
-}
-
-function Receive-SearchAhead {
-    #     Index 番目のファイルの結果。まだ無ければ、待つあいだに、ここでも残りのファイルを読む。読めていなければ $null
-    param($Ahead, [int] $Index)
-
-    $result = $null
-    $next = 0
-    while (-not $Ahead.Results.TryRemove($Index, [ref]$result)) {
-        if ($Ahead.Queue.TryDequeue([ref]$next)) {
-            $Ahead.Results[$next] = Read-SearchFile $files[$next] -Ahead
-            continue
-        }
-        # 残りは、どれかの実行空間が読んでいる途中。どれも終わっているのに結果が無ければ（途中で止まったなど）、呼び出し側で読む
-        if (@($Ahead.Workers | Where-Object { -not $_.Handle.IsCompleted }).Count -eq 0) {
-            if (-not $Ahead.Results.TryRemove($Index, [ref]$result)) { return $null }
-            break
-        }
-        Start-Sleep -Milliseconds 5
-    }
-    # 別の実行空間で作った結果は、その実行空間のクラスのものなので、ここのクラスで作り直す
-    for ($i = 0; $i -lt $result.Hits.Count; $i++) {
-        $h = $result.Hits[$i]
-        if ($h -is [SearchExcelHit]) { break }
-        $result.Hits[$i] = [SearchExcelHit]::new($h.File, $h.Location, $h.Sheet, $h.Cell, $h.Kind, $h.Text, $h.Name, $h.Path)
-        $result.Hits[$i].Number = $h.Number
-    }
-    return $result
-}
-
-function Stop-SearchAhead {
-    param($Ahead)
-
-    $next = 0
-    while ($Ahead.Queue.TryDequeue([ref]$next)) { }   # 途中でやめたときは、残りを読ませない
-    foreach ($w in $Ahead.Workers) {
-        try { $w.PowerShell.Stop() } catch { }
-        $w.PowerShell.Dispose()
-    }
-}
-
-# 別の実行空間で動いているとき: 渡されたファイルを、無くなるまで読む
-if ($global:ExcelToolsSearchWorker -is [hashtable]) {
-    $work = $global:ExcelToolsSearchWorker
-    $next = 0
-    while ($work.Queue.TryDequeue([ref]$next)) {
-        $work.Results[$next] = Read-SearchFile ([pscustomobject]@{ Info = [System.IO.FileInfo]::new($work.Paths[$next]); Relative = $work.Relatives[$next] }) -Ahead
-    }
-    return
-}
+# ファイルが多いときは、残りを分けて同時に読む（Get-ToolResult）。別の実行空間で動いているときは、渡されたファイルを読んで終わる
+$readItem = { param($Item, $Ahead) Read-SearchFile ([pscustomobject]@{ Info = [System.IO.FileInfo]::new($Item.Path); Relative = $Item.Relative }) -Ahead:$Ahead }
+if (Test-ToolWorker $toolPath) { Invoke-ToolWorker $readItem; return }
 
 $extSet = @{}
 if ($IncludeWord) { $Extensions = @($Extensions) + @('.docx', '.docm') }
@@ -1698,12 +1603,11 @@ $cache = $null
 if ($global:ExcelToolsSearchCache -is [hashtable]) { $cache = $global:ExcelToolsSearchCache }
 $cacheOptions = @($Pattern, [bool]$SimpleMatch, [bool]$CaseSensitive, [bool]$IgnoreWidth, (@($Target | Sort-Object) -join ','), [bool]$SkipHiddenSheets, $SheetNamePattern, $SheetNameExclude, [bool]$NoExcel, [bool]$FillMerged) -join "`n"
 
-$ahead     = $null   # 同時に読んでいるとき: Start-SearchAhead の戻り値
-$canAhead  = -not $cache -and $files.Count -ge $aheadFiles
-$readWatch = New-Object System.Diagnostics.Stopwatch   # 1 つずつ読むのにかかった時間
-$readBytes = 0
-$restBytes = 0
-foreach ($entry in $files) { $restBytes += $entry.Info.Length }
+$workOptions = @{
+    Pattern = $Pattern; Target = $Target; SimpleMatch = $SimpleMatch; CaseSensitive = $CaseSensitive; IgnoreWidth = $IgnoreWidth; FillMerged = $FillMerged
+    SkipHiddenSheets = $SkipHiddenSheets; SheetNamePattern = $SheetNamePattern; SheetNameExclude = $SheetNameExclude; NoExcel = $true
+}
+$work = New-ToolWork $toolPath $workOptions @($files | ForEach-Object { @{ Path = $_.Info.FullName; Relative = $_.Relative; Length = $_.Info.Length } }) -Serial:([bool]$cache)
 
 try {
     $index = 0
@@ -1728,11 +1632,15 @@ try {
                 $cacheKey = $null
             }
         }
-        if ($ahead) { $result = Receive-SearchAhead $ahead ($index - 1) }
-        if ($null -eq $result -or $result.Later) {
-            $readWatch.Start()
-            $result = Read-SearchFile $entry
-            $readWatch.Stop()
+        if ($null -eq $result) {
+            $result = Get-ToolResult $work ($index - 1) $readItem
+            # 別の実行空間で作った結果は、その実行空間のクラスのものなので、ここのクラスで作り直す
+            for ($i = 0; $i -lt $result.Hits.Count; $i++) {
+                $h = $result.Hits[$i]
+                if ($h -is [SearchExcelHit]) { break }
+                $result.Hits[$i] = [SearchExcelHit]::new($h.File, $h.Location, $h.Sheet, $h.Cell, $h.Kind, $h.Text, $h.Name, $h.Path)
+                $result.Hits[$i].Number = $h.Number
+            }
         }
 
         if ($result.Error) {
@@ -1750,20 +1658,11 @@ try {
                 }
             }
         }
-
-        # 残りにかかりそうな時間が長ければ、同時に読み始める
-        $readBytes += $file.Length
-        $restBytes -= $file.Length
-        if ($canAhead -and -not $ahead -and $readWatch.ElapsedMilliseconds -ge $aheadAfter -and $files.Count - $index -ge 4 -and
-            $readWatch.ElapsedMilliseconds * $restBytes / [math]::Max($readBytes, 1) -ge $aheadRest) {
-            $ahead = Start-SearchAhead $index
-            $canAhead = $false
-        }
     }
 }
 finally {
     Write-Progress -Activity 'Excel を検索中' -Completed
-    if ($ahead) { Stop-SearchAhead $ahead }
+    Stop-ToolWork $work
     Close-ExcelApplication
 }
 

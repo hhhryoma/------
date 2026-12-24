@@ -42,10 +42,12 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Import-Module (Join-Path $PSScriptRoot 'ExcelTools.psm1') -Force -DisableNameChecking
 
+$toolPath = $PSCommandPath
 $searchScript = Join-Path $PSScriptRoot 'Search-Excel.ps1'
 $maxAlignCells = 1000000   # 行の対応付けを厳密な LCS で行う「旧の行数 × 新の行数」の上限（超えたら patience diff）
 $pairWindow = 50           # 一致しなかった行どうしを「変更された行」として対応付けるとき、行の位置のずれを見る幅（前後の行数）
 $maxPairCells = 400000     # 一致しなかった行どうしの似ている度合いを求める組の数の上限（超えたら、目印の行で区切ってから比べる。Find-SimilarRows）
+$columnNumbers = @{}        # 列の文字 → 列番号（セルの数だけ引くので、関数を呼ばずに済むように覚えておく）
 $ordinal = [System.StringComparison]::Ordinal   # セルの文字の比べ方（ゼロ幅スペースなどの見えない文字や、大文字・小文字の違いも区別する）
 
 if ($OutXlsx) {
@@ -537,8 +539,13 @@ function Get-RowCells {
     #     返り値: Cols（列番号。小さい順）、Cells（Cols の列ごとの内容）、Signature（行の内容を 1 つにした文字列。同じ内容の行は同じ文字列になる）
     param($Row, [int] $Number)
     $names = @{}
-    foreach ($c in $Row.V.Keys) { $names[(Get-ColumnIndex $c)] = $c }
-    foreach ($c in $Row.F.Keys) { $names[(Get-ColumnIndex $c)] = $c }
+    foreach ($data in $Row.V, $Row.F) {
+        foreach ($c in $data.Keys) {
+            $i = $columnNumbers[$c]
+            if ($null -eq $i) { $i = Get-ColumnIndex $c; $columnNumbers[$c] = $i }
+            $names[$i] = $c
+        }
+    }
     $cols = [int[]]@($names.Keys)
     [Array]::Sort($cols)
     $cells = New-Object string[] $cols.Length
@@ -1181,20 +1188,40 @@ function Format-RowContent {
 }
 
 function Get-ColumnProfile {
-    #     列ごとの「値の出現回数」を数える（列の対応付けに使う）。数式は値と区別するため先頭に = を付ける
+    #     列ごとの「値の出現回数」（Bag）と、値のあるセルの数（Total）を数える（列の対応付けに使う）。数式は値と区別するため先頭に = を付ける
     param($Sheet)
     $prof = @{}
     foreach ($r in $Sheet.Rows.Values) {
-        foreach ($c in $r.V.Keys) {
-            if (-not $prof.ContainsKey($c)) { $prof[$c] = @{} }
-            $prof[$c]['v' + $r.V[$c]] = 1 + [int]$prof[$c]['v' + $r.V[$c]]
-        }
-        foreach ($c in $r.F.Keys) {
-            if (-not $prof.ContainsKey($c)) { $prof[$c] = @{} }
-            $prof[$c]['f' + $r.F[$c]] = 1 + [int]$prof[$c]['f' + $r.F[$c]]
+        foreach ($kind in @(@('v', $r.V), @('f', $r.F))) {
+            $data = $kind[1]
+            foreach ($c in $data.Keys) {
+                $p = $prof[$c]
+                if ($null -eq $p) { $p = @{ Bag = @{}; Total = 0 }; $prof[$c] = $p }
+                $k = $kind[0] + $data[$c]
+                $p.Bag[$k] = 1 + $p.Bag[$k]
+                $p.Total++
+            }
         }
     }
     return $prof
+}
+
+function Get-ColumnSimilarity {
+    #     2 つの列（Get-ColumnProfile）の似ている度合い（Get-BagSimilarity と同じ値）。Least より小さいことが数だけでわかれば 0
+    param($A, $B, [double] $Least = 0)
+    $sum = $A.Total + $B.Total
+    if ($sum -eq 0) { return 1.0 }
+    if ($Least -gt 0 -and [math]::Min($A.Total, $B.Total) / [math]::Max($A.Total, $B.Total) -lt $Least) { return 0.0 }
+    $small = $A.Bag; $large = $B.Bag
+    if ($small.Count -gt $large.Count) { $small = $B.Bag; $large = $A.Bag }
+    $inter = 0
+    foreach ($k in $small.Keys) {
+        $x = $large[$k]
+        if ($null -eq $x) { continue }
+        $y = $small[$k]
+        if ($x -lt $y) { $inter += $x } else { $inter += $y }
+    }
+    return $inter / ($sum - $inter)
 }
 
 function Get-BagSimilarity {
@@ -1227,7 +1254,7 @@ function Get-ColumnMapping {
     $allSimilar = ($oc.Count -eq $nc.Count)
     foreach ($c in $oc) {
         if ($pn.ContainsKey($c)) {
-            $sim = Get-BagSimilarity $po[$c] $pn[$c]
+            $sim = Get-ColumnSimilarity $po[$c] $pn[$c]
             $identity += $sim
             if ($sim -lt 0.8) { $allSimilar = $false }
         }
@@ -1236,8 +1263,10 @@ function Get-ColumnMapping {
     if ($allSimilar) { return $null }
 
     $n = $oc.Count; $m = $nc.Count
+    # 類似度の合計は、列の数（少ない方）より大きくならない。それでも同じ列番地どうしより明らかに良くならなければ、調べなくてよい
+    if ([math]::Min($n, $m) -le $identity + 0.5) { return $null }
     $sim = New-Object 'double[,]' $n, $m
-    for ($i = 0; $i -lt $n; $i++) { for ($j = 0; $j -lt $m; $j++) { $sim[$i, $j] = Get-BagSimilarity $po[$oc[$i]] $pn[$nc[$j]] } }
+    for ($i = 0; $i -lt $n; $i++) { for ($j = 0; $j -lt $m; $j++) { $sim[$i, $j] = Get-ColumnSimilarity $po[$oc[$i]] $pn[$nc[$j]] 0.5 } }
     # 類似度 0.5 以上の組だけを一致とみなし、合計が最大になる順序どおりの対応付けを求める
     $dp = New-Object 'double[,]' ($n + 1), ($m + 1)
     for ($i = $n - 1; $i -ge 0; $i--) {
@@ -1345,6 +1374,19 @@ function Get-SheetSimilarity {
     return Get-BagSimilarity $ba $bb
 }
 
+function Test-SameCells {
+    #     2 つのシートのセル（値・数式）が、番地も含めてすべて同じか
+    param($A, $B)
+    if ($A.Rows.Count -ne $B.Rows.Count) { return $false }
+    foreach ($r in $A.Rows.Keys) {
+        $x = $A.Rows[$r]; $y = $B.Rows[$r]
+        if ($null -eq $y -or $x.V.Count -ne $y.V.Count -or $x.F.Count -ne $y.F.Count) { return $false }
+        foreach ($c in $x.V.Keys) { if (-not [string]::Equals($x.V[$c], $y.V[$c], $ordinal)) { return $false } }
+        foreach ($c in $x.F.Keys) { if (-not [string]::Equals($x.F[$c], $y.F[$c], $ordinal)) { return $false } }
+    }
+    return $true
+}
+
 function Compare-Sheet {
     param([string] $Sheet, $OldSheet, $NewSheet, [string] $OldName)
 
@@ -1356,7 +1398,9 @@ function Compare-Sheet {
     $toNew = @{}
     $oldView = $OldSheet; $newView = $NewSheet
     $cm = $null
-    if (-not $NoColumnAlign -and -not $NoRowAlign) { $cm = Get-ColumnMapping $OldSheet $NewSheet }
+    # セルがすべて同じシート（版を上げても変えないシートが多い）は、行・列の対応を調べず、同じ番地どうしを対応付ける
+    $sameCells = -not $KeyColumn -and (Test-SameCells $OldSheet $NewSheet)
+    if (-not $sameCells -and -not $NoColumnAlign -and -not $NoRowAlign) { $cm = Get-ColumnMapping $OldSheet $NewSheet }
     if ($cm) {
         foreach ($k in $cm.NewToOld.Keys) { $toNew[$cm.NewToOld[$k]] = $k }
         $keepOld = @{}
@@ -1418,7 +1462,8 @@ function Compare-Sheet {
     # ---- 残りの行は内容で対応付ける
     $restOld = @($oldRows | Where-Object { -not $keyedOld.ContainsKey($_) })
     $restNew = @($newRows | Where-Object { -not $keyedNew.ContainsKey($_) })
-    $map = Get-RowMapping -OldRows $restOld -NewRows $restNew -OldBook $oldView -NewBook $newView
+    if ($sameCells) { $map = [pscustomobject]@{ Pairs = @($oldRows | ForEach-Object { , @($_, $_) }); Removed = @(); Added = @() } }
+    else { $map = Get-RowMapping -OldRows $restOld -NewRows $restNew -OldBook $oldView -NewBook $newView }
     foreach ($p in $map.Pairs) { $pairs.Add($p) }
 
     # 削除と追加に同じ内容の行があれば、行の移動とみなす（内容は序数で比べる。大文字・小文字だけが違う行は移動にしない）
@@ -1458,16 +1503,20 @@ function Compare-Sheet {
 
     # ---- 対応付けた行のセルを比べる
     $rowMap = @{}
+    $kinds = @(@('V', '値'), @('F', '数式'))
     foreach ($p in $pairs) {
         $rowMap[$p[0]] = $p[1]
+        if ($sameCells) { continue }
         $o = $oldView.Rows[$p[0]]; $n = $newView.Rows[$p[1]]
-        foreach ($kind in @(@('V', '値'), @('F', '数式'))) {
-            $cols = @{}
-            foreach ($c in @($o[$kind[0]].Keys) + @($n[$kind[0]].Keys)) { $cols[$c] = $true }
-            foreach ($c in ($cols.Keys | Sort-Object { (Get-ColumnIndex $_) })) {
-                $ov = $o[$kind[0]][$c]; $nv = $n[$kind[0]][$c]
-                # 序数で比べる（ゼロ幅スペースなどの見えない文字だけの変更も見落とさない）
-                if ([string]::Equals($ov, $nv, $ordinal)) { continue }
+        foreach ($kind in $kinds) {
+            $ovs = $o[$kind[0]]; $nvs = $n[$kind[0]]
+            # 違うセルの列だけを、列の順に並べる。序数で比べる（ゼロ幅スペースなどの見えない文字だけの変更も見落とさない）
+            $cols = @(
+                foreach ($c in $ovs.Keys) { if (-not [string]::Equals($ovs[$c], $nvs[$c], $ordinal)) { $c } }
+                foreach ($c in $nvs.Keys) { if (-not $ovs.ContainsKey($c) -and -not [string]::Equals($null, $nvs[$c], $ordinal)) { $c } })
+            if ($cols.Count -gt 1) { $cols = @($cols | Sort-Object { Get-ColumnIndex $_ }) }
+            foreach ($c in $cols) {
+                $ov = $ovs[$c]; $nv = $nvs[$c]
                 $newCell = (& $L $c) + $p[1]; $oldCell = "$c$($p[0])"
                 # 行・列の挿入・削除でセルと一緒にずれただけの相対参照の数式（=B3*C3 → =B4*C4）は、変更にしない
                 if ($kind[0] -eq 'F' -and $null -ne $ov -and $null -ne $nv -and
@@ -1492,7 +1541,7 @@ function Compare-Sheet {
         $rowPairs = @($pairs | Where-Object { -not $movedPair.ContainsKey(('{0},{1}' -f $_[0], $_[1])) } | ForEach-Object { , @([int]$_[0], [int]$_[1]) })
         $colPairs = $null
         if ($cm) { $colPairs = @($cm.NewToOld.Keys | ForEach-Object { , @((Get-ColumnIndex $cm.NewToOld[$_]), (Get-ColumnIndex $_)) }) }
-        $script:HtmlAlign[$script:CurrentFile + [char]0 + $Sheet] = [pscustomobject]@{ Rows = $rowPairs; Cols = $colPairs }
+        $script:HtmlAlign[$Sheet] = [pscustomobject]@{ Rows = $rowPairs; Cols = $colPairs }
     }
 
     if ($CompareFormat) { Compare-SheetFormat -Sheet $Sheet -Pairs $pairs -OldSheet $OldSheet -NewSheet $NewSheet -OldView $oldView -NewView $newView -ColumnMap $cm -ToNew $toNew }
@@ -1930,14 +1979,38 @@ function Sort-SheetDiff {
     for ($i = 0; $i -lt $count; $i++) { $script:Diffs[$From + $i] = $sorted[$i].Diff }
 }
 
+function Test-SameFile {
+    #     2 つの Excel ブック・Word 文書の中身が、1 バイトも違わないか（違わなければ、読まなくても差分は無い）。
+    #     開けないもの（壊れている・パスワードで保護されている・.xls など）は $false にして、いつもどおり読んで確かめる
+    param([string] $OldPath, [string] $NewPath)
+    if ([System.IO.FileInfo]::new($OldPath).Length -ne [System.IO.FileInfo]::new($NewPath).Length) { return $false }
+    try {
+        $pkg = Open-ZipPackage $NewPath
+        try { if (-not ($pkg.Entries.ContainsKey('xl/workbook.xml') -or $pkg.Entries.ContainsKey('word/document.xml'))) { return $false } }
+        finally { $pkg.Zip.Dispose() }
+        # Excel で開いている最中のファイルも読めるよう、共有モードで開く
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $hashes = foreach ($p in $OldPath, $NewPath) {
+            $fs = New-Object System.IO.FileStream($p, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            try { [Convert]::ToBase64String($sha.ComputeHash($fs)) }
+            finally { $fs.Dispose(); $sha.Dispose() }
+        }
+        return $hashes[0] -ceq $hashes[1]
+    }
+    catch { return $false }
+}
+
 function Compare-Book {
     param([string] $OldPath, [string] $NewPath)
 
+    # -KeyColumn は、キーの重複を知らせるため、同じ中身でも読む
+    if (-not $KeyColumn -and (Test-SameFile $OldPath $NewPath)) { return }
     $oldBook = Read-Book $OldPath
     $newBook = Read-Book $NewPath
     $firstDiff = $script:Diffs.Count
-    # グラフィカルな差分（-OutHtml）は、シートの中身も使う
-    if ($OutHtml) { $script:HtmlBooks[$script:CurrentFile] = [pscustomobject]@{ Old = $oldBook; New = $newBook } }
+    # グラフィカルな差分（-OutHtml）は、シートの中身も使う（ConvertTo-BookHtmlPart）
+    if ($OutHtml) { $script:HtmlBooks = @{ Old = $oldBook; New = $newBook } }
 
     # 片方にしか無いシートどうしで中身がよく似ていれば、シート名の変更とみなす
     $renamed = @{}   # 新のシート名 → 旧のシート名
@@ -1990,8 +2063,6 @@ function Compare-Book {
     }
     if ($CheckHistory) { Test-HistoryCoverage -NewBook $newBook -Diffs $diffs -Groups $groups }
     Remove-IgnoredDiffs -First $firstDiff
-    # 差分の無いファイルのシートは HTML に入れないので、メモリーから外す
-    if ($OutHtml -and $script:Diffs.Count -eq $firstDiff) { $script:HtmlBooks.Remove($script:CurrentFile) }
 }
 
 # ---------------------------------------------------------------- 差分の分類（表記だけの変更・版情報）
@@ -2088,12 +2159,17 @@ function Test-BookkeepingCell {
     $row = $Sheet.Rows[$m.Groups[2].Value]
     if (-not $row) { return $false }
     $col = Get-ColumnIndex $m.Groups[1].Value
-    $left = @($row.V.Keys | Where-Object { (Get-ColumnIndex $_) -lt $col } | Sort-Object { Get-ColumnIndex $_ })
-    if ($left.Count -eq 0) { return $false }
-    if ((ConvertTo-Label $row.V[$left[-1]]) -notmatch $script:BookkeepingLabel) { return $false }
+    $left = $null; $leftAt = 0   # 左にある、いちばん近い値の列
+    foreach ($c in $row.V.Keys) {
+        $i = $columnNumbers[$c]
+        if ($null -eq $i) { $i = Get-ColumnIndex $c; $columnNumbers[$c] = $i }
+        if ($i -lt $col -and $i -gt $leftAt) { $left = $c; $leftAt = $i }
+    }
+    if (-not $left) { return $false }
+    if ((ConvertTo-Label $row.V[$left]) -notmatch $script:BookkeepingLabel) { return $false }
     # 表紙やシートの上部の欄は、「作成者 | 山田 | 作成日 | 2026/10/01」のように 1 行に見出しが 2 つ以上並ぶことが多い。見出しが 1 つの行だけ、表の中の行かを調べる
     if (@($row.V.Values | Where-Object { (ConvertTo-Label $_) -match $script:BookkeepingLabel }).Count -ge 2) { return $true }
-    return -not (Test-TableRow $Sheet $left[-1] ([int]$m.Groups[2].Value))
+    return -not (Test-TableRow $Sheet $left ([int]$m.Groups[2].Value))
 }
 
 function Test-TableRow {
@@ -2237,8 +2313,9 @@ function Test-HistoryCoverage {
 # ---------------------------------------------------------------- グラフィカルな差分（-OutHtml）
 
 
-$script:HtmlBooks = @{}
-$script:HtmlAlign = @{}   # ファイル名 + [char]0 + 新のシート名 → 対応付けた旧と新の行・列の組
+$script:HtmlBooks = $null   # いま比べている組の、旧と新のシート（@{ Old; New }）
+$script:HtmlAlign = @{}     # いま比べている組の、新のシート名 → 対応付けた旧と新の行・列の組
+$script:HtmlParts = @{}     # ファイル名 → 差分の画面に入れるシートの中身（ConvertTo-BookHtmlPart）
 
 function Read-SheetShapes {
     #     シートの図形・画像・グラフの位置（左上のセルと、右下のセルまたは大きさ。ピクセル）と文字。線（コネクター）は除く。
@@ -2278,10 +2355,10 @@ function Read-SheetLayout {
                 $doc = Read-PartXml -Package $pkg -PartName $parts.Sheets[$name]
                 if (-not $doc) { continue }
                 $default = 8.43
-                $fmt = $doc.SelectSingleNode("//*[local-name()='sheetFormatPr']")
+                $fmt = $doc.SelectSingleNode("/*/*[local-name()='sheetFormatPr']")
                 if ($fmt -and $fmt.GetAttribute('defaultColWidth')) { $v = 0.0; if ([double]::TryParse($fmt.GetAttribute('defaultColWidth'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { $default = $v } }
                 $widths = @{}
-                foreach ($c in $doc.SelectNodes("//*[local-name()='cols']/*[local-name()='col']")) {
+                foreach ($c in $doc.SelectNodes("/*/*[local-name()='cols']/*[local-name()='col']")) {
                     $w = $default
                     $v = 0.0
                     if ([double]::TryParse($c.GetAttribute('width'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { $w = $v }
@@ -2291,13 +2368,13 @@ function Read-SheetLayout {
                     $max = [math]::Min([int]$c.GetAttribute('max'), 1024)
                     for ($i = [int]$c.GetAttribute('min'); $i -le $max; $i++) { $widths[$i] = $px }
                 }
-                $merges = @($doc.SelectNodes("//*[local-name()='mergeCells']/*[local-name()='mergeCell']") | ForEach-Object { $_.GetAttribute('ref') })
+                $merges = @($doc.SelectNodes("/*/*[local-name()='mergeCells']/*[local-name()='mergeCell']") | ForEach-Object { $_.GetAttribute('ref') })
                 # 行の高さ（ポイント → ピクセル）。既定と同じ高さの行は入れない
                 $rowPt = 15.0
                 if ($fmt -and $fmt.GetAttribute('defaultRowHeight')) { $v = 0.0; if ([double]::TryParse($fmt.GetAttribute('defaultRowHeight'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { $rowPt = $v } }
                 $rowPx = [int][math]::Round($rowPt * 4 / 3)
                 $heights = @{}
-                foreach ($row in $doc.SelectNodes("//*[local-name()='sheetData']/*[local-name()='row'][@ht or @hidden]")) {
+                foreach ($row in $doc.SelectNodes("/*/*[local-name()='sheetData']/*[local-name()='row'][@ht or @hidden]")) {
                     $r = 0
                     if (-not [int]::TryParse($row.GetAttribute('r'), [ref]$r)) { continue }
                     $hidden = $row.GetAttribute('hidden')
@@ -2322,6 +2399,7 @@ function Add-JsonText {
     #     文字を JSON の文字列として足す（HTML の中に置くので < > & も逃がす）
     param([System.Text.StringBuilder] $Builder, $Text)
     if ($null -eq $Text) { [void]$Builder.Append('null'); return }
+    if (-not $script:JsonEscape.IsMatch([string]$Text)) { [void]$Builder.Append('"').Append([string]$Text).Append('"'); return }
     $escaped = $script:JsonEscape.Replace([string]$Text, [System.Text.RegularExpressions.MatchEvaluator]{ param($m) '\u{0:x4}' -f [int][char]$m.Value })
     [void]$Builder.Append('"').Append($escaped).Append('"')
 }
@@ -2448,6 +2526,56 @@ function Add-ImageJson {
     return $skipped
 }
 
+function ConvertTo-BookHtmlPart {
+    #     1 組のブックの、差分の画面に入れるシートの中身（JSON の配列の中身）と、画像（Add-ImageNeeds）。比べた直後に組ごとに作る
+    #     Books: 旧と新のシート（@{ Old; New }）。Diffs: その組の差分。行・列の対応付けは $script:HtmlAlign（新のシート名 → 行・列の組）
+    param($Books, $Diffs, [string] $OldPath, [string] $NewPath)
+    $json = New-Object System.Text.StringBuilder
+    $needs = New-Object System.Collections.Generic.List[object]
+    if ([System.IO.Path]::GetExtension($NewPath).ToLowerInvariant() -eq '.docx') { $oldLayout = Get-WordLayout $Books.Old; $newLayout = Get-WordLayout $Books.New }
+    else { $oldLayout = Read-SheetLayout $OldPath; $newLayout = Read-SheetLayout $NewPath }
+    # 名前を変えたシート（新の名前 → 旧の名前）
+    $renamed = @{}
+    foreach ($d in @($Diffs | Where-Object { $_.Kind -eq 'シート' -and $_.Change -eq '名前変更' })) { $renamed[$d.New] = $d.Old }
+    $sheets = New-Object System.Collections.Generic.List[object]
+    foreach ($name in $Books.New.Keys) {
+        $oldName = $null
+        if ($Books.Old.Contains($name)) { $oldName = $name } elseif ($renamed.ContainsKey($name)) { $oldName = $renamed[$name] }
+        $sheets.Add([pscustomobject]@{ New = $name; Old = $oldName })
+    }
+    $usedOld = @{}
+    foreach ($x in $sheets) { if ($x.Old) { $usedOld[$x.Old] = $true } }
+    foreach ($name in $Books.Old.Keys) { if (-not $usedOld.ContainsKey($name)) { $sheets.Add([pscustomobject]@{ New = $null; Old = $name }) } }
+    # 図形・画像の差分のあるシートは、画像も入れる（ほかのシートの画像は場所だけを示す。HTML を大きくしないため）
+    $layoutNew = @{}; $layoutOld = @{}
+    foreach ($d in $Diffs) {
+        if ($d.Kind -ne '画像' -and $d.Kind -ne '図形') { continue }
+        if ($d.Sheet) { $layoutNew[$d.Sheet] = $true }
+        if ($d.OldSheet) { $layoutOld[$d.OldSheet] = $true }
+    }
+    foreach ($x in $sheets) {
+        if ($x.New -and $layoutNew.ContainsKey($x.New) -and $newLayout[$x.New]) { Add-ImageNeeds $needs $NewPath $newLayout[$x.New].Shapes }
+        if ($x.Old -and $layoutOld.ContainsKey($x.Old) -and $oldLayout[$x.Old]) { Add-ImageNeeds $needs $OldPath $oldLayout[$x.Old].Shapes }
+    }
+    $firstSheet = $true
+    foreach ($x in $sheets) {
+        if (-not $firstSheet) { [void]$json.Append(',') }
+        $firstSheet = $false
+        [void]$json.Append('{"name":'); Add-JsonText $json $x.New
+        [void]$json.Append(',"oldName":'); Add-JsonText $json $x.Old
+        [void]$json.Append(',"new":'); Add-SheetJson $json $(if ($x.New) { $Books.New[$x.New] } else { $null }) $(if ($x.New) { $newLayout[$x.New] } else { $null })
+        [void]$json.Append(',"oldSheet":'); Add-SheetJson $json $(if ($x.Old) { $Books.Old[$x.Old] } else { $null }) $(if ($x.Old) { $oldLayout[$x.Old] } else { $null })
+        $align = $null
+        if ($x.New -and $x.Old) { $align = $script:HtmlAlign[$x.New] }
+        if ($align) {
+            [void]$json.Append(',"rp":[' + ((@($align.Rows | ForEach-Object { '[{0},{1}]' -f $_[0], $_[1] })) -join ',') + ']')
+            if ($null -ne $align.Cols) { [void]$json.Append(',"cp":[' + ((@($align.Cols | ForEach-Object { '[{0},{1}]' -f $_[0], $_[1] })) -join ',') + ']') }
+        }
+        [void]$json.Append('}')
+    }
+    return @{ Sheets = $json.ToString(); Needs = $needs }
+}
+
 function Export-DiffHtml {
     #     差分をシートの方眼のまま色付けして見る HTML（1 ファイル。外部のファイル・通信を使わない）
     param([string] $OutPath, $Summary)
@@ -2497,49 +2625,10 @@ function Export-DiffHtml {
             [void]$sb.Append('}')
         }
         [void]$sb.Append('],"sheets":[')
-        $books = $script:HtmlBooks[$s.File]
-        if ($books -and $s.State -eq '差分あり') {
-            if ([System.IO.Path]::GetExtension($s.New).ToLowerInvariant() -eq '.docx') { $oldLayout = Get-WordLayout $books.Old; $newLayout = Get-WordLayout $books.New }
-            else { $oldLayout = Read-SheetLayout $s.Old; $newLayout = Read-SheetLayout $s.New }
-            # 名前を変えたシート（新の名前 → 旧の名前）
-            $renamed = @{}
-            foreach ($d in @($fileDiffs | Where-Object { $_.Kind -eq 'シート' -and $_.Change -eq '名前変更' })) { $renamed[$d.New] = $d.Old }
-            $sheets = New-Object System.Collections.Generic.List[object]
-            foreach ($name in $books.New.Keys) {
-                $oldName = $null
-                if ($books.Old.Contains($name)) { $oldName = $name } elseif ($renamed.ContainsKey($name)) { $oldName = $renamed[$name] }
-                $sheets.Add([pscustomobject]@{ New = $name; Old = $oldName })
-            }
-            $usedOld = @{}
-            foreach ($x in $sheets) { if ($x.Old) { $usedOld[$x.Old] = $true } }
-            foreach ($name in $books.Old.Keys) { if (-not $usedOld.ContainsKey($name)) { $sheets.Add([pscustomobject]@{ New = $null; Old = $name }) } }
-            # 図形・画像の差分のあるシートは、画像も入れる（ほかのシートの画像は場所だけを示す。HTML を大きくしないため）
-            $layoutNew = @{}; $layoutOld = @{}
-            foreach ($d in $fileDiffs) {
-                if ($d.Kind -ne '画像' -and $d.Kind -ne '図形') { continue }
-                if ($d.Sheet) { $layoutNew[$d.Sheet] = $true }
-                if ($d.OldSheet) { $layoutOld[$d.OldSheet] = $true }
-            }
-            foreach ($x in $sheets) {
-                if ($x.New -and $layoutNew.ContainsKey($x.New) -and $newLayout[$x.New]) { Add-ImageNeeds $imageNeeds $s.New $newLayout[$x.New].Shapes }
-                if ($x.Old -and $layoutOld.ContainsKey($x.Old) -and $oldLayout[$x.Old]) { Add-ImageNeeds $imageNeeds $s.Old $oldLayout[$x.Old].Shapes }
-            }
-            $firstSheet = $true
-            foreach ($x in $sheets) {
-                if (-not $firstSheet) { [void]$sb.Append(',') }
-                $firstSheet = $false
-                [void]$sb.Append('{"name":'); Add-JsonText $sb $x.New
-                [void]$sb.Append(',"oldName":'); Add-JsonText $sb $x.Old
-                [void]$sb.Append(',"new":'); Add-SheetJson $sb $(if ($x.New) { $books.New[$x.New] } else { $null }) $(if ($x.New) { $newLayout[$x.New] } else { $null })
-                [void]$sb.Append(',"oldSheet":'); Add-SheetJson $sb $(if ($x.Old) { $books.Old[$x.Old] } else { $null }) $(if ($x.Old) { $oldLayout[$x.Old] } else { $null })
-                $align = $null
-                if ($x.New -and $x.Old) { $align = $script:HtmlAlign[$s.File + [char]0 + $x.New] }
-                if ($align) {
-                    [void]$sb.Append(',"rp":[' + ((@($align.Rows | ForEach-Object { '[{0},{1}]' -f $_[0], $_[1] })) -join ',') + ']')
-                    if ($null -ne $align.Cols) { [void]$sb.Append(',"cp":[' + ((@($align.Cols | ForEach-Object { '[{0},{1}]' -f $_[0], $_[1] })) -join ',') + ']') }
-                }
-                [void]$sb.Append('}')
-            }
+        $part = $script:HtmlParts[$s.File]
+        if ($part -and $s.State -eq '差分あり') {
+            [void]$sb.Append($part.Sheets)
+            $imageNeeds.AddRange($part.Needs)
         }
         [void]$sb.Append(']}')
     }
@@ -3119,6 +3208,43 @@ function Remove-OldVersions {
     return $removed
 }
 
+function Get-PairResult {
+    #     1 組（Item の Old・New のファイル）を比べ、差分と、そのほかの結果（改訂履歴の下書き・差分の画面に入れるシートの中身など）をまとめて返す（Add-PairResult で足す）。
+    #     Ahead: 順番より先に比べるとき。Excel で読むもの（.xls・.xlsb）と比べられなかったものは、順番が来たときに 1 つだけで比べる
+    param($Item, [bool] $Ahead)
+    if ($Ahead -and @(@($Item.Old, $Item.New) | Where-Object { [System.IO.Path]::GetExtension($_) -match '^\.xlsb?$' }).Count -gt 0) { return @{ Later = $true } }
+    $kept = @($script:Diffs, $script:IgnoredCounts, $script:HistoryDrafts)
+    $result = @{
+        File = $Item.File; Diffs = New-Object System.Collections.Generic.List[object]; Ignored = @{ '表記' = 0; '版情報' = 0 }; Drafts = New-Object System.Collections.Generic.List[object]
+        HtmlPart = $null; Warnings = New-Object System.Collections.Generic.List[string]; Error = $null; Later = $false
+    }
+    $script:Diffs = $result.Diffs; $script:IgnoredCounts = $result.Ignored; $script:HistoryDrafts = $result.Drafts; $script:HtmlBooks = $null; $script:HtmlAlign = @{}
+    $script:CurrentFile = $Item.File; $script:CurrentOldPath = $Item.Old; $script:CurrentNewPath = $Item.New
+    try { Compare-Book -OldPath $Item.Old -NewPath $Item.New 3>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.WarningRecord]) { $result.Warnings.Add($_.Message) } } }
+    catch { $result.Error = $_.Exception.Message; $result.Later = $Ahead }
+    finally {
+        $script:Diffs = $kept[0]; $script:IgnoredCounts = $kept[1]; $script:HistoryDrafts = $kept[2]
+        $script:OldSheetName = $null
+    }
+    # 差分の画面に入れるシートの中身も、組ごとに作っておく（シートの中身は大きいので、返さずにここで捨てる）
+    if ($script:HtmlBooks -and -not $result.Error -and $result.Diffs.Count -gt 0) { $result.HtmlPart = ConvertTo-BookHtmlPart $script:HtmlBooks $result.Diffs $Item.Old $Item.New }
+    $script:HtmlBooks = $null; $script:HtmlAlign = @{}
+    return $result
+}
+
+function Add-PairResult {
+    param($Result)
+    $script:Diffs.AddRange($Result.Diffs)
+    $script:HistoryDrafts.AddRange($Result.Drafts)
+    foreach ($k in $Result.Ignored.Keys) { $script:IgnoredCounts[$k] += $Result.Ignored[$k] }
+    if ($Result.HtmlPart) { $script:HtmlParts[$Result.File] = $Result.HtmlPart }
+    foreach ($w in $Result.Warnings) { Write-Warning $w }
+}
+
+# 組が多いときは、残りを分けて同時に比べる（Get-ToolResult）。別の実行空間で動いているときは、渡された組を比べて終わる
+$readPair = { param($Item, $Ahead) Get-PairResult $Item $Ahead }
+if (Test-ToolWorker $toolPath) { Invoke-ToolWorker $readPair; return }
+
 $pairs = New-Object System.Collections.Generic.List[object]
 function Add-ComparePairs {
     #     比べる組（旧・新のファイル）を $pairs に足す。フォルダどうしなら、同じ相対パスと、版数だけが違う名前のファイルを組にする。
@@ -3237,6 +3363,16 @@ $summary = New-Object System.Collections.Generic.List[object]
 $index = 0
 $markedCount = 0
 $overwritten = New-Object System.Collections.Generic.List[string]   # 版情報のほかに違いの無い版の組（-Versions）
+$items = @($pairs | Where-Object { -not $_.Stale -and $_.Old -and $_.New } | ForEach-Object {
+        @{ File = $_.Relative; Old = $_.Old; New = $_.New; Length = [math]::Max([System.IO.FileInfo]::new($_.Old).Length, [System.IO.FileInfo]::new($_.New).Length) }
+    })
+$workOptions = @{ Old = '-'; New = '-'; NoExcel = $true }
+foreach ($name in 'KeyColumn', 'NoRowAlign', 'NoColumnAlign', 'CompareFormat', 'CheckHistory', 'HistorySheet', 'Ignore', 'OutHistory', 'OutHtml') {
+    if ($PSBoundParameters.ContainsKey($name)) { $workOptions[$name] = $PSBoundParameters[$name] }
+}
+$work = New-ToolWork $toolPath $workOptions $items -Serial:($VerbosePreference -ne 'SilentlyContinue')   # 詳しい表示（-Verbose）は、別の実行空間からは出せない
+$itemIndex = 0
+try {
 foreach ($p in $pairs) {
     $index++
     Write-Progress -Activity 'Excel を比較中' -Status ("{0}/{1}  {2}" -f $index, $pairs.Count, $p.Relative) -PercentComplete ([int](100 * $index / $pairs.Count))
@@ -3255,7 +3391,10 @@ foreach ($p in $pairs) {
         elseif (-not $p.New) { Add-Diff '' $null $null 'ファイル' '削除' $p.Relative $null; $state = '削除' }
         else {
             $ignoredBefore = @{ '表記' = $script:IgnoredCounts['表記']; '版情報' = $script:IgnoredCounts['版情報'] }
-            Compare-Book -OldPath $p.Old -NewPath $p.New
+            $result = Get-ToolResult $work $itemIndex $readPair
+            $itemIndex++
+            Add-PairResult $result
+            if ($result.Error) { throw $result.Error }
             if ($script:Diffs.Count -eq $before) { $state = '同じ' } else { $state = '差分あり' }
             # 版を続けて比べたとき（-Versions）、版数の違う 2 つの版が、版情報（表紙の版数・改訂履歴など。-Ignore で外したものも）のほかに違わなければ、
             # 前の版のファイルを直してから版を上げた（前の版が新しい内容で上書きされた）疑いがある
@@ -3294,6 +3433,8 @@ foreach ($p in $pairs) {
     }
     $summary.Add([pscustomobject]@{ File = $p.Relative; State = $state; Count = $script:Diffs.Count - $before; Old = $p.Old; New = $p.New })
 }
+}
+finally { Stop-ToolWork $work }
 Write-Progress -Activity 'Excel を比較中' -Completed
 if ($overwritten.Count -gt 0) {
     Write-Warning ('版情報（表紙の版数・改訂履歴など）のほかに違いの無い版があります。前の版のファイルが新しい内容で上書きされていませんか（前の版のファイルを直してから版を上げた など。変更は、前に納品した版などと比べて確かめてください）: {0}' -f ($overwritten -join '・'))
