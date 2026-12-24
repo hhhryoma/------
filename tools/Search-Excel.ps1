@@ -419,13 +419,12 @@ function New-Hit {
 #     ほかの書き方のセルは残し、今までどおり 1 つずつ見る（除けなくても、遅くなるだけで結果は変わらない）。
 
 function Get-LiteralWords {
-    #     検索パターンが記号の無い語（A|B のように並べたものも）なら、その語。ほかの正規表現なら空
+    #     一致する文字に、必ずどれか 1 つは入る語。受注番号|受注日 → その 2 つ、ORDER_[A-Z]+ → ORDER_。\d{4} のように決まった文字の無い正規表現なら空
     if ($SimpleMatch) {
         if ($IgnoreWidth) { return @($Pattern.Normalize($nfkc)) }
         return @($Pattern)
     }
-    if ($Pattern -match '[\\.\[\]*+?{}^$#()]') { return @() }
-    return @($Pattern.Split('|'))
+    return @(Get-RegexRequiredWord $Pattern)
 }
 
 function Read-SheetText {
@@ -488,7 +487,7 @@ function Remove-UnmatchedCells {
         # シートの XML のどこにも語が無ければ、文字・数式のセルも一致しない
         $probe = $Xml
         if ($IgnoreWidth) { $probe = $probe.Normalize($nfkc) }
-        $textOk = -not $rx.IsMatch($probe)
+        $textOk = -not $literalRx.IsMatch($probe)
     }
     $filter = Get-CellFilter -Shared $Shared -Text $textOk
     return $emptyRow.Replace($filter.Replace($Xml, ''), '')
@@ -1418,10 +1417,10 @@ function Get-FileSignature {
 
 # 一致しないセルを先に除く処理の準備（Remove-UnmatchedCells）
 $literalWords  = @(Get-LiteralWords)
-# 数のセルを除けるか: どの語にも、数・日付の文字（0-9 . + - E e : / 空白）でない文字がある
-$literalNumber = $literalWords.Count -gt 0 -and @($literalWords | Where-Object { $_ -notmatch '[^0-9.+\-Ee:/ ]' }).Count -eq 0
-# 文字・数式のセルを除けるか: 改行などの制御文字と、数式の先頭に付ける = が語に無い
-$literalText   = $literalNumber -and @($literalWords | Where-Object { $_ -match '[=\x00-\x1F]' }).Count -eq 0
+$literalLevel  = Get-SearchWordLevel $literalWords
+$literalNumber = $literalLevel -ge 1   # 数のセルを除ける
+$literalText   = $literalLevel -ge 2   # 文字・数式のセルも除ける（語がシートの XML に無いとき）
+$literalRx     = [regex]::new((@($literalWords | ForEach-Object { [regex]::Escape($_) }) -join '|'), $regexOptions)
 $maxSharedIds  = 200
 $cellFilters   = @{}
 $emptyRow      = [regex]::new('<row r="[0-9]+"[^<>]*>\s*</row>')

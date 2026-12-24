@@ -531,7 +531,8 @@ Test-Case 'Search-Excel: 一致しないセルを先に除いても、結果は 
     }
 
     $list = { param($hits, $name) @($hits | Where-Object { $_.Sheet -eq $name -and $_.Kind -ne 'シート名' } | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Cell, $_.Kind, $_.Text, $_.Number }) }
-    foreach ($p in '受注', '受注|ID', 'ID', '時間', 'TRUE', '12', 'C10', '=受注', '=SUM', 'N/A', '商品', '在庫', '出荷', '率', '無い語', '^受注', '受.*号', '\d', '\S') {
+    foreach ($p in '受注', '受注|ID', 'ID', '時間', 'TRUE', '12', 'C10', '=受注', '=SUM', 'N/A', '商品', '在庫', '出荷', '率', '無い語', '^受注', '受.*号', '\d', '\S',
+        '受注(番号|率)', '(受注|ID)', '商品?', '(在庫|)', '[^受]注', 'C1\d', '=SUM\(', '\d+時間', '無い.+語$', '受注(?!番号)') {
         foreach ($o in @{}, @{ SimpleMatch = $true }, @{ IgnoreWidth = $true }, @{ CaseSensitive = $true }, @{ Target = 'Formula' }, @{ Target = 'Value'; FillMerged = $true }) {
             $hits = @(& $SearchExcel -Pattern $p -Path $path @o 6>$null)
             $note = '{0} {1}' -f $p, (@($o.Keys | ForEach-Object { '-' + $_ }) -join ' ')
@@ -540,10 +541,12 @@ Test-Case 'Search-Excel: 一致しないセルを先に除いても、結果は 
     }
     # 比べる 2 枚とも見つからない、ということが無いように、主なものは中身も確かめる
     Assert-Equal @('B1', 'F1', 'F1', 'H1', 'I1', 'J1', 'W1', 'X1', 'Y1', 'AA1', 'AC1', 'AD1') @((& $list @(& $SearchExcel -Pattern '受注' -Path $path 6>$null) '除く') | Where-Object { $_ -match '^[A-Z]+1\|' } | ForEach-Object { $_.Split('|')[0] }) '受注 のセル'
-    foreach ($e in @('商品', 'AI1|値|商品|False'), @('出荷', 'AJ1|値|出荷|False'), @('C10', 'Y1|数式|=C10+受注率|False'), @('=SUM', 'V1|数式|=SUM(A1:A3)|False')) {
+    foreach ($e in @('商品', 'AI1|値|商品|False'), @('出荷', 'AJ1|値|出荷|False'), @('C10', 'Y1|数式|=C10+受注率|False'), @('=SUM', 'V1|数式|=SUM(A1:A3)|False'),
+        @('^商.', 'AI1|値|商品|False'), @('出(荷|庫)', 'AJ1|値|出荷|False'), @('C1\d\+', 'Y1|数式|=C10+受注率|False'), @('SUM\(', 'V1|数式|=SUM(A1:A3)|False')) {
         Assert-Equal @($e[1]) (& $list @(& $SearchExcel -Pattern $e[0] -Path $path 6>$null) '除く') $e[0]
     }
     Assert-Equal @('U1|値|31時間30|False') (& $list @(& $SearchExcel -Pattern '時間' -Path $letters 6>$null) '除く') '書式の文字'
+    Assert-Equal @('U1|値|31時間30|False') (& $list @(& $SearchExcel -Pattern '\d+時間\d+' -Path $letters 6>$null) '除く') '書式の文字（正規表現）'
     Assert-Equal @('A1|値|在庫|False') (& $list @(& $SearchExcel -Pattern '在庫' -Path $path 6>$null) 'エスケープ') 'エスケープ'
     Assert-Equal @('番地なし!C2', '番地なし!B3') @(& $SearchExcel -Pattern '受注番号' -Path $path -SheetNamePattern '番地なし' 6>$null | ForEach-Object { $_.Location }) '番地の無いセル'
 }

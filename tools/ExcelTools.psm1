@@ -5009,4 +5009,132 @@ namespace ExcelTools {
     }
 }
 
+# ---------------------------------------------------------------- 検索パターンに必ず入る語（検索を速くするため）
+#     ORDER_[A-Z]+ に一致する文字には、必ず ORDER_ が入る。こうした語を取り出し、語の無いセルを先に除く。
+#     少しでも判断できない書き方があれば、語なし（空）を返す。語なしなら 1 つずつ見るので、遅くなるだけで結果は変わらない。
+
+$regexGroupOpen  = [regex]::new('\G\(\?(:|=|!|<=|<!)')
+$regexClass      = [regex]::new('\G\[\^?\]?(?:[^\]\\\[]|\\.)*\]', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+$regexEscape     = [regex]::new('\G\\(?:[dDwWsSbBAzZGtnrfvae]|[pP]\{[^}]*\}|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2})')
+$regexQuantifier = [regex]::new('\G(?:[*+?]|\{([0-9]+)(?:,[0-9]*)?\})\??')
+
+function Get-SearchWordLevel {
+    #     どのセルを先に除けるか。0: 除けない　1: 数のセル　2: 数のセルと、文字・数式のセル
+    param([string[]] $Words)
+
+    if (-not $Words) { return 0 }
+    $level = 2
+    foreach ($w in $Words) {
+        # 数・日付の文字（0-9 . + - E e : / 空白）だけの語は、数のセルにも一致する
+        if ($w -notmatch '[^0-9.+\-Ee:/ ]') { return 0 }
+        # 改行などの制御文字・数式の先頭に付ける =・前の文字と合わさる記号は、シートの XML の文字と同じ形とは限らない
+        if ($w -match '[=\x00-\x1F\p{M}]') { $level = 1 }
+    }
+    return $level
+}
+
+function Get-RegexRequiredWord {
+    #     正規表現に一致する文字に、必ずどれか 1 つは入る語。受注(番号|日) → 受注、受注.*|ORDER_[A-Z]+ → 受注, ORDER_。分からなければ空
+    param([string] $Pattern)
+
+    $state = @{ Text = $Pattern; At = 0; Ok = $true }
+    $words = @(Read-RegexAlternatives $state)
+    if (-not $state.Ok -or $state.At -lt $Pattern.Length) { return }
+    return $words
+}
+
+function Read-RegexAlternatives {
+    #     A|B|C を ) か終わりまで読む。どの選択肢にも必ず入る語があるときだけ、それを合わせて返す
+    param($State)
+
+    $all = New-Object System.Collections.Generic.List[string]
+    $known = $true
+    while ($true) {
+        $words = @(Read-RegexSequence $State)
+        if (-not $State.Ok) { return }
+        if ($words.Count -eq 0) { $known = $false }
+        foreach ($w in $words) { if (-not $all.Contains($w)) { $all.Add($w) } }
+        if ($State.At -ge $State.Text.Length -or $State.Text[$State.At] -ne '|') { break }
+        $State.At++
+    }
+    if ($known) { return $all.ToArray() }
+}
+
+function Read-RegexSequence {
+    #     | か ) か終わりまでを読み、続けて書かれた文字と、( ) の中の語のうち、いちばん多くのセルを除けるものを返す
+    param($State)
+
+    $text = $State.Text
+    $sets = New-Object System.Collections.Generic.List[object]
+    $run  = New-Object System.Text.StringBuilder
+
+    while ($State.At -lt $text.Length) {
+        $c = $text[$State.At]
+        if ($c -eq '|' -or $c -eq ')') { break }
+        $literal = $null
+        $group = @()
+
+        if ($c -eq '(') {
+            $look = $false
+            if ($State.At + 1 -lt $text.Length -and $text[$State.At + 1] -eq '?') {
+                # (?i) などの指定や、名前付きの組は扱わない
+                $m = $regexGroupOpen.Match($text, $State.At)
+                if (-not $m.Success) { $State.Ok = $false; return }
+                $look = $m.Groups[1].Value -ne ':'
+                $State.At += $m.Length
+            }
+            else { $State.At++ }
+            $group = @(Read-RegexAlternatives $State)
+            if (-not $State.Ok -or $State.At -ge $text.Length) { $State.Ok = $false; return }
+            $State.At++
+            if ($look) { $group = @() }   # 前後を確かめるだけの組（(?!…) など）の語は、入るとは限らない
+        }
+        elseif ($c -eq '[') {
+            $m = $regexClass.Match($text, $State.At)
+            if (-not $m.Success) { $State.Ok = $false; return }
+            $State.At += $m.Length
+        }
+        elseif ($c -eq '\') {
+            $m = $regexEscape.Match($text, $State.At)
+            if ($m.Success) { $State.At += $m.Length }
+            else {
+                # \. や \( のような記号だけを、その文字として扱う
+                if ($State.At + 1 -ge $text.Length) { $State.Ok = $false; return }
+                $literal = $text[$State.At + 1]
+                if ([char]::IsLetterOrDigit($literal) -or $literal -eq '_') { $State.Ok = $false; return }
+                $State.At += 2
+            }
+        }
+        elseif ($c -eq '.' -or $c -eq '^' -or $c -eq '$') { $State.At++ }
+        elseif ($regexQuantifier.Match($text, $State.At).Success) { $State.Ok = $false; return }
+        else { $literal = $c; $State.At++ }
+
+        # 後ろの繰り返し（* + ? {n,m}）は、直前の 1 文字か組だけにかかる。0 回でもよいものは、入るとは限らない
+        $q = $regexQuantifier.Match($text, $State.At)
+        $optional = $false
+        if ($q.Success) {
+            $State.At += $q.Length
+            $first = $q.Value[0]
+            $optional = $first -eq '*' -or $first -eq '?' -or ($first -eq '{' -and $q.Groups[1].Value -notmatch '[1-9]')
+        }
+
+        if ($null -ne $literal -and -not $optional) { [void]$run.Append($literal) }
+        if ($null -eq $literal -or $q.Success) {
+            if ($run.Length -gt 0) { $sets.Add(@($run.ToString())); [void]$run.Clear() }
+            if ($group.Count -gt 0 -and -not $optional) { $sets.Add($group) }
+        }
+    }
+    if ($run.Length -gt 0) { $sets.Add(@($run.ToString())) }
+
+    # 除けるセルの多いもの → 語の長いもの の順に選ぶ
+    $best = $null
+    $bestScore = -1
+    foreach ($set in $sets) {
+        $shortest = ($set | ForEach-Object { $_.Length } | Measure-Object -Minimum).Minimum
+        $score = (Get-SearchWordLevel $set) * 100000 + [math]::Min($shortest, 99999)
+        if ($score -gt $bestScore) { $best = $set; $bestScore = $score }
+    }
+    if ($best) { return $best }
+}
+
 Export-ModuleMember -Function *

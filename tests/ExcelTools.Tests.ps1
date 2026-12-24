@@ -316,6 +316,23 @@ Test-Case 'ExcelTools: 障害として数えない状態（取下げ・誤指摘
     Assert-Match (Get-HostText { & (& $tool 'New-WeeklyReport') -BugList $bugs -AsOf '2026-10-23' 3>$null | Out-Null }) '・今週: 起票 2 件'
 }
 
+Test-Case 'ExcelTools: Get-RegexRequiredWord は、正規表現に一致する文字に必ず入る語を返し、入るとは限らないとき・分からないときは返さない' {
+    foreach ($e in @(
+            @('受注番号', '受注番号'), @('受注番号|受注日', '受注番号/受注日'), @('受注(番号|日)', '受注'), @('(受注|発注)(番号|日付)', '受注/発注'),
+            @('ORDER_[A-Z]+', 'ORDER_'), @('^見つからない.*語$', '見つからない'), @('\(仮\)', '(仮)'), @('T_\w+?名称一覧', '名称一覧'), @('(受注){2}', '受注'), @('[]a]受注', '受注'),
+            # 0 回でもよい文字・組と、前後を確かめるだけの組は使わない
+            @('受注?番号', '番号'), @('受注+番', '受注'), @('(受注書)?番号', '番号'), @('(受注書){0,2}番号', '番号'), @('(受注書|)番号', '番号'), @('(?!受注書)番号', '番号'), @('番号(?=受注書)', '番号'),
+            # 決まった文字が無い
+            @('\d{4}', ''), @('[受注]', ''), @('.', ''), @('受注|', ''), @('受注|\d+', ''), @('(受注)*', ''), @('', ''),
+            # 扱わない書き方
+            @('(?i)受注', ''), @('(?<n>受注)番号', ''), @('(受)\1注', ''), @('[a-z-[aeiou]]受注', ''))) {
+        Assert-Equal $e[1] (@(Get-RegexRequiredWord $e[0]) -join '/') $e[0]
+    }
+    # 数のセルにもある文字だけの語より、短くても、多くのセルを除ける語を選ぶ
+    Assert-Equal '番' (@(Get-RegexRequiredWord '12345\d番') -join '/')
+    Assert-Equal @(2, 1, 0, 0, 0) @((Get-SearchWordLevel @('受注', 'ID')), (Get-SearchWordLevel @('=受注')), (Get-SearchWordLevel @('受注', '12')), (Get-SearchWordLevel @('1E+5')), (Get-SearchWordLevel @()))
+}
+
 Test-Case 'ExcelTools: Select-DesignFiles は、同じ文書の古い版・ツールの出力・書き換える前のファイルのフォルダを読まず、種類ごとに 1 回知らせる' {
     $dir = New-TestDir
     $sheet = [ordered]@{ 'S' = @(, @('画面ID', 'SCR001')) }
