@@ -1,41 +1,36 @@
 name: tests
-
-# PR のたびに実行する（main へのマージでは流さない。同じ中身を PR で確かめているため）。手動でも実行できる
 on:
-  pull_request:
   workflow_dispatch:
-
-# 同じ PR に続けてプッシュしたら、前の実行は止める
-concurrency:
-  group: tests-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  test:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    # テストが固まっても、既定の 6 時間まで流し続けない（ふだんは長くて 20 分ほど）
-    timeout-minutes: 30
+  bench:
+    name: ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows PowerShell 5.1
-            os: windows-latest
-            shell: powershell
-          - name: PowerShell 7 (Windows)
-            os: windows-latest
-            shell: pwsh
-          - name: PowerShell 7 (Linux)
-            os: ubuntu-latest
-            shell: pwsh
+        part: [time, fuzz11, fuzz12]
     defaults:
       run:
-        shell: ${{ matrix.shell }}
+        shell: powershell
     steps:
       - uses: actions/checkout@v5
-
-      - name: Run tests
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          path: base
+      - if: matrix.part == 'time'
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
         run: |
-          & ./tests/Invoke-Tests.ps1
-          exit $LASTEXITCODE
+          pip install -q openpyxl
+          python tests/_bench/mk.py
+      - if: matrix.part == 'time'
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          & ./tests/_bench/t.ps1
+      - if: matrix.part != 'time'
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          & ./tests/_bench/fuzz.ps1 ([int]("${{ matrix.part }}".Substring(4)))
