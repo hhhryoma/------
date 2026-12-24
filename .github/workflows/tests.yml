@@ -15,14 +15,23 @@ jobs:
         shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          path: base
       - shell: pwsh
         env:
           PYTHONUTF8: "1"
         run: |
           python tests/_bench/toexcel.py docs/design-sample b96 12
           python tests/_bench/toexcel.py docs/design-sample b480 60
-      - run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          $PSVersionTable.PSVersion.ToString(); [Environment]::ProcessorCount
-          & ./tests/_bench/par.ps1 "$PWD/tools/Search-Excel.ps1" "$PWD/b96"
-          & ./tests/_bench/par.ps1 "$PWD/tools/Search-Excel.ps1" "$PWD/b480"
+          python tests/_bench/mksst.py 1 sst1
+          python tests/_bench/mksst.py 4 mixed
+          python tests/_bench/mkuniq.py uniq
+          python tests/_bench/mkahead.py
+          Copy-Item docs/design-sample mixed/ds -Recurse
+          Copy-Item tests/fixtures mixed/fx -Recurse
+          Get-ChildItem mixed -Recurse -Include *.xls,*.xlsb | Remove-Item
+          [IO.File]::WriteAllText("$PWD/mixed/broken.xlsx", "PK broken")
+          [IO.File]::WriteAllBytes("$PWD/mixed/locked.xlsx", [byte[]](0xD0,0xCF,0x11,0xE0,0xA1,0xB1,0x1A,0xE1))
+      - run: ./tests/_bench/run.ps1 "$PWD/base"

@@ -139,10 +139,11 @@ function Read-PartXml {
     #     KeepSpace: 空白だけの要素（図形の文字の <a:t> </a:t> など）の空白も残す。付けないと空の要素になる
     param($Package, [string] $PartName, [switch] $KeepSpace)
 
-    $reader = New-PartXmlReader -Package $Package -PartName $PartName
-    if ($null -eq $reader) { return $null }
+    $entry = Get-PackageEntry -Package $Package -PartName $PartName
+    if ($null -eq $entry) { return $null }
+    $reader = [System.Xml.XmlReader]::Create($entry.Open(), $script:XmlSettings)
     try {
-        $doc = New-Object System.Xml.XmlDocument
+        $doc = [System.Xml.XmlDocument]::new()
         $doc.XmlResolver = $null
         $doc.PreserveWhitespace = [bool]$KeepSpace
         $doc.Load($reader)
@@ -200,7 +201,7 @@ function Resolve-PartName {
     $slash = $SourcePart.LastIndexOf([char]'/')
     if ($slash -ge 0) { $dir = $SourcePart.Substring(0, $slash) }
 
-    $parts = New-Object System.Collections.Generic.List[string]
+    $parts = [System.Collections.Generic.List[string]]::new()
     if ($dir) { foreach ($seg in $dir.Split('/')) { $parts.Add($seg) } }
     foreach ($seg in $TargetPath.Split('/')) {
         if ($seg -eq '..') { if ($parts.Count -gt 0) { $parts.RemoveAt($parts.Count - 1) } }
@@ -227,13 +228,19 @@ function Get-PartRelationships {
     $doc = Read-PartXml -Package $Package -PartName $relsName
     if ($null -eq $doc) { return ,$list }
 
+    $folder = ''
+    if ($slash -ge 0) { $folder = $PartName.Substring(0, $slash + 1) }
     foreach ($rel in $doc.SelectNodes("//*[local-name()='Relationship']")) {
         if ($rel.GetAttribute('TargetMode') -eq 'External') { continue }
         $type = $rel.GetAttribute('Type')
+        # ほとんどは「worksheets/sheet1.xml」のように下のパーツなので、つなぐだけでよい（ファイルとシートの数だけ呼ばれるので、関数を呼ばない）
+        $target = $rel.GetAttribute('Target')
+        if ($target -match '^/|(?:^|/)\.{0,2}(?:/|$)') { $target = Resolve-PartName -SourcePart $PartName -TargetPath $target }
+        else { $target = $folder + $target }
         $list.Add([pscustomobject]@{
             Id     = $rel.GetAttribute('Id')
             Kind   = $type.Substring($type.LastIndexOf([char]'/') + 1)
-            Target = Resolve-PartName -SourcePart $PartName -TargetPath $rel.GetAttribute('Target')
+            Target = $target
         })
     }
     return ,$list
