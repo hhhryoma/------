@@ -371,7 +371,7 @@ function Read-SharedStrings {
         }
     }
 
-    return [pscustomobject]@{ Strings = $strings; Hits = $hits; OneLine = $oneLine; HitIds = $null; DropNumbers = $false; Filters = @{} }
+    return [pscustomobject]@{ Strings = $strings; Hits = $hits; OneLine = $oneLine; HitIds = $null; DropNumbers = $false }
 }
 
 function Read-DateStyles {
@@ -447,24 +447,17 @@ function Read-SheetText {
 }
 
 function Get-CellFilter {
-    #     除くセルの正規表現。空のセルと、一致しない共有文字列のセル（$Shared.HitIds が $null なら残す）、
-    #     数のセル（$Shared.DropNumbers が $true のとき）、文字・数式のセル（-Text のとき）
+    #     除くセルの正規表現。空のセルと、共有文字列のセル（$Shared.HitIds が $null なら残す）、
+    #     数のセル（$Shared.DropNumbers が $true のとき）、文字・数式のセル（-Text のとき）。
+    #     作るのに時間がかかるので、どのブックでも同じ形にして使い回す（一致する共有文字列のセルは、Remove-UnmatchedCells で印を付けて残す）
     param($Shared, [bool] $Text)
 
-    # 番号の入らないものはどのブックでも同じなので使い回し、入るものはブックの中で使い回す
-    $ids = $Shared.HitIds
-    $filters = $Shared.Filters
-    if (-not $ids) { $filters = $cellFilters }
-    $key = '{0}/{1}/{2}' -f ($null -ne $ids), $Shared.DropNumbers, $Text
-    if ($filters.ContainsKey($key)) { return $filters[$key] }
+    $key = '{0}/{1}/{2}' -f ($null -ne $Shared.HitIds), $Shared.DropNumbers, $Text
+    if ($cellFilters.ContainsKey($key)) { return $cellFilters[$key] }
 
     $num   = '-?[0-9]{1,20}(?:\.[0-9]{1,20})?(?:E-[0-9]{1,3})?'
     $forms = @('(?: t="[A-Za-z]+")?(?: ?/>|></c>)')
-    if ($null -ne $ids) {
-        $other = ''
-        if ($ids) { $other = '(?!(?:' + $ids + ')<)' }
-        $forms += ' t="s"><v>' + $other + '(?:0|[1-9][0-9]*)</v></c>'
-    }
+    if ($null -ne $Shared.HitIds) { $forms += ' t="s"><v>(?:0|[1-9][0-9]*)</v></c>' }
     if ($Shared.DropNumbers) { $forms += '(?: t="n")?><v>' + $num + '</v></c>' }
     if ($Text) {
         $forms += '(?: t="(?:n|str|e)")?><f>[^<&]*</f>(?:<v>[^<&]*</v>|<v ?/>)?</c>'
@@ -472,10 +465,9 @@ function Get-CellFilter {
         $forms += ' t="inlineStr">(?:<is>(?:<t(?: xml:space="preserve")?>[^<&]*</t>|<t ?/>)</is>)?</c>'
     }
     $source = '<c r="[A-Z]+[0-9]+"(?: s="[0-9]+")?(?:' + ($forms -join '|') + ')'
-    $options = [System.Text.RegularExpressions.RegexOptions]::None
-    if (-not $ids) { $options = [System.Text.RegularExpressions.RegexOptions]::Compiled }   # 作るのに時間がかかるので、使い回すものだけ
-    $filters[$key] = [regex]::new($source, $options)
-    return $filters[$key]
+    # Windows PowerShell 5.1 では、Compiled にしないと、大きなシートで何十倍も遅くなる
+    $cellFilters[$key] = [regex]::new($source, [System.Text.RegularExpressions.RegexOptions]::Compiled)
+    return $cellFilters[$key]
 }
 
 function Remove-UnmatchedCells {
@@ -489,6 +481,8 @@ function Remove-UnmatchedCells {
         if ($IgnoreWidth) { $probe = $probe.Normalize($nfkc) }
         $textOk = -not $literalRx.IsMatch($probe)
     }
+    # 一致する共有文字列のセルは、<v> を <v >（XML としては同じ）に変えて、除く書き方に当てはまらないようにする
+    foreach ($id in $Shared.HitIds) { $Xml = $Xml.Replace('t="s"><v>' + $id + '</v>', 't="s"><v >' + $id + '</v>') }
     $filter = Get-CellFilter -Shared $Shared -Text $textOk
     return $emptyRow.Replace($filter.Replace($Xml, ''), '')
 }
@@ -919,7 +913,7 @@ function Search-OpenXmlWorkbook {
             $dateStyles = Read-DateStyles -Package $pkg -PartName $stylesPart
         }
         else {
-            $shared = [pscustomobject]@{ Strings = @(); Hits = @(); OneLine = @(); HitIds = ''; DropNumbers = $true; Filters = @{} }
+            $shared = [pscustomobject]@{ Strings = @(); Hits = @(); OneLine = @(); HitIds = @(); DropNumbers = $true }
             $dateStyles = @()
         }
         # 先に除いてよいセル（Remove-UnmatchedCells）。経過時間の書式に文字があると（[h]"時間" など）、数のセルにも文字が出るので、数のセルは残す
@@ -928,7 +922,7 @@ function Search-OpenXmlWorkbook {
             $ids = New-Object System.Collections.Generic.List[string]
             $at = $shared.Hits.IndexOf($true)
             while ($at -ge 0 -and $ids.Count -le $maxSharedIds) { $ids.Add([string]$at); $at = $shared.Hits.IndexOf($true, $at + 1) }
-            if ($ids.Count -le $maxSharedIds) { $shared.HitIds = $ids -join '|' }
+            if ($ids.Count -le $maxSharedIds) { $shared.HitIds = $ids.ToArray() }
         }
 
         foreach ($sheet in $wbDoc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) {
