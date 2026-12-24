@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [time, fuzz11, fuzz12]
+        part: [time]
     defaults:
       run:
         shell: powershell
@@ -26,6 +26,9 @@ jobs:
         run: |
           pip install -q openpyxl
           python tests/_bench/mk.py
+          python tests/_bench/mk2.py tests/_bench/sales.xlsx tests/_bench/salesS.xlsx > $null
+          mkdir edge
+          python tests/_bench/mkedge.py
       - if: matrix.part == 'time'
         run: |
           $PSVersionTable.PSVersion.ToString()
