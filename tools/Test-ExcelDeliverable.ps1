@@ -39,6 +39,7 @@ $searchScript = Join-Path $PSScriptRoot 'Search-Excel.ps1'
 $resetScript = Join-Path $PSScriptRoot 'Reset-ExcelView.ps1'
 if ($BackupDir) { $BackupDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BackupDir) }
 
+$toolPath = $PSCommandPath
 foreach ($p in @($Words, $AllowedNames, $FileNamePattern, $HeaderFooterText, $HistorySheet)) {
     if ($p) {
         try { [void][regex]::new($p) }
@@ -133,17 +134,66 @@ function Read-SheetFacts {
         $cellRef = $null
         $counted = $false
         $advance = $true
+        $element = [System.Xml.XmlNodeType]::Element
+        $endElement = [System.Xml.XmlNodeType]::EndElement
+        $digits = '0123456789'.ToCharArray()
+        $columnNumbers = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)   # 列の文字 → 列番号
+        $hasAreas = $PrintAreas -and $PrintAreas.Count -gt 0
         while ($true) {
             if ($advance -and -not $reader.Read()) { break }
             $advance = $true
-            if ($reader.NodeType -eq [System.Xml.XmlNodeType]::EndElement) {
-                if ($reader.LocalName -eq 'sheetView' -and $inFirstView) { $inFirstView = $false; $viewDone = $true }
-                elseif ($reader.LocalName -eq 'c') { $errorCell = $null; $cellRef = $null }
+            $type = $reader.NodeType
+            if ($type -eq $endElement) {
+                if ($inFirstView -and $reader.LocalName -eq 'sheetView') { $inFirstView = $false; $viewDone = $true }
                 continue
             }
-            if ($reader.NodeType -ne [System.Xml.XmlNodeType]::Element) { continue }
+            if ($type -ne $element) { continue }
+            $name = $reader.LocalName
 
-            switch ($reader.LocalName) {
+            # セルの数だけ回るので、よく出る要素は switch に入る前に済ませる
+            if ($name -ceq 'c') {
+                $errorCell = $null
+                $cellRef = $null
+                $counted = $false
+                if (-not $reader.IsEmptyElement) {
+                    $cellRef = $reader.GetAttribute('r')
+                    if ($reader.GetAttribute('t') -eq 'e') { $errorCell = $cellRef }
+                }
+                continue
+            }
+            if ($name -ceq 'v' -or $name -ceq 'is') {
+                if ($cellRef -and -not $counted) {
+                    $counted = $true
+                    $letters = $cellRef.TrimEnd($digits)
+                    $col = $columnNumbers[$letters]
+                    if ($null -eq $col) {
+                        $col = 0
+                        if ($letters -cmatch '^[A-Z]+$') { $col = Get-ColumnIndex $letters }
+                        $columnNumbers[$letters] = $col
+                    }
+                    if ($col -gt 0 -and $letters.Length -lt $cellRef.Length) {
+                        $facts.ValueCells++
+                        if ($col -gt $facts.MaxValueCol) { $facts.MaxValueCol = $col }
+                        if ($hasAreas -and -not (Test-InPrintArea $PrintAreas ([int]$cellRef.Substring($letters.Length)) $col)) {
+                            $facts.Outside++
+                            if ($facts.OutsideRefs.Count -lt 5) { $facts.OutsideRefs.Add($cellRef) }
+                        }
+                    }
+                }
+                if ($errorCell -and $name -ceq 'v') {
+                    $facts.Errors.Add([pscustomobject]@{ Cell = $errorCell; Value = $reader.ReadElementContentAsString() })
+                    $errorCell = $null
+                    $advance = $false
+                }
+                continue
+            }
+            if ($name -ceq 'row') {
+                if (@('1', 'true') -contains $reader.GetAttribute('hidden')) { $facts.HiddenRows++ }
+                continue
+            }
+            if ($name -ceq 'f' -or $name -ceq 't' -or $name -ceq 'r') { continue }
+
+            switch ($name) {
                 'sheetView' {
                     # ブックの表示（workbookViewId）が複数あっても、最初のものだけを見る
                     if (-not $viewDone -and -not $facts.HasView) {
@@ -207,24 +257,6 @@ function Read-SheetFacts {
                     $advance = $false
                 }
                 'colBreaks' { $facts.HasColBreaks = $true }
-                'is' { if ($cellRef -and -not $counted) { Add-ValueCell $facts $cellRef $PrintAreas; $counted = $true } }
-                'row' {
-                    if (@('1', 'true') -contains $reader.GetAttribute('hidden')) { $facts.HiddenRows++ }
-                }
-                'c' {
-                    if ($reader.GetAttribute('t') -eq 'e' -and -not $reader.IsEmptyElement) { $errorCell = $reader.GetAttribute('r') }
-                    $cellRef = $null
-                    if (-not $reader.IsEmptyElement) { $cellRef = $reader.GetAttribute('r') }
-                    $counted = $false
-                }
-                'v' {
-                    if ($cellRef -and -not $counted) { Add-ValueCell $facts $cellRef $PrintAreas; $counted = $true }
-                    if ($errorCell) {
-                        $facts.Errors.Add([pscustomobject]@{ Cell = $errorCell; Value = $reader.ReadElementContentAsString() })
-                        $errorCell = $null
-                        $advance = $false
-                    }
-                }
                 'hyperlink' {
                     $facts.Links.Add([pscustomobject]@{
                         Ref = $reader.GetAttribute('ref')
@@ -239,20 +271,10 @@ function Read-SheetFacts {
     return $facts
 }
 
-function Add-ValueCell {
-    #     値のあるセルを数え、いちばん右の列と、印刷範囲の外にあるセルを覚える
-    param($Facts, [string] $Ref, $PrintAreas)
-    $m = [regex]::Match($Ref, '^([A-Z]+)(\d+)$')
-    if (-not $m.Success) { return }
-    $col = Get-ColumnIndex $m.Groups[1].Value
-    $row = [int]$m.Groups[2].Value
-    $Facts.ValueCells++
-    if ($col -gt $Facts.MaxValueCol) { $Facts.MaxValueCol = $col }
-    if ($PrintAreas -and $PrintAreas.Count -gt 0) {
-        foreach ($a in $PrintAreas) { if ($row -ge $a.R0 -and $row -le $a.R1 -and $col -ge $a.C0 -and $col -le $a.C1) { return } }
-        $Facts.Outside++
-        if ($Facts.OutsideRefs.Count -lt 5) { $Facts.OutsideRefs.Add($Ref) }
-    }
+function Test-InPrintArea {
+    param($PrintAreas, [int] $Row, [int] $Col)
+    foreach ($a in $PrintAreas) { if ($Row -ge $a.R0 -and $Row -le $a.R1 -and $Col -ge $a.C0 -and $Col -le $a.C1) { return $true } }
+    return $false
 }
 
 function Test-PrintSetup {
@@ -964,44 +986,8 @@ function Get-FileKind {
     finally { $fs.Dispose() }
 }
 
-# ---------------------------------------------------------------- 対象ファイルの列挙と実行
+# ---------------------------------------------------------------- 1 ファイルのチェック
 
-
-$files = New-Object System.Collections.Generic.List[object]
-$seen = @{}
-# -BackupDir の中（前に残したファイル）はチェックしない。名前の先頭が同じだけのフォルダ（「旧版」に対する「旧版_資料」など）はチェックする
-$backupPrefix = $null
-if ($BackupDir) { $backupPrefix = $BackupDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar }
-$markerOf = @{}
-foreach ($p in $Path) {
-    $items = @(Get-PathItem $p)
-    if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
-    foreach ($item in $items) {
-        if ($item.PSIsContainer) {
-            $root  = $item.FullName.TrimEnd('\', '/')
-            $found = Get-FolderFile $item.FullName -NoRecurse:$NoRecurse
-        }
-        else {
-            $root  = [System.IO.Path]::GetDirectoryName($item.FullName)
-            $found = @($item)
-        }
-        foreach ($f in $found) {
-            if (@('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx', '.docm') -notcontains $f.Extension.ToLowerInvariant()) { continue }
-            if ($f.Name.StartsWith('~$')) { continue }
-            if ($backupPrefix -and $f.FullName.StartsWith($backupPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-            if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-            if ($seen.ContainsKey($f.FullName)) { continue }
-            $seen[$f.FullName] = $true
-            # 前に書き換える前のファイルを残したフォルダの中は、チェックはするが直さない
-            $kept = $null
-            if ($item.PSIsContainer) { $kept = Get-BackupFolderOf $f.FullName $root $markerOf }
-            $files.Add([pscustomobject]@{ Info = $f; Root = $root; Relative = $f.FullName.Substring($root.Length).TrimStart('\', '/'); Kept = $kept })
-        }
-    }
-}
-if ($files.Count -eq 0) { Write-Warning 'チェックする Excel・Word ファイルがありません。'; return }
-$backupFolders = Get-BackupFolderNames $files.ToArray()
-$renamed = New-Object System.Collections.Generic.List[string]   # 前に残したファイルと名前が同じため、番号を付けて残したもの
 
 function Invoke-FileChecks {
     #     1 ファイルをチェックし、指摘を $script:Issues に足す
@@ -1131,13 +1117,79 @@ function Test-FileLocked {
     catch { return $true }
 }
 
+# ---------------------------------------------------------------- 対象ファイルの列挙と実行
+
+
+# 1 ファイル分の指摘を返す。ファイルが多いときは、残りを分けて同時にチェックする（Get-ToolResult）
+$checkItem = {
+    param($Item, $Ahead)
+    $kept = $script:Issues
+    $script:Issues = New-Object System.Collections.Generic.List[object]
+    try {
+        Invoke-FileChecks ([pscustomobject]@{ Info = [System.IO.FileInfo]::new($Item.Path); Relative = $Item.Relative })
+        return @{ Issues = $script:Issues; Later = ($Ahead -and @($script:Issues | Where-Object { $_.Item -eq '読み取り' }).Count -gt 0) }
+    }
+    finally { $script:Issues = $kept }
+}
+if (Test-ToolWorker $toolPath) { Invoke-ToolWorker $checkItem; return }
+
+$files = New-Object System.Collections.Generic.List[object]
+$seen = @{}
+# -BackupDir の中（前に残したファイル）はチェックしない。名前の先頭が同じだけのフォルダ（「旧版」に対する「旧版_資料」など）はチェックする
+$backupPrefix = $null
+if ($BackupDir) { $backupPrefix = $BackupDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar }
+$markerOf = @{}
+foreach ($p in $Path) {
+    $items = @(Get-PathItem $p)
+    if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
+    foreach ($item in $items) {
+        if ($item.PSIsContainer) {
+            $root  = $item.FullName.TrimEnd('\', '/')
+            $found = Get-FolderFile $item.FullName -NoRecurse:$NoRecurse
+        }
+        else {
+            $root  = [System.IO.Path]::GetDirectoryName($item.FullName)
+            $found = @($item)
+        }
+        foreach ($f in $found) {
+            if (@('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx', '.docm') -notcontains $f.Extension.ToLowerInvariant()) { continue }
+            if ($f.Name.StartsWith('~$')) { continue }
+            if ($backupPrefix -and $f.FullName.StartsWith($backupPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($seen.ContainsKey($f.FullName)) { continue }
+            $seen[$f.FullName] = $true
+            # 前に書き換える前のファイルを残したフォルダの中は、チェックはするが直さない
+            $kept = $null
+            if ($item.PSIsContainer) { $kept = Get-BackupFolderOf $f.FullName $root $markerOf }
+            $files.Add([pscustomobject]@{ Info = $f; Root = $root; Relative = $f.FullName.Substring($root.Length).TrimStart('\', '/'); Kept = $kept })
+        }
+    }
+}
+if ($files.Count -eq 0) { Write-Warning 'チェックする Excel・Word ファイルがありません。'; return }
+$backupFolders = Get-BackupFolderNames $files.ToArray()
+$renamed = New-Object System.Collections.Generic.List[string]   # 前に残したファイルと名前が同じため、番号を付けて残したもの
+
 $script:Fixes = New-Object System.Collections.Generic.List[object]
+if (-not $Fix) {
+    $workOptions = @{
+        Path = $Path; Check = $Check; Words = $Words; AllowedNames = $AllowedNames; Zoom = $Zoom; FileNamePattern = $FileNamePattern
+        RequirePageNumber = $RequirePageNumber; HeaderFooterText = $HeaderFooterText; HistorySheet = $HistorySheet
+    }
+    $work = New-ToolWork $toolPath $workOptions @($files | ForEach-Object { @{ Path = $_.Info.FullName; Relative = $_.Relative; Length = $_.Info.Length } })
+    try {
+        for ($index = 0; $index -lt $files.Count; $index++) {
+            Write-Progress -Activity '提出前チェック' -Status ("{0}/{1}  {2}" -f ($index + 1), $files.Count, $files[$index].Relative) -PercentComplete ([int](100 * ($index + 1) / $files.Count))
+            foreach ($i in (Get-ToolResult $work $index $checkItem).Issues) { $script:Issues.Add($i) }
+        }
+    }
+    finally { Stop-ToolWork $work }
+}
 $index = 0
 foreach ($entry in $files) {
+    if (-not $Fix) { break }
     $index++
     Write-Progress -Activity '提出前チェック' -Status ("{0}/{1}  {2}" -f $index, $files.Count, $entry.Relative) -PercentComplete ([int](100 * $index / $files.Count))
     Invoke-FileChecks $entry
-    if (-not $Fix) { continue }
 
     # 機械で直せる指摘: プロパティの個人名・会社名、ヘッダー／フッターのファイルの場所、表示の状態
     $path = $entry.Info.FullName

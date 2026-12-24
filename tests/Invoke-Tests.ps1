@@ -226,6 +226,21 @@ function New-WordDoc {
     finally { $fs.Dispose() }
 }
 
+function New-TogetherTools {
+    #     少ないファイルでも必ず同時に処理するツールの写し（フォルダのパスを返す）。同時に動かした数は $global:TestAhead に足す
+    $dir = New-TestDir
+    Get-ChildItem -LiteralPath $script:ToolsDir -File | Where-Object { @('.ps1', '.psm1', '.psd1') -contains $_.Extension } | Copy-Item -Destination $dir
+    Copy-Item -LiteralPath (Join-Path $script:ToolsDir 'compare-excel') -Destination $dir -Recurse
+    $module = Join-Path $dir 'ExcelTools.psm1'
+    $text = [System.IO.File]::ReadAllText($module)
+    foreach ($e in @('(?m)^(\$script:AheadAfter\s*= )\d+', '${1}0'), @('(?m)^(\$script:AheadRest\s*= )\d+', '${1}0'), @('(\$Work\.Workers\.Add\()', '$$global:TestAhead++; $1')) {
+        Assert-Equal 1 ([regex]::Matches($text, $e[0])).Count $e[0]
+        $text = [regex]::Replace($text, $e[0], $e[1])
+    }
+    [System.IO.File]::WriteAllText($module, $text, (New-Object System.Text.UTF8Encoding($true)))
+    return $dir
+}
+
 function New-SheetsBook {
     #     複数シートのブックを作る（テスト用）。Sheets: @{ 名前 = @(見出しの配列, 行の配列...) } の順序付き辞書
     param([string] $Path, $Sheets)

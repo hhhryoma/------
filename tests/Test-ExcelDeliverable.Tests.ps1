@@ -574,3 +574,29 @@ Test-Case 'Test-ExcelDeliverable: Get-Help でヘルプが表示される' {
     Assert-Match $h.Synopsis '提出'
     Assert-True (@($h.parameters.parameter | Where-Object { $_.name -notin @('WhatIf', 'Confirm') -and -not $_.description }).Count -eq 0) '説明のないパラメーター'
 }
+
+Test-Case 'Test-ExcelDeliverable: ファイルが多くて同時にチェックするときも、指摘・順番・件数の表示は、1 つずつチェックしたときと同じ' {
+    $together = Join-Path (New-TogetherTools) 'Test-ExcelDeliverable.ps1'
+    $dir = New-TestDir
+    foreach ($i in 1..5) {
+        New-SheetsBook (Join-Path $dir ('設計書{0}_v1.{0}.xlsx' -f $i)) ([ordered]@{ '表紙' = @(@('版数', '1.0'), @('更新日', '2026/04/01')); '改訂履歴' = @(@('版数', '改訂内容'), @("1.$($i % 3)", '初版')); '一覧' = @(@('No', '内容'), @($i, $(if ($i % 2) { 'TODO: 確認中' } else { '確定' }))) })
+    }
+    Copy-Item -Path (Join-Path $delivDir '*') -Destination $dir -Recurse
+    New-WordDoc (Join-Path $dir '設計書5の説明.docx') @('要確認の説明')
+    [System.IO.File]::WriteAllText((Join-Path $dir '設計書3の写し.xlsx'), 'PK こわれたファイル')
+    [System.IO.File]::WriteAllBytes((Join-Path $dir '設計書4の保護.xlsx'), [byte[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1))
+
+    foreach ($o in @{ Check = 'Word', 'Version', 'Hidden'; Words = '確定'; FileNamePattern = '^設計書\d' }, @{ RequirePageNumber = $true; HeaderFooterText = '社外秘'; AllowedNames = 'x'; Zoom = 85 }) {
+        $global:TestAhead = 0
+        $lists = foreach ($tool in $Deliverable, $together) {
+            , @(& $tool $dir @o *>&1 | ForEach-Object {
+                    if ($_ -is [System.Management.Automation.WarningRecord] -or $_ -is [System.Management.Automation.InformationRecord]) { "$_" }
+                    else { ($_.PSObject.Properties | ForEach-Object { '{0}={1}' -f $_.Name, $_.Value }) -join '|' }
+                })
+        }
+        Assert-True ($lists[0].Count -gt 10) '指摘がある'
+        Assert-Equal $lists[0] $lists[1]
+        if ([Environment]::ProcessorCount -ge 2) { Assert-True ($global:TestAhead -ge 1) '同時にチェックしている' }
+    }
+    Remove-Variable -Name TestAhead -Scope Global
+}

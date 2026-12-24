@@ -585,17 +585,8 @@ Test-Case 'Search-Excel: 共有文字列は一致しそうなものだけ読ん�
 }
 
 Test-Case 'Search-Excel: ファイルが多くて同時に読むときも、結果・順番・読めなかったファイルの知らせは、1 つずつ読んだときと同じ' {
-    # 少ないファイルでも必ず同時に読む写しを作って比べる
-    $toolDir = New-TestDir
-    Copy-Item -LiteralPath (Join-Path $script:ToolsDir 'ExcelTools.psm1') -Destination $toolDir
-    $text = [System.IO.File]::ReadAllText($SearchExcel)
-    foreach ($e in @('(?m)^(\$aheadFiles\s*= )\d+', '${1}1'), @('(?m)^(\$aheadAfter\s*= )\d+', '${1}0'), @('(?m)^(\$aheadRest\s*= )\d+', '${1}0'),
-        @('(\$ahead = Start-SearchAhead \$index)', '$1; $global:TestAhead = $ahead.Workers.Count')) {
-        Assert-Equal 1 ([regex]::Matches($text, $e[0])).Count $e[0]
-        $text = [regex]::Replace($text, $e[0], $e[1])
-    }
-    $together = Join-Path $toolDir 'Search-Excel.ps1'
-    [System.IO.File]::WriteAllText($together, $text, (New-Object System.Text.UTF8Encoding($true)))
+    # 少ないファイルでも必ず同時に読む写しと比べる
+    $together = Join-Path (New-TogetherTools) 'Search-Excel.ps1'
 
     $dir = New-TestDir
     foreach ($i in 1..14) { New-SheetsBook (Join-Path $dir ('設計書{0:00}.xlsx' -f $i)) ([ordered]@{ 'S' = @(@('受注番号', '数'), @("受注$i", $i)); '受注一覧' = @(@('x'), @('受注')) }) }
