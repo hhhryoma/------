@@ -11,43 +11,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  bench:
-    name: ${{ matrix.shell }} ${{ matrix.mode }} ${{ matrix.part }}
-    runs-on: windows-latest
-    timeout-minutes: 25
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # テストが固まっても、既定の 6 時間まで流し続けない（ふだんは長くて 20 分ほど）
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { shell: powershell, mode: time, part: 0 }
-          - { shell: pwsh, mode: time, part: 0 }
-          - { shell: powershell, mode: diff, part: 0 }
-          - { shell: powershell, mode: diff, part: 1 }
-          - { shell: powershell, mode: diff, part: 2 }
+          - name: Windows PowerShell 5.1
+            os: windows-latest
+            shell: powershell
+          - name: PowerShell 7 (Windows)
+            os: windows-latest
+            shell: pwsh
+          - name: PowerShell 7 (Linux)
+            os: ubuntu-latest
+            shell: pwsh
     defaults:
       run:
         shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/checkout@v5
-        with:
-          ref: main
-          path: base
-      - name: Bench
-        env:
-          PYTHONIOENCODING: utf-8
-          PYTHONUTF8: 1
+
+      - name: Run tests
         run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          $env:REPO = (Get-Location).Path; $env:BENCH = "$env:RUNNER_TEMP/b"
-          python tests/_bench/toexcel.py docs/design-sample $env:BENCH/d48 6
-          if ('${{ matrix.mode }}' -eq 'time') {
-            Copy-Item $env:BENCH/d48 $env:BENCH/r48 -Recurse; Copy-Item $env:BENCH/d48 $env:BENCH/s48 -Recurse
-            & ./tests/_bench/prep.ps1 $env:BENCH/r48
-            & ./tests/_bench/time.ps1 $env:REPO/base/tools $env:REPO/tools $env:BENCH
-          } else {
-            python -m pip install -q openpyxl
-            python tests/_bench/mkcv.py
-            python tests/_bench/mkforced.py tools $env:BENCH/forced
-            & ./tests/_bench/diff.ps1 $env:REPO/base/tools $env:BENCH/forced $env:BENCH ${{ matrix.part }} 3
-          }
+          & ./tests/Invoke-Tests.ps1
+          exit $LASTEXITCODE
