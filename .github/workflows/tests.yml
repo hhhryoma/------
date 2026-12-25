@@ -1,51 +1,41 @@
 name: tests
 
+# PR のたびに実行する（main へのマージでは流さない。同じ中身を PR で確かめているため）。手動でも実行できる
 on:
   pull_request:
   workflow_dispatch:
 
+# 同じ PR に続けてプッシュしたら、前の実行は止める
 concurrency:
   group: tests-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  bench:
-    name: ${{ matrix.shell }} ${{ matrix.mode }} ${{ matrix.part }}
-    runs-on: windows-latest
-    timeout-minutes: 20
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # テストが固まっても、既定の 6 時間まで流し続けない（ふだんは長くて 20 分ほど）
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { shell: powershell, mode: time, part: 0 }
-          - { shell: pwsh, mode: time, part: 0 }
-          - { shell: powershell, mode: diff, part: 0 }
-          - { shell: powershell, mode: diff, part: 1 }
-          - { shell: powershell, mode: diff, part: 2 }
+          - name: Windows PowerShell 5.1
+            os: windows-latest
+            shell: powershell
+          - name: PowerShell 7 (Windows)
+            os: windows-latest
+            shell: pwsh
+          - name: PowerShell 7 (Linux)
+            os: ubuntu-latest
+            shell: pwsh
     defaults:
       run:
         shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/checkout@v5
-        with:
-          ref: main
-          path: base
-      - name: Bench
-        env:
-          PYTHONIOENCODING: utf-8
-          PYTHONUTF8: 1
+
+      - name: Run tests
         run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          $env:REPO = (Get-Location).Path; $env:BENCH = "$env:RUNNER_TEMP/b"
-          if ('${{ matrix.mode }}' -eq 'time') {
-            python tests/_bench/toexcel.py docs/design-sample $env:BENCH/d48 6
-            & ./tests/_bench/time.ps1 $env:REPO/base/tools $env:REPO/tools $env:BENCH
-            python tests/_bench/mkprof.py Merge-Excel $env:BENCH/prof
-            & ./tests/_bench/cold.ps1 $env:BENCH/prof $env:BENCH/d48 $env:BENCH/p.xlsx 40
-          } else {
-            python tests/_bench/mkmix.py $env:BENCH/mix
-            python tests/_bench/mut.py $env:BENCH/mix $env:BENCH/mix2
-            & ./tests/_bench/cmpM.ps1 ${{ matrix.part }} 3 90 $env:REPO/base/tools $env:REPO/tools "$env:BENCH/mix"
-            & ./tests/_bench/cmpM.ps1 ${{ matrix.part }} 3 90 $env:REPO/base/tools $env:REPO/tools "$env:BENCH/mix2"
-          }
+          & ./tests/Invoke-Tests.ps1
+          exit $LASTEXITCODE

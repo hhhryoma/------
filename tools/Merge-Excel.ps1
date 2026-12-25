@@ -1442,6 +1442,8 @@ function ConvertTo-IndexSheetXml {
     for ($i = 0; $i -lt $columns.Count; $i++) { [void]$sb.Append(('<c r="{0}1" s="{1}" t="inlineStr">{2}</c>' -f (ConvertTo-ColumnName ($i + 1)), $head, (ConvertTo-InlineStringXml $columns[$i][0]))) }
     [void]$sb.Append('</row>')
     $links = New-Object System.Text.StringBuilder
+    # ファイル名・場所などは、シートの数だけ同じ文字が続くので、変換したものを使い回す
+    $strings = New-KeyTable
     $r = 1
     foreach ($s in $script:Out.Sheets) {
         $r++
@@ -1457,12 +1459,16 @@ function ConvertTo-IndexSheetXml {
         }
         [void]$sb.Append(('<row r="{0}"><c r="A{0}" s="{1}"><v>{2}</v></c>' -f $r, $text, $s.Book.No))
         $values = @(@('B', $s.Sheet.NewName, $nameStyle), @('C', $file.Name, $text), @('D', $s.Sheet.Name, $text), @('E', (Get-StateText $s.Sheet.State $s.Sheet.Kind), $text))
-        foreach ($v in $values) { [void]$sb.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f $v[0], $r, $v[2], (ConvertTo-InlineStringXml $v[1]))) }
+        foreach ($v in $values) {
+            if (-not $strings.ContainsKey($v[1])) { $strings[$v[1]] = ConvertTo-InlineStringXml $v[1] }
+            [void]$sb.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f $v[0], $r, $v[2], $strings[$v[1]]))
+        }
         $serial = ($file.Modified - [datetime]'1899-12-30').TotalDays
         if ($script:Date1904) { $serial -= 1462 }
         [void]$sb.Append(('<c r="F{0}" s="{1}"><v>{2}</v></c>' -f $r, $date, $serial.ToString('R', [System.Globalization.CultureInfo]::InvariantCulture)))
         foreach ($v in @(@('G', $file.Path), @('H', ($s.Sheet.Notes -join "`n")))) {
-            $is = ConvertTo-InlineStringXml $v[1]
+            if (-not $strings.ContainsKey($v[1])) { $strings[$v[1]] = ConvertTo-InlineStringXml $v[1] }
+            $is = $strings[$v[1]]
             if ($is) { [void]$sb.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f $v[0], $r, $text, $is)) } else { [void]$sb.Append(('<c r="{0}{1}" s="{2}"/>' -f $v[0], $r, $text)) }
         }
         [void]$sb.Append('</row>')
