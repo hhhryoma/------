@@ -46,7 +46,7 @@ $DroppedKinds = @{
 
 function New-NameMap {
     #     シート名・名前の辞書（大文字小文字を区別しない）
-    return , (New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase))
+    return , [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
 }
 
 function Add-Note {
@@ -57,6 +57,7 @@ function Add-Note {
 }
 
 function Get-NoteTexts {
+    if ($script:Notes.Count -eq 0) { return @() }
     return @($script:Notes.Keys | ForEach-Object { if ($script:Notes[$_] -gt 1) { '{0}（{1} か所）' -f $_, $script:Notes[$_] } else { $_ } })
 }
 
@@ -69,6 +70,15 @@ function Select-Nodes {
     #     SelectNodes の結果を配列にする（書き換えながら回せるように）
     param($Node, [string] $XPath)
     return @($Node.SelectNodes($XPath, $script:Ns))
+}
+
+function Get-NameTable {
+    #     文書に出てくる要素・属性の名前の表。Get(名前) が $null なら、その名前の要素・属性は文書のどこにも無い。
+    #     シートはセルが多く、1 回探すごとに全部のセルを見るので、無いものを探さないように、先にこれを見る
+    param($Node)
+    $doc = $Node.OwnerDocument
+    if ($null -eq $doc) { $doc = $Node }
+    return $doc.NameTable
 }
 
 # ---------------------------------------------------------------- まとめたブック（書き出し先）
@@ -124,6 +134,14 @@ function Write-OutText {
     $writer = New-Object System.IO.StreamWriter($script:Out.Zip.CreateEntry($Name, [System.IO.Compression.CompressionLevel]::Optimal).Open(), (New-Object System.Text.UTF8Encoding($false)))
     try { $writer.Write($Text) } finally { $writer.Dispose() }
     if ($Type) { Register-ContentType $Name $Type }
+}
+
+function Write-OutXml {
+    #     書き換えた XML のパーツを書く（文字列にせず、そのまま ZIP に書く）
+    param([string] $Name, [System.Xml.XmlDocument] $Doc, [string] $Type)
+    $to = $script:Out.Zip.CreateEntry($Name, [System.IO.Compression.CompressionLevel]::Optimal).Open()
+    try { Write-XmlStream $Doc $to } finally { $to.Dispose() }
+    Register-ContentType $Name $Type
 }
 
 function Write-OutEntry {
@@ -185,8 +203,13 @@ function Read-ThemeColors {
     #     テーマの色（番号 → RRGGBB）と、見出し・本文のフォント。テーマが無ければ $null
     param($Package, [string] $Part)
     if (-not $Part) { return $null }
+    $entry = Get-PackageEntry -Package $Package -PartName $Part
+    if ($null -eq $entry) { return $null }
+    # ほとんどのブックは同じ（標準の）テーマなので、同じ中身なら前に読んだものを使う
+    $reader = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8)
+    try { $xml = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    if ($script:Themes.ContainsKey($xml)) { return $script:Themes[$xml] }
     $doc = Read-PartXml -Package $Package -PartName $Part
-    if ($null -eq $doc) { return $null }
     $colors = @{}
     $scheme = $doc.SelectSingleNode("//*[local-name()='clrScheme']")
     if ($null -eq $scheme) { return $null }
@@ -213,7 +236,8 @@ function Read-ThemeColors {
             $fonts[('+{0}-{1}' -f $pair[1], $k[1])] = $face
         }
     }
-    return [pscustomobject]@{ Colors = $colors; Fonts = $fonts }
+    $script:Themes[$xml] = [pscustomobject]@{ Colors = $colors; Fonts = $fonts }
+    return $script:Themes[$xml]
 }
 
 function Test-SheetSelected {
@@ -231,9 +255,9 @@ function Open-SourceBook {
     $package = Open-ZipPackage $File.ReadPath
     try {
         $info = Get-WorkbookSheetParts $package
-        $doc = Read-PartXml -Package $package -PartName $info.WorkbookPart
+        $doc = $info.Doc
         if ($doc.DocumentElement.NamespaceURI -ne $MainNs) { throw '「Strict Open XML ブック」の形式です。Excel で開き、ふつうの「Excel ブック」で保存し直してください' }
-        $rels = Get-PartRelationships -Package $package -PartName $info.WorkbookPart
+        $rels = $info.Rels
         $theme = @($rels | Where-Object { $_.Kind -eq 'theme' })[0]
         $themePart = $null
         if ($theme) { $themePart = $theme.Target }
@@ -440,7 +464,9 @@ function Set-BookColors {
 function Convert-SheetColors {
     #     セルの書式・条件付き書式などの色（theme・indexed）
     param($Node)
-    if ($script:Book.ColorMap.Count -gt 0) {
+    if ($script:Book.ColorMap.Count -eq 0 -and $script:Book.Palette.Count -eq 0) { return }
+    $names = Get-NameTable $Node
+    if ($script:Book.ColorMap.Count -gt 0 -and $names.Get('theme')) {
         foreach ($c in (Select-Nodes $Node './/*[@theme]')) {
             $hex = $script:Book.ColorMap[$c.GetAttribute('theme')]
             if (-not $hex) { continue }
@@ -448,7 +474,7 @@ function Convert-SheetColors {
             $c.SetAttribute('rgb', "FF$hex")
         }
     }
-    if ($script:Book.Palette.Count -gt 0) {
+    if ($script:Book.Palette.Count -gt 0 -and $names.Get('indexed')) {
         foreach ($c in (Select-Nodes $Node './/*[@indexed]')) {
             $hex = $script:Book.Palette[$c.GetAttribute('indexed')]
             if (-not $hex) { continue }
@@ -490,13 +516,14 @@ function Read-BookStyles {
     param($Package, [string] $Part)
     $doc = $null
     if ($Part) { $doc = Read-PartXmlForEdit -Package $Package -PartName $Part }
+    $mdw = Get-MaxDigitWidth -Doc $doc
     if ($null -eq $doc) {
         $doc = New-Object System.Xml.XmlDocument
         $doc.LoadXml(('<styleSheet xmlns="{0}"><fonts><font><sz val="11"/><name val="游ゴシック"/><family val="3"/><charset val="128"/></font></fonts><fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' -f $MainNs) +
             '<borders><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>' +
             '<cellStyles><cellStyle name="標準" xfId="0" builtinId="0"/></cellStyles></styleSheet>')
     }
-    $s = [pscustomobject]@{ Doc = $doc; Items = @{}; Formats = @{}; Palette = (Get-IndexedColors); Maps = @{} }
+    $s = [pscustomobject]@{ Doc = $doc; Items = @{}; Formats = @{}; Palette = (Get-IndexedColors); Maps = @{}; Mdw = $mdw }
     foreach ($k in @('fonts', 'fills', 'borders', 'cellStyleXfs', 'cellXfs', 'cellStyles', 'dxfs', 'tableStyles')) {
         $s.Items[$k] = @($doc.SelectNodes("/m:styleSheet/m:$k/m:*", $script:Ns))
         $s.Maps[$k] = @{}
@@ -520,7 +547,7 @@ function New-OutputStyles {
     $doc = $BaseStyles.Doc
     foreach ($n in (Select-Nodes $doc '//m:xf[m:extLst]')) { Convert-XfExtension $n }
     foreach ($n in (Select-Nodes $doc '//m:dxf/m:extLst')) { Remove-Node $n }
-    $out = [pscustomobject]@{ Doc = $doc; Containers = @{}; Keys = @{}; Counts = @{}; FormatIds = (New-KeyTable); Formats = @{}; NextFormat = 164; StyleByBuiltin = @{}; StyleByName = (New-NameMap); TableStyles = (New-NameMap) }
+    $out = [pscustomobject]@{ Doc = $doc; Containers = @{}; Keys = @{}; Counts = @{}; FormatIds = (New-KeyTable); Formats = @{}; NextFormat = 164; StyleByBuiltin = @{}; StyleByName = (New-NameMap); TableStyles = (New-NameMap); XfKeys = (New-KeyTable) }
     $order = @('numFmts', 'fonts', 'fills', 'borders', 'cellStyleXfs', 'cellXfs', 'cellStyles', 'dxfs', 'tableStyles', 'colors', 'extLst')
     for ($i = 0; $i -lt $order.Count - 2; $i++) {
         $k = $order[$i]
@@ -611,6 +638,14 @@ function Get-MergedStylePart {
         if ($Kind -eq 'dxfs') { return [string](Add-StyleXml 'dxfs' '<dxf/>') }
         return '0'
     }
+    # 書き換えるところが無く、同じものがもうあれば、写しを作らずにその番号を使う（ブックが違っても、ほとんどは同じ書式）
+    $xml = $items[$i].OuterXml
+    $same = $script:Out.Styles.Keys[$Kind][$xml]
+    if ($null -ne $same -and -not $xml.Contains('extLst') -and ($script:Book.ColorMap.Count -eq 0 -or -not $xml.Contains('theme')) -and
+        ($script:Book.Palette.Count -eq 0 -or -not $xml.Contains('indexed')) -and (-not $script:Book.FontsDiffer -or -not $xml.Contains('scheme'))) {
+        $map[$Index] = [string]$same
+        return $map[$Index]
+    }
     $node = $script:Out.Styles.Doc.ImportNode($items[$i], $true)
     foreach ($n in (Select-Nodes $node './m:extLst')) { Remove-Node $n }
     Convert-SheetColors $node
@@ -622,6 +657,7 @@ function Get-MergedStylePart {
 function Convert-XfExtension {
     #     セルの書式の付加情報（別のパーツを参照する）。セルのチェックボックスだけを引き継ぐ
     param($Xf)
+    if (-not $Xf.HasChildNodes) { return }
     foreach ($ext in (Select-Nodes $Xf './m:extLst/m:ext')) {
         $c = $ext.SelectSingleNode("*[local-name()='xfComplement']")
         if ($c -and $script:Book.Checkboxes.ContainsKey($c.GetAttribute('i'))) { $c.SetAttribute('i', '0'); $script:Out.Checkbox = $true } else { Remove-Node $ext }
@@ -629,17 +665,30 @@ function Convert-XfExtension {
     foreach ($n in (Select-Nodes $Xf './m:extLst[not(m:ext)]')) { Remove-Node $n }
 }
 
-function Convert-XfNode {
-    #     xf の番号（表示形式・フォント・塗りつぶし・罫線）を、まとめたブックのものにした写し
+function Get-MergedXfNumbers {
+    #     xf の番号（表示形式・フォント・塗りつぶし・罫線の順）の、まとめたブックでの番号
     param($Source)
+    $own = $script:Book.Styles
+    $v = $Source.GetAttribute('numFmtId')
+    if ($own.Formats.ContainsKey($v)) { Get-MergedFormat $v } else { $v }
+    foreach ($pair in @(@('fontId', 'fonts'), @('fillId', 'fills'), @('borderId', 'borders'))) {
+        $v = $Source.GetAttribute($pair[0])
+        if (-not $v) { $v = '0' }
+        $new = $own.Maps[$pair[1]][$v]
+        if ($null -eq $new) { $new = Get-MergedStylePart $pair[1] $v }
+        $new
+    }
+}
+
+function Convert-XfNode {
+    #     xf の番号を、まとめたブックのもの（Get-MergedXfNumbers の結果）にした写し
+    param($Source, $Numbers)
     $node = $script:Out.Styles.Doc.ImportNode($Source, $true)
     Convert-XfExtension $node
-    $node.SetAttribute('numFmtId', (Get-MergedFormat $node.GetAttribute('numFmtId')))
-    foreach ($pair in @(@('fontId', 'fonts'), @('fillId', 'fills'), @('borderId', 'borders'))) {
-        $v = $node.GetAttribute($pair[0])
-        if (-not $v) { $v = '0' }
-        $node.SetAttribute($pair[0], (Get-MergedStylePart $pair[1] $v))
-    }
+    $node.SetAttribute('numFmtId', $Numbers[0])
+    $node.SetAttribute('fontId', $Numbers[1])
+    $node.SetAttribute('fillId', $Numbers[2])
+    $node.SetAttribute('borderId', $Numbers[3])
     return $node
 }
 
@@ -659,7 +708,7 @@ function Get-MergedCellStyle {
         if ($builtin -and $styles.StyleByBuiltin.ContainsKey($builtin + '/' + $style.GetAttribute('iLevel'))) { $result = $styles.StyleByBuiltin[$builtin + '/' + $style.GetAttribute('iLevel')] }
         elseif ($styles.StyleByName.ContainsKey($name)) { $result = $styles.StyleByName[$name] }
         else {
-            $result = [string](Add-StyleItem 'cellStyleXfs' (Convert-XfNode $own.Items['cellStyleXfs'][$i]) -Always)
+            $result = [string](Add-StyleItem 'cellStyleXfs' (Convert-XfNode $own.Items['cellStyleXfs'][$i] @(Get-MergedXfNumbers $own.Items['cellStyleXfs'][$i])) -Always)
             $node = $styles.Doc.ImportNode($style, $true)
             foreach ($n in (Select-Nodes $node './m:extLst')) { Remove-Node $n }
             $node.SetAttribute('xfId', $result)
@@ -682,11 +731,24 @@ function Get-MergedXf {
     $result = '0'
     if ([int]::TryParse($Index, [ref]$i) -and $i -lt $own.Items['cellXfs'].Count) {
         $source = $own.Items['cellXfs'][$i]
-        $node = Convert-XfNode $source
-        $node.SetAttribute('xfId', (Get-MergedCellStyle $source.GetAttribute('xfId')))
-        # スタイル（標準など）の中身はブックごとに違うことがあるので、このセルの書式をそのまま使うと書く
-        foreach ($a in @('applyNumberFormat', 'applyFont', 'applyFill', 'applyBorder', 'applyAlignment', 'applyProtection')) { $node.SetAttribute($a, '1') }
-        $result = [string](Add-StyleItem 'cellXfs' $node)
+        $numbers = @(Get-MergedXfNumbers $source)
+        $xfId = $source.GetAttribute('xfId')
+        $style = $own.Maps['cellStyles'][$xfId]
+        if ($null -eq $style) { $style = Get-MergedCellStyle $xfId }
+        $numbers += $style
+        # 元の xf と番号が同じなら、結果も同じ（ブックが違っても、ほとんどは同じ書式）。付加情報があるものは、ブックによって変わるので除く
+        $xml = $source.OuterXml
+        $key = ''
+        if (-not $xml.Contains('extLst')) { $key = ($numbers -join '/') + $xml }
+        if ($key -and $script:Out.Styles.XfKeys.ContainsKey($key)) { $result = $script:Out.Styles.XfKeys[$key] }
+        else {
+            $node = Convert-XfNode $source $numbers
+            $node.SetAttribute('xfId', $numbers[4])
+            # スタイル（標準など）の中身はブックごとに違うことがあるので、このセルの書式をそのまま使うと書く
+            foreach ($a in @('applyNumberFormat', 'applyFont', 'applyFill', 'applyBorder', 'applyAlignment', 'applyProtection')) { $node.SetAttribute($a, '1') }
+            $result = [string](Add-StyleItem 'cellXfs' $node)
+            if ($key) { $script:Out.Styles.XfKeys[$key] = $result }
+        }
     }
     $map[$Index] = $result
     return $result
@@ -970,14 +1032,14 @@ function Copy-Part {
         '^ctrlProp$' { Convert-FormulaAttributes $doc.DocumentElement @('fmlaLink', 'fmlaRange', 'fmlaTxbx', 'fmlaGroup') }
         '^diagram' { Convert-DrawingColors $doc }
     }
-    Write-OutText $name (ConvertTo-XmlString $doc) $type
+    Write-OutXml $name $doc $type
     return $name
 }
 
 function Convert-Phonetics {
     #     ふりがなの書式（フォントの番号）
     param($Node)
-    if ($script:Book.IsBase) { return }
+    if ($script:Book.IsBase -or -not (Get-NameTable $Node).Get('phoneticPr')) { return }
     foreach ($p in (Select-Nodes $Node './/m:phoneticPr')) { $p.SetAttribute('fontId', (Get-MergedStylePart 'fonts' $p.GetAttribute('fontId'))) }
 }
 
@@ -1048,38 +1110,37 @@ function Convert-CellFormula {
 }
 
 function Convert-SheetCells {
-    param($Doc)
+    #     セルの数式・書式の番号・文字列の番号を書き換える。
+    #     セルの数だけ回るところは、プロパティ（.Value など）ではなくメソッド（get_Value() など）で読み書きする。
+    #     PowerShell は XML のプロパティを毎回探すので、10 倍以上遅い
+    param($Doc, $Names)
     $book = $script:Book
-    $dropped = @{}
-    foreach ($c in (Select-Nodes $Doc '/m:worksheet/m:sheetData/m:row/m:c[@cm or @vm]')) { Convert-CellMetadata $c }
-    foreach ($f in (Select-Nodes $Doc '/m:worksheet/m:sheetData/m:row/m:c/m:f')) { Convert-CellFormula $f.ParentNode $f $dropped }
+    if ($Names.Get('cm') -or $Names.Get('vm')) {
+        foreach ($c in (Select-Nodes $Doc '/m:worksheet/m:sheetData/m:row/m:c[@cm or @vm]')) { Convert-CellMetadata $c }
+    }
+    if ($Names.Get('f')) {
+        $dropped = @{}
+        foreach ($f in (Select-Nodes $Doc '/m:worksheet/m:sheetData/m:row/m:c/m:f')) { Convert-CellFormula $f.ParentNode $f $dropped }
+    }
     # 最初のブックは、書式と文字列の番号が変わらない
     if ($book.IsBase) { return }
 
     $map = $book.Styles.Maps['cellXfs']
     $default = Get-MergedXf '0'
+    # 行と、セルの書式の番号（書いてある順）
+    foreach ($a in (Select-Nodes $Doc '/m:worksheet/m:sheetData/m:row/@s | /m:worksheet/m:sheetData/m:row/m:c/@s')) {
+        $s = $a.get_Value()
+        if (-not $s) { continue }
+        $new = $map[$s]
+        if ($null -eq $new) { $new = Get-MergedXf $s }
+        if ($new -ne $s) { $a.set_Value($new) }
+    }
+    if ($default -ne '0') {
+        foreach ($c in (Select-Nodes $Doc '/m:worksheet/m:sheetData/m:row/m:c[not(@s) or @s=""]')) { $c.SetAttribute('s', $default) }
+    }
     $offset = $book.StringOffset
-    $data = $Doc.SelectSingleNode('/m:worksheet/m:sheetData', $script:Ns)
-    $row = $null
-    if ($data) { $row = $data.FirstChild }
-    for (; $row; $row = $row.NextSibling) {
-        if ($row.LocalName -ne 'row') { continue }
-        $s = $row.GetAttribute('s')
-        if ($s) { $row.SetAttribute('s', (Get-MergedXf $s)) }
-        for ($c = $row.FirstChild; $c; $c = $c.NextSibling) {
-            if ($c.LocalName -ne 'c') { continue }
-            $s = $c.GetAttribute('s')
-            if ($s) {
-                $new = $map[$s]
-                if ($null -eq $new) { $new = Get-MergedXf $s }
-                if ($new -ne $s) { $c.SetAttribute('s', $new) }
-            }
-            elseif ($default -ne '0') { $c.SetAttribute('s', $default) }
-            if ($offset -gt 0 -and $c.GetAttribute('t') -eq 's') {
-                $v = $c.SelectSingleNode('m:v', $script:Ns)
-                if ($v) { $v.InnerText = [string]([int]$v.InnerText + $offset) }
-            }
-        }
+    if ($offset -gt 0) {
+        foreach ($v in (Select-Nodes $Doc '/m:worksheet/m:sheetData/m:row/m:c[@t="s"]/m:v[1]')) { $v.set_InnerText([string]([int]$v.get_InnerText() + $offset)) }
     }
 }
 
@@ -1147,9 +1208,10 @@ function Convert-SheetPart {
     $book = $script:Book
     $doc = Read-PartXmlForEdit -Package $book.Package -PartName $Sheet.Part
     $root = $doc.DocumentElement
+    $names = Get-NameTable $doc
 
     # 画面の表示・VBA の名前・ユーザー設定のビュー
-    foreach ($n in (Select-Nodes $doc '/*/m:sheetPr[@codeName]')) { $n.RemoveAttribute('codeName') }
+    if ($names.Get('codeName')) { foreach ($n in (Select-Nodes $doc '/*/m:sheetPr[@codeName]')) { $n.RemoveAttribute('codeName') } }
     foreach ($n in (Select-Nodes $doc '/*/m:sheetViews/m:sheetView')) {
         $n.RemoveAttribute('tabSelected')
         if ($n.GetAttribute('workbookViewId') -ne '0') { if ($n.ParentNode.SelectNodes('m:sheetView', $script:Ns).Count -gt 1) { Remove-Node $n } else { $n.SetAttribute('workbookViewId', '0') } }
@@ -1157,39 +1219,47 @@ function Convert-SheetPart {
     foreach ($n in (Select-Nodes $doc '/*/m:customSheetViews | /*/m:dataConsolidate | /*/m:smartTags | /*/m:webPublishItems | /*/m:cellWatches')) { Remove-Node $n }
 
     if ($root.LocalName -eq 'worksheet') {
-        Convert-SheetCells $doc
+        Convert-SheetCells $doc $names
         if (-not $book.IsBase) {
             foreach ($c in (Select-Nodes $doc '/m:worksheet/m:cols/m:col[@style]')) { $c.SetAttribute('style', (Get-MergedXf $c.GetAttribute('style'))) }
-            foreach ($n in (Select-Nodes $doc '//m:cfRule[@dxfId] | //m:colorFilter[@dxfId] | //m:sortCondition[@dxfId]')) { $n.SetAttribute('dxfId', (Get-MergedStylePart 'dxfs' $n.GetAttribute('dxfId'))) }
+            if ($names.Get('dxfId')) { foreach ($n in (Select-Nodes $doc '//m:cfRule[@dxfId] | //m:colorFilter[@dxfId] | //m:sortCondition[@dxfId]')) { $n.SetAttribute('dxfId', (Get-MergedStylePart 'dxfs' $n.GetAttribute('dxfId'))) } }
             Convert-SheetColors $doc
             Convert-Phonetics $doc
             Convert-ColumnWidth $doc
         }
-        foreach ($n in (Select-Nodes $doc '//*[@pivot]')) { $n.RemoveAttribute('pivot') }
-        Convert-FormulaNodes $doc '//m:dataValidation/m:formula1 | //m:dataValidation/m:formula2' 'dataValidation' '入力規則'
-        Convert-FormulaNodes $doc '//m:cfRule/m:formula' 'cfRule' '条件付き書式'
-        Convert-FormulaNodes $doc "//*[local-name()='dataValidation']//xm:f" 'dataValidation' '入力規則'
-        Convert-FormulaNodes $doc "//*[local-name()='cfRule']//xm:f" 'cfRule' '条件付き書式'
-        Convert-FormulaNodes $doc "//*[local-name()='sparkline']/xm:f" 'sparkline' 'スパークライン'
-        foreach ($n in (Select-Nodes $doc "//*[local-name()='sparklineGroup']/xm:f")) {
-            $f = Convert-Formula $n.InnerText
-            if ($null -eq $f) { Remove-Node $n } else { $n.InnerText = $f }
+        if ($names.Get('pivot')) { foreach ($n in (Select-Nodes $doc '//*[@pivot]')) { $n.RemoveAttribute('pivot') } }
+        if ($names.Get('dataValidation')) { Convert-FormulaNodes $doc '//m:dataValidation/m:formula1 | //m:dataValidation/m:formula2' 'dataValidation' '入力規則' }
+        if ($names.Get('cfRule')) { Convert-FormulaNodes $doc '//m:cfRule/m:formula' 'cfRule' '条件付き書式' }
+        if ($names.Get('dataValidation')) { Convert-FormulaNodes $doc "//*[local-name()='dataValidation']//xm:f" 'dataValidation' '入力規則' }
+        if ($names.Get('cfRule')) { Convert-FormulaNodes $doc "//*[local-name()='cfRule']//xm:f" 'cfRule' '条件付き書式' }
+        if ($names.Get('sparkline')) { Convert-FormulaNodes $doc "//*[local-name()='sparkline']/xm:f" 'sparkline' 'スパークライン' }
+        if ($names.Get('sparklineGroup')) {
+            foreach ($n in (Select-Nodes $doc "//*[local-name()='sparklineGroup']/xm:f")) {
+                $f = Convert-Formula $n.InnerText
+                if ($null -eq $f) { Remove-Node $n } else { $n.InnerText = $f }
+            }
         }
-        foreach ($h in (Select-Nodes $doc '/m:worksheet/m:hyperlinks/m:hyperlink[@location]')) {
-            if (Get-RelationshipIdAttribute $h) { continue }
-            $f = Convert-Formula $h.GetAttribute('location')
-            if ($null -ne $f) { $h.SetAttribute('location', $f); continue }
-            Add-Note 'リンクを除いた（まとめていないシートへのリンク）'
-            $links = $h.ParentNode
-            Remove-Node $h
-            if (@(Get-ElementChildren $links).Count -eq 0) { Remove-Node $links }
+        if ($names.Get('hyperlink')) {
+            foreach ($h in (Select-Nodes $doc '/m:worksheet/m:hyperlinks/m:hyperlink[@location]')) {
+                if (Get-RelationshipIdAttribute $h) { continue }
+                $f = Convert-Formula $h.GetAttribute('location')
+                if ($null -ne $f) { $h.SetAttribute('location', $f); continue }
+                Add-Note 'リンクを除いた（まとめていないシートへのリンク）'
+                $links = $h.ParentNode
+                Remove-Node $h
+                if (@(Get-ElementChildren $links).Count -eq 0) { Remove-Node $links }
+            }
         }
-        foreach ($n in (Select-Nodes $doc '//m:controlPr')) { $n.RemoveAttribute('macro'); Convert-FormulaAttributes $n @('linkedCell', 'listFillRange') }
-        foreach ($n in (Select-Nodes $doc '//m:oleObject[@link]')) { Convert-FormulaAttributes $n @('link') }
-        foreach ($n in (Select-Nodes $doc '//m:control[@shapeId] | //m:oleObject[@shapeId]')) { $n.SetAttribute('shapeId', [string](Get-MergedShapeId ([int]$n.GetAttribute('shapeId')))) }
-        # スライサーなど、引き継がないパーツを指す拡張
-        foreach ($n in (Select-Nodes $doc "/m:worksheet/m:extLst/m:ext[*[local-name()='slicerList' or local-name()='timelineRefs' or local-name()='webExtensions']]")) { Remove-Node $n }
-        foreach ($n in (Select-Nodes $doc '/m:worksheet/m:extLst[not(m:ext)]')) { Remove-Node $n }
+        if ($names.Get('controlPr') -or $names.Get('control') -or $names.Get('oleObject')) {
+            foreach ($n in (Select-Nodes $doc '//m:controlPr')) { $n.RemoveAttribute('macro'); Convert-FormulaAttributes $n @('linkedCell', 'listFillRange') }
+            foreach ($n in (Select-Nodes $doc '//m:oleObject[@link]')) { Convert-FormulaAttributes $n @('link') }
+            foreach ($n in (Select-Nodes $doc '//m:control[@shapeId] | //m:oleObject[@shapeId]')) { $n.SetAttribute('shapeId', [string](Get-MergedShapeId ([int]$n.GetAttribute('shapeId')))) }
+        }
+        if ($names.Get('extLst')) {
+            # スライサーなど、引き継がないパーツを指す拡張
+            foreach ($n in (Select-Nodes $doc "/m:worksheet/m:extLst/m:ext[*[local-name()='slicerList' or local-name()='timelineRefs' or local-name()='webExtensions']]")) { Remove-Node $n }
+            foreach ($n in (Select-Nodes $doc '/m:worksheet/m:extLst[not(m:ext)]')) { Remove-Node $n }
+        }
     }
     elseif (-not $book.IsBase) { Convert-SheetColors $doc }
 
@@ -1200,7 +1270,7 @@ function Convert-SheetPart {
 
     $Sheet.NewPart = New-PartName $Sheet.Part
     [void](Copy-Relationships $Sheet.Part $Sheet.NewPart)
-    Write-OutText $Sheet.NewPart (ConvertTo-XmlString $doc) (Get-PartContentType $book $Sheet.Part)
+    Write-OutXml $Sheet.NewPart $doc (Get-PartContentType $book $Sheet.Part)
 }
 
 # ---------------------------------------------------------------- 1 つのブックをまとめる
@@ -1372,6 +1442,8 @@ function ConvertTo-IndexSheetXml {
     for ($i = 0; $i -lt $columns.Count; $i++) { [void]$sb.Append(('<c r="{0}1" s="{1}" t="inlineStr">{2}</c>' -f (ConvertTo-ColumnName ($i + 1)), $head, (ConvertTo-InlineStringXml $columns[$i][0]))) }
     [void]$sb.Append('</row>')
     $links = New-Object System.Text.StringBuilder
+    # ファイル名・場所などは、シートの数だけ同じ文字が続くので、変換したものを使い回す
+    $strings = New-KeyTable
     $r = 1
     foreach ($s in $script:Out.Sheets) {
         $r++
@@ -1387,12 +1459,16 @@ function ConvertTo-IndexSheetXml {
         }
         [void]$sb.Append(('<row r="{0}"><c r="A{0}" s="{1}"><v>{2}</v></c>' -f $r, $text, $s.Book.No))
         $values = @(@('B', $s.Sheet.NewName, $nameStyle), @('C', $file.Name, $text), @('D', $s.Sheet.Name, $text), @('E', (Get-StateText $s.Sheet.State $s.Sheet.Kind), $text))
-        foreach ($v in $values) { [void]$sb.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f $v[0], $r, $v[2], (ConvertTo-InlineStringXml $v[1]))) }
+        foreach ($v in $values) {
+            if (-not $strings.ContainsKey($v[1])) { $strings[$v[1]] = ConvertTo-InlineStringXml $v[1] }
+            [void]$sb.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f $v[0], $r, $v[2], $strings[$v[1]]))
+        }
         $serial = ($file.Modified - [datetime]'1899-12-30').TotalDays
         if ($script:Date1904) { $serial -= 1462 }
         [void]$sb.Append(('<c r="F{0}" s="{1}"><v>{2}</v></c>' -f $r, $date, $serial.ToString('R', [System.Globalization.CultureInfo]::InvariantCulture)))
         foreach ($v in @(@('G', $file.Path), @('H', ($s.Sheet.Notes -join "`n")))) {
-            $is = ConvertTo-InlineStringXml $v[1]
+            if (-not $strings.ContainsKey($v[1])) { $strings[$v[1]] = ConvertTo-InlineStringXml $v[1] }
+            $is = $strings[$v[1]]
             if ($is) { [void]$sb.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f $v[0], $r, $text, $is)) } else { [void]$sb.Append(('<c r="{0}{1}" s="{2}"/>' -f $v[0], $r, $text)) }
         }
         [void]$sb.Append('</row>')
@@ -1422,7 +1498,7 @@ function Write-WorkbookParts {
         $e = $out.Styles.Containers[$k]
         if ($out.Styles.Counts[$k] -eq 0) { Remove-Node $e } else { $e.SetAttribute('count', [string]$out.Styles.Counts[$k]) }
     }
-    Write-OutText 'xl/styles.xml' (ConvertTo-XmlString $out.Styles.Doc) ($SheetTypeBase + 'styles+xml')
+    Write-OutXml 'xl/styles.xml' $out.Styles.Doc ($SheetTypeBase + 'styles+xml')
     [void](Add-OutRelationship 'styles' '/xl/styles.xml')
 
     $out.SharedWriter.WriteEndElement()
@@ -1538,6 +1614,7 @@ function Open-SourceBooks {
     $books = New-Object System.Collections.Generic.List[object]
     $used = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     [void]$used.Add($IndexSheetName)
+    $narrow = $SkipHiddenSheets -or $SheetNamePattern -or $SheetNameExclude
     $index = 0
     foreach ($f in $Files) {
         if (-not $f.ReadPath) { continue }
@@ -1558,7 +1635,7 @@ function Open-SourceBooks {
         $no = $books.Count + 1
         $selected = 0
         foreach ($s in $book.Sheets) {
-            if (-not (Test-SheetSelected $s.Name $s.State)) { continue }
+            if ($narrow -and -not (Test-SheetSelected $s.Name $s.State)) { continue }
             if (@('worksheet', 'chartsheet') -notcontains $s.Kind) { Write-Warning "ワークシートでもグラフシートでもないので（マクロシートなど）、まとめません: $($f.Name) の $($s.Name)"; continue }
             if ($null -eq (Get-PackageEntry -Package $book.Package -PartName $s.Part)) { Write-Warning "シートの中身が無いので、まとめません: $($f.Name) の $($s.Name)"; continue }
             $s.NewName = Get-NewSheetName $no $s.Name $used
@@ -1574,7 +1651,7 @@ function Open-SourceBooks {
         }
         $book.No = $no
         $book.Styles = Read-BookStyles $book.Package $book.StylesPart
-        $book.Mdw = Get-MaxDigitWidth $book.Package $book.StylesPart
+        $book.Mdw = $book.Styles.Mdw
         $books.Add($book)
     }
     return , $books
@@ -1595,6 +1672,7 @@ $script:Ns.AddNamespace('xm', 'http://schemas.microsoft.com/office/excel/2006/ma
 
 $script:Out = $null
 $script:Notes = [ordered]@{}
+$script:Themes = New-KeyTable               # テーマの XML → 色とフォント
 $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ('Merge-Excel_' + [guid]::NewGuid().ToString('N'))
 $tempFile = $script:OutPath + '.~tmp' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $books = $null

@@ -206,6 +206,105 @@ Test-Case 'Merge-Excel: 書式・色・ヘッダー・コメントは元の見�
     Assert-Equal @('目次') @($book.Sheets.Keys | Where-Object { (Get-MergedNodes $book.Parts[$book.Sheets[$_]] 'sheetView' 'tabSelected') -contains '1' }) '選んだシートは目次だけ'
 }
 
+function New-MergeBook {
+    #     スタイル・テーマ・シートの XML を指定して、シートが 2 枚（一覧・コード）のブックを作る
+    param([string] $Path, [string] $Accent = 'FF0000', [string] $Minor = 'Minor A', [string] $Fonts, [string] $Colors = '', [string] $Sheet)
+    New-SheetsBook $Path ([ordered]@{ '一覧' = @(, @('a')); 'コード' = @(, @('b')) })
+    $main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    $scheme = @('dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink' | ForEach-Object { '<a:{0}><a:srgbClr val="{1}"/></a:{0}>' -f $_, $(if ($_ -eq 'accent1') { $Accent } else { '010203' }) }) -join ''
+    Edit-ZipText $Path '[Content_Types].xml' { param($x) $x -replace '</Types>', '<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>' }
+    Edit-ZipText $Path 'xl/_rels/workbook.xml.rels' { param($x) $x -replace '</Relationships>', '<Relationship Id="rIdT" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/></Relationships>' }
+    Set-TestZipParts $Path @{
+        'xl/theme/theme1.xml' = "<a:theme xmlns:a=`"http://schemas.openxmlformats.org/drawingml/2006/main`"><a:themeElements><a:clrScheme name=`"x`">$scheme</a:clrScheme><a:fontScheme name=`"x`"><a:majorFont><a:latin typeface=`"Major`"/></a:majorFont><a:minorFont><a:latin typeface=`"$Minor`"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"
+        'xl/styles.xml' = "<styleSheet $main><fonts>$Fonts</fonts>" +
+            '<fills><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor theme="4"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor indexed="10"/></patternFill></fill></fills>' +
+            '<borders><border/></borders><cellStyleXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+            '<cellXfs><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0"/><xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0"/></cellXfs>' +
+            "<cellStyles><cellStyle name=`"標準`" xfId=`"0`" builtinId=`"0`"/></cellStyles><dxfs><dxf><font><b/></font></dxf><dxf><fill><patternFill><bgColor rgb=`"FF$Accent`"/></patternFill></fill></dxf></dxfs>$Colors</styleSheet>"
+        'xl/worksheets/sheet1.xml' = "<worksheet $main xmlns:x14=`"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main`" xmlns:xm=`"http://schemas.microsoft.com/office/excel/2006/main`">$Sheet</worksheet>"
+    }
+}
+
+Test-Case 'Merge-Excel: 同じ書き方の書式でも、テーマ・色の並び・標準のフォント・番号の中身が違えば、別の書式にする' {
+    $dir = New-TestDir
+    $fonts = '<font><sz val="11"/><name val="F0"/></font><font><sz val="11"/><color theme="4"/><name val="F1"/></font><font><sz val="11"/><name val="F2"/><scheme val="minor"/></font>'
+    $cells = '<sheetData><row r="1"><c r="A1" s="1"/><c r="B1" s="2"/></row></sheetData>'
+    $palette = '<colors><indexedColors>' + ('<rgbColor rgb="00123456"/>' * 64) + '</indexedColors></colors>'
+    New-MergeBook "$dir/1.xlsx" -Fonts $fonts -Sheet $cells
+    New-MergeBook "$dir/2.xlsx" -Fonts $fonts -Sheet $cells
+    New-MergeBook "$dir/3.xlsx" -Fonts $fonts -Sheet $cells -Accent '00FF00'
+    New-MergeBook "$dir/4.xlsx" -Fonts $fonts -Sheet $cells -Colors $palette
+    New-MergeBook "$dir/5.xlsx" -Fonts $fonts -Sheet $cells -Minor 'Minor B'
+    New-MergeBook "$dir/6.xlsx" -Fonts ($fonts -replace 'F1', 'G1' -replace 'F2', 'G2') -Sheet $cells
+    $r = Invoke-Merge @{ Path = @(1..6 | ForEach-Object { "$dir/$_.xlsx" }) }
+    Assert-Equal '' $r.Warnings
+    $book = Read-MergedBook $r.Out
+    $styles = $book.Parts['xl/styles.xml']
+    $look = {
+        #     セルのフォント（名前・色・scheme）と塗りつぶしの色
+        param([int] $No, [string] $Cell)
+        $xf = $styles.SelectNodes("/*/*[local-name()='cellXfs']/*")[[int](Get-MergedCell $book "${No}_一覧" $Cell).GetAttribute('s')]
+        $font = $styles.SelectNodes("/*/*[local-name()='fonts']/*")[[int]$xf.GetAttribute('fontId')]
+        $fill = $styles.SelectNodes("/*/*[local-name()='fills']/*")[[int]$xf.GetAttribute('fillId')]
+        $list = @($font.SelectSingleNode("*[local-name()='name']").GetAttribute('val'))
+        foreach ($n in $font.SelectNodes("*[local-name()='color']")) { $list += @($n.Attributes | ForEach-Object { $_.Name + '=' + $_.Value }) }
+        if ($font.SelectSingleNode("*[local-name()='scheme']")) { $list += 'scheme' }
+        foreach ($n in $fill.SelectNodes(".//*[local-name()='fgColor']")) { $list += @($n.Attributes | ForEach-Object { $_.Name + '=' + $_.Value }) }
+        return $list -join ' / '
+    }
+    foreach ($no in 1, 2) { Assert-Equal @('F1 / theme=4 / theme=4', 'F2 / scheme / indexed=10') @((& $look $no 'A1'), (& $look $no 'B1')) "$no" }
+    Assert-Equal @('F1 / rgb=FF00FF00 / rgb=FF00FF00', 'F2 / scheme / indexed=10') @((& $look 3 'A1'), (& $look 3 'B1')) 'テーマの色が違うブック'
+    Assert-Equal @('F1 / theme=4 / theme=4', 'F2 / scheme / rgb=FF123456') @((& $look 4 'A1'), (& $look 4 'B1')) '色の並びが違うブック'
+    Assert-Equal @('F1 / theme=4 / theme=4', 'F2 / indexed=10') @((& $look 5 'A1'), (& $look 5 'B1')) '標準のフォントが違うブック'
+    Assert-Equal @('G1 / theme=4 / theme=4', 'G2 / scheme / indexed=10') @((& $look 6 'A1'), (& $look 6 'B1')) 'xf の番号は同じで、指すフォントが違うブック'
+}
+
+Test-Case 'Merge-Excel: セルのチェックボックスは、その設定があるブックのセルだけに引き継ぐ' {
+    $dir = New-TestDir
+    $bag = 'xl/featurePropertyBag/featurePropertyBag.xml'
+    Copy-Item -LiteralPath $mergeA, $mergeB -Destination $dir
+    Copy-Item -LiteralPath $mergeB -Destination "$dir/C.xlsx"
+    # C は、書式の書き方は B と同じで、チェックボックスの設定が無い
+    Edit-ZipText "$dir/C.xlsx" 'xl/_rels/workbook.xml.rels' { param($x) $x -replace '<Relationship [^>]*FeaturePropertyBag[^>]*/>', '' }
+    $r = Invoke-Merge @{ Path = @("$dir/A.xlsx", "$dir/B.xlsx", "$dir/C.xlsx") }
+    $book = Read-MergedBook $r.Out
+    Assert-True $book.Parts.ContainsKey($bag)
+    $xfs = $book.Parts['xl/styles.xml'].SelectNodes("/*/*[local-name()='cellXfs']/*")
+    $count = { param([int] $No) $n = 0; foreach ($name in @($book.Sheets.Keys)) { if ($name -like "${No}_*") { foreach ($c in $book.Parts[$book.Sheets[$name]].SelectNodes("//*[local-name()='c'][@s]")) { if ($xfs[[int]$c.GetAttribute('s')].OuterXml -match 'xfComplement') { $n++ } } } }; $n }
+    Assert-True ((& $count 2) -gt 0) 'B のチェックボックス'
+    Assert-Equal 0 (& $count 3) 'C のチェックボックス'
+}
+
+Test-Case 'Merge-Excel: シートの設定（書式の番号・コントロール・拡張の入力規則など）を、2 つ目のブックでも書き換える' {
+    $dir = New-TestDir
+    $sheet = '<sheetPr codeName="Sheet1"/><sheetViews><sheetView workbookViewId="0"><pivotSelection pivot="1"/></sheetView></sheetViews><cols><col min="1" max="1" width="10" style="1"/></cols>' +
+        '<sheetData><row r="1" s="2"><c r="A1" t="inlineStr"><is><t>a</t><phoneticPr fontId="1"/></is></c></row></sheetData><phoneticPr fontId="1"/>' +
+        '<conditionalFormatting sqref="A1"><cfRule type="expression" dxfId="1" priority="1"><formula>コード!$A$1=1</formula></cfRule></conditionalFormatting>' +
+        '<controls><control shapeId="1025" name="b"><controlPr macro="[0]!x" linkedCell="コード!$A$1"/></control></controls>' +
+        '<extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}"><x14:dataValidations count="1"><x14:dataValidation type="list"><x14:formula1><xm:f>コード!$A$1:$A$2</xm:f></x14:formula1><xm:sqref>A1</xm:sqref></x14:dataValidation></x14:dataValidations></ext><ext uri="{A8765BA9-456A-4dab-B4F3-ACF838C121DE}"><x14:slicerList/></ext></extLst>'
+    New-MergeBook "$dir/1.xlsx" -Fonts '<font><sz val="11"/><name val="F0"/></font><font><sz val="6"/><name val="R1"/></font><font/>' -Sheet $sheet
+    New-MergeBook "$dir/2.xlsx" -Fonts '<font><sz val="11"/><name val="F0"/></font><font><sz val="6"/><name val="R2"/></font><font/>' -Sheet $sheet -Accent '00FF00'
+    $book = Read-MergedBook (Invoke-Merge @{ Path = @("$dir/1.xlsx", "$dir/2.xlsx") }).Out
+    $styles = $book.Parts['xl/styles.xml']
+    $ids = @()
+    foreach ($no in 1, 2) {
+        $doc = $book.Parts[$book.Sheets["${no}_一覧"]]
+        Assert-Equal 0 $doc.SelectNodes('//@codeName | //@pivot | //@macro').Count "$no のマクロの名前・ピボットの印"
+        Assert-Equal @("'${no}_コード'!`$A`$1:`$A`$2") (Get-MergedNodes $doc 'f') "$no の拡張の入力規則"
+        Assert-Equal @("'${no}_コード'!`$A`$1=1") (Get-MergedNodes $doc 'formula') "$no の条件付き書式"
+        Assert-Equal @("'${no}_コード'!`$A`$1") (Get-MergedNodes $doc 'controlPr' 'linkedCell') "$no のコントロール"
+        Assert-Equal 1 @(Get-MergedNodes $doc 'ext').Count "$no のスライサーの拡張"
+        $ids += [int]@(Get-MergedNodes $doc 'control' 'shapeId')[0]
+        $dxf = $styles.SelectNodes("/*/*[local-name()='dxfs']/*")[[int]@(Get-MergedNodes $doc 'cfRule' 'dxfId')[0]]
+        Assert-Match $dxf.OuterXml @('', 'FFFF0000', 'FF00FF00')[$no] "$no の条件付き書式の書式"
+        foreach ($i in (Get-MergedNodes $doc 'phoneticPr' 'fontId')) { Assert-Match $styles.SelectNodes("/*/*[local-name()='fonts']/*")[[int]$i].OuterXml "R$no" "$no のふりがなのフォント" }
+        Assert-Equal 2 @(Get-MergedNodes $doc 'phoneticPr').Count
+        $column = $styles.SelectNodes("/*/*[local-name()='cellXfs']/*")[[int]@(Get-MergedNodes $doc 'col' 'style')[0]]
+        Assert-Match $styles.SelectNodes("/*/*[local-name()='fonts']/*")[[int]$column.GetAttribute('fontId')].OuterXml "R$no" "$no の列の書式"
+    }
+    Assert-Equal 2 @($ids | Sort-Object -Unique).Count 'コントロールの番号は、ブックどうしで重ならない'
+}
+
 Test-Case 'Merge-Excel: 外部参照とスレッド形式のコメントは引き継ぎ、ピボットテーブルは値だけにする' {
     $out = Join-Path (New-TestDir) 'まとめ.xlsx'
     $r = Invoke-Merge @{ Path = @($mergeA, $mergeB); OutXlsx = $out }
