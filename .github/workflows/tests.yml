@@ -1,28 +1,41 @@
 name: tests
 
+# PR のたびに実行する（main へのマージでは流さない。同じ中身を PR で確かめているため）。手動でも実行できる
 on:
+  pull_request:
   workflow_dispatch:
 
+# 同じ PR に続けてプッシュしたら、前の実行は止める
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  diag:
-    name: diag
-    runs-on: windows-latest
-    timeout-minutes: 15
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # テストが固まっても、既定の 6 時間まで流し続けない（ふだんは長くて 20 分ほど）
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows PowerShell 5.1
+            os: windows-latest
+            shell: powershell
+          - name: PowerShell 7 (Windows)
+            os: windows-latest
+            shell: pwsh
+          - name: PowerShell 7 (Linux)
+            os: ubuntu-latest
+            shell: pwsh
     defaults:
       run:
-        shell: powershell
+        shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/checkout@v5
-        with:
-          ref: main
-          path: base
-      - name: Diag
+
+      - name: Run tests
         run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          Copy-Item tests/_bench/Merge-Excel.Tests.ps1 tests/Merge-Excel.Tests.ps1 -Force
-          Copy-Item tests/_bench/Merge-Excel.Tests.ps1 base/tests/Merge-Excel.Tests.ps1 -Force
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests/Invoke-Tests.ps1 -Filter 'Merge-Excel'
-          'BASE'
-          powershell -NoProfile -ExecutionPolicy Bypass -File base/tests/Invoke-Tests.ps1 -Filter 'Merge-Excel'
-          exit 0
+          & ./tests/Invoke-Tests.ps1
+          exit $LASTEXITCODE

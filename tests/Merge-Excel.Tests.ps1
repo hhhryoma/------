@@ -246,8 +246,11 @@ Test-Case 'Merge-Excel: 同じ書き方の書式でも、テーマ・色の並�
         $xf = $styles.SelectNodes("/*/*[local-name()='cellXfs']/*")[[int](Get-MergedCell $book "${No}_一覧" $Cell).GetAttribute('s')]
         $font = $styles.SelectNodes("/*/*[local-name()='fonts']/*")[[int]$xf.GetAttribute('fontId')]
         $fill = $styles.SelectNodes("/*/*[local-name()='fills']/*")[[int]$xf.GetAttribute('fillId')]
-        $color = { param($n) if ($n) { @($n.Attributes | ForEach-Object { $_.Name + '=' + $_.Value }) -join ' ' } }
-        return (@($font.SelectSingleNode("*[local-name()='name']").GetAttribute('val'), (& $color $font.SelectSingleNode("*[local-name()='color']")), $(if ($font.SelectSingleNode("*[local-name()='scheme']")) { 'scheme' }), (& $color $fill.SelectSingleNode(".//*[local-name()='fgColor']"))) | Where-Object { $_ }) -join ' / '
+        $list = @($font.SelectSingleNode("*[local-name()='name']").GetAttribute('val'))
+        foreach ($n in $font.SelectNodes("*[local-name()='color']")) { $list += @($n.Attributes | ForEach-Object { $_.Name + '=' + $_.Value }) }
+        if ($font.SelectSingleNode("*[local-name()='scheme']")) { $list += 'scheme' }
+        foreach ($n in $fill.SelectNodes(".//*[local-name()='fgColor']")) { $list += @($n.Attributes | ForEach-Object { $_.Name + '=' + $_.Value }) }
+        return $list -join ' / '
     }
     foreach ($no in 1, 2) { Assert-Equal @('F1 / theme=4 / theme=4', 'F2 / scheme / indexed=10') @((& $look $no 'A1'), (& $look $no 'B1')) "$no" }
     Assert-Equal @('F1 / rgb=FF00FF00 / rgb=FF00FF00', 'F2 / scheme / indexed=10') @((& $look 3 'A1'), (& $look 3 'B1')) 'テーマの色が違うブック'
