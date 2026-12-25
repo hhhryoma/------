@@ -106,9 +106,11 @@ function Read-HeaderAt {
     $names.Keys.CopyTo($order, 0)
     [Array]::Sort($order)
     foreach ($c in $order) {
-        $key = ConvertTo-HeaderKey $names[$c]
+        $text = $names[$c]
+        $key = $HeaderKeys[$text]
+        if ($null -eq $key) { $key = ConvertTo-HeaderKey $text }
         $keys[$key] = $true
-        $columns.Add([pscustomobject]@{ Col = $c; Name = $names[$c].Replace('↵', '').Trim(); Key = $key })
+        $columns.Add([pscustomobject]@{ Col = $c; Name = $text.Replace('↵', '').Trim(); Key = $key })
     }
     return [pscustomobject]@{ Row = $row; Columns = $columns; HeaderRows = $headerRows; Keys = $keys }
 }
@@ -151,7 +153,12 @@ function Read-TableAt {
         # 見出しと同じ行（印刷のページごとにくり返した見出し）
         if ($oneRow) {
             $repeated = $true
-            foreach ($c in $Head.Columns) { if ((ConvertTo-HeaderKey ([string]$cells[$c.Col])) -cne $c.Key) { $repeated = $false; break } }
+            foreach ($c in $Head.Columns) {
+                $text = [string]$cells[$c.Col]
+                $key = $HeaderKeys[$text]
+                if ($null -eq $key) { $key = ConvertTo-HeaderKey $text }
+                if ($key -cne $c.Key) { $repeated = $false; break }
+            }
             if ($repeated) { $prev = $row; continue }
         }
 

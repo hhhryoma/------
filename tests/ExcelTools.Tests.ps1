@@ -123,6 +123,30 @@ Test-Case 'ExcelTools: Find-DesignTables は「■」の行で表を終える。
     Assert-Equal @('3,5,6') (& $rows (Find-DesignTables $grid @('No', '指摘内容', '対応状況') 'No' -List))
 }
 
+Test-Case 'ExcelTools: ConvertTo-DesignBooks は、ブック・シート・行が入り交じった結果も、それぞれの表に分ける' {
+    $hit = { param($Path, $Sheet, $Cell, $Text, $Number) [pscustomobject]@{ File = "$Path.xlsx"; Path = "D:/$Path.xlsx"; Sheet = $Sheet; Cell = $Cell; Text = $Text; Number = [bool]$Number } }
+    $hits = @(
+        (& $hit 'a' '一覧' 'B2' '件　名'), (& $hit 'a' '一覧' 'A2' 'Ｎｏ'), (& $hit 'a' '明細' 'A2' '1' $true), (& $hit 'b' '明細' 'A2' '別のブック'), (& $hit 'a' '明細' 'AA2' "x y"),
+        (& $hit 'a' '一覧' 'A10' '5' $true), (& $hit 'a' '一覧' 'A3' '件　名'), (& $hit 'a' '一覧' '段落 3' 'セルでない'), (& $hit 'a' '一覧' '' 'セルでない'), (& $hit 'a' '一覧' 'A' 'セルでない'), (& $hit 'b' '一覧' 'A3' '7' $true))
+    foreach ($noLabels in $false, $true) {
+        $books = ConvertTo-DesignBooks $hits -NoLabels:$noLabels
+        Assert-Equal @('D:/a.xlsx', 'D:/b.xlsx') @($books.Keys)
+        Assert-Equal @('一覧', '明細', '明細', '一覧') @(@($books['D:/a.xlsx'].Sheets.Keys) + @($books['D:/b.xlsx'].Sheets.Keys)) 'シートは読んだ順'
+        $grid = $books['D:/a.xlsx'].Sheets['一覧']
+        Assert-Equal @(2, 3, 10) $grid.Rows
+        Assert-Equal @(1, 2) $grid.Cols[2]
+        Assert-Equal @('Ｎｏ', '件　名', '件　名', '5') @($grid.Cells[2][1], $grid.Cells[2][2], $grid.Cells[3][1], $grid.Cells[10][1])
+        Assert-Equal @(10) @($grid.Numbers.Keys) '数のセル'
+        Assert-Equal @(1, 27) $books['D:/a.xlsx'].Sheets['明細'].Cols[2]
+        Assert-Equal @(2) @($books['D:/a.xlsx'].Sheets['明細'].Numbers.Keys)
+        Assert-Equal 1 $books['D:/b.xlsx'].Sheets['明細'].Rows.Count
+        Assert-Equal '別のブック' $books['D:/b.xlsx'].Sheets['明細'].Cells[2][1]
+        Assert-Equal 0 $books['D:/b.xlsx'].Sheets['明細'].Numbers.Count
+        if ($noLabels) { Assert-True ($null -eq $grid.Labels) '-NoLabels' }
+        else { Assert-Equal @('No', '件名', '件名', 'xy') @($grid.Labels[2][1], $grid.Labels[2][2], $grid.Labels[3][1], $books['D:/a.xlsx'].Sheets['明細'].Labels[2][27]) }
+    }
+}
+
 Test-Case 'ExcelTools: Read-BookDrawings は、位置で置いた図形・画像（absoluteAnchor）も、その位置のセルとセルの左上からのずれで読む（シートの上の位置は置いた位置のまま）' {
     $path = Join-Path (New-TestDir) '画面.xlsx'
     New-SheetsBook $path ([ordered]@{ '画面' = @(, @('項目', '値', '備考')) })
