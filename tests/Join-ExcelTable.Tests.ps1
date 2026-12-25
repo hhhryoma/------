@@ -106,6 +106,31 @@ Test-Case 'Join-ExcelTable: くり返した見出しは飛ばし、見出しの�
     Assert-Equal '4 行目から下は、表の続きか分からないので読んでいない' (Read-XlsxSheet $out 2).Rows[3]['G']
 }
 
+Test-Case 'Join-ExcelTable: 数・「■」のある行は見出しにせず、見出しの少ない同じ形の表もつなげ、リンクは表の左の列を指す' {
+    $dir = New-TestDir
+    New-ListBook (Join-Path $dir 'a.xlsx') ([ordered]@{ 'S' = @(
+                @('課題', '', '', '', ''), @('', 2026.0, '年度', '計画', ''), @('', 'No', '件名', '状態', '担当'), @('', 1.0, '設計', '完了', '田中'), @('', 2.0, '製造', '対応中', '鈴木')) })
+    New-ListBook (Join-Path $dir 'b.xlsx') ([ordered]@{ 'S' = @(
+                @('■一覧', '分類', '補足', ''), @('No', '件名', '状態', '担当'), @(1.0, '移行', '未着手', '佐藤')) })
+    New-ListBook (Join-Path $dir 'c.xlsx') ([ordered]@{ 'S' = @(@('件名', '担当'), @('教育', '高橋')) })
+    $out = Join-Path $dir 'まとめ.xlsx'
+    $r = Invoke-Join @{ Path = $dir; OutXlsx = $out }
+    Assert-Equal @('a.xlsx|S|4|1|設計|完了|田中', 'a.xlsx|S|5|2|製造|対応中|鈴木', 'b.xlsx|S|3|1|移行|未着手|佐藤', 'c.xlsx|S|2||教育||高橋') $r.Lines
+    Assert-Equal @("'S'!B4", "'S'!B5", "'S'!A3", "'S'!A2") @((Read-XlsxSheet $out).Links | ForEach-Object { $_.Location })
+}
+
+Test-Case 'Join-ExcelTable: 列の幅は、半角を 1・全角を 2 と数えて、いちばん長い値に合わせる' {
+    $dir = New-TestDir
+    New-ListBook (Join-Path $dir 'a.xlsx') ([ordered]@{ 'S' = @(
+                @('No', '半角', '全角', '改行'), @(1.0, 'abcdefghij', '全角の文字', "短い`nabcdefghijklmn"), @(2.0, 'abcdefghijkl', '全角の文字を', 'abcdefg'), @(3.0, '全角の五字', 'abcdefghijk', '')) })
+    $out = Join-Path $dir 'まとめ.xlsx'
+    $null = Invoke-Join @{ Path = (Join-Path $dir 'a.xlsx'); OutXlsx = $out }
+    $script:joinSheetXml = ''
+    Edit-ZipText $out 'xl/worksheets/sheet1.xml' { param($t) $script:joinSheetXml = $t; $t }
+    $widths = @([regex]::Matches($script:joinSheetXml, '<col [^>]*width="([0-9.]+)"') | ForEach-Object { $_.Groups[1].Value })
+    Assert-Equal @('6', '13', '13', '15') @($widths[3..6])
+}
+
 Test-Case 'Join-ExcelTable: 設計書のフォルダでは、画面項目定義のような、多くのシートにある行の多い表を選ぶ' {
     $r = Invoke-Join @{ Path = (Join-Path $script:RepoRoot 'docs/design-sample') }
     Assert-Equal @(4, 69) @(@($r.Rows | ForEach-Object { $_.'元ファイル' } | Select-Object -Unique).Count, $r.Rows.Count)

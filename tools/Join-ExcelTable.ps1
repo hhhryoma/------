@@ -27,7 +27,8 @@ $NoHeaderName = '（見出しなし）'
 $FileColumn = '元ファイル'
 $SheetColumn = '元シート'
 $RowColumn = '元の行'
-$DatePattern = '^\d{4}/\d{1,2}/\d{1,2}(?: |$)'
+$DatePattern = [regex]'^\d{4}/\d{1,2}/\d{1,2}(?: |$)'
+$HeaderKeys = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)   # 見出しの文字 → 比べる形（ConvertTo-HeaderKey）
 $invariant = [System.Globalization.CultureInfo]::InvariantCulture
 
 # ---------------------------------------------------------------- 見出し
@@ -35,14 +36,21 @@ $invariant = [System.Globalization.CultureInfo]::InvariantCulture
 
 function ConvertTo-HeaderKey {
     #     見出しを比べる形にする（全角半角・空白・改行・大文字小文字と、後ろの「.」の違いをなくす。「No.」と「Ｎｏ」、「件 名」と「件名」は同じ）
+    #       行の数だけ呼ばれるので、一度変換した文字は使い回す
     param([string] $Text)
-    return (ConvertTo-Label $Text.Replace('↵', '')).TrimEnd('.').ToLowerInvariant()
+    $key = $HeaderKeys[$Text]
+    if ($null -eq $key) {
+        $key = (ConvertTo-Label $Text.Replace('↵', '')).TrimEnd('.').ToLowerInvariant()
+        $HeaderKeys[$Text] = $key
+    }
+    return $key
 }
 
 function Get-RowCells {
     #     行のセル（列の順の @{ Col; Text }）
     param($Grid, [int] $Row)
-    return , @(foreach ($c in $Grid.Cols[$Row]) { [pscustomobject]@{ Col = $c; Text = $Grid.Cells[$Row][$c] } })
+    $cells = $Grid.Cells[$Row]
+    return , @(foreach ($c in $Grid.Cols[$Row]) { [pscustomobject]@{ Col = $c; Text = $cells[$c] } })
 }
 
 function Get-ValueKind {
@@ -50,7 +58,7 @@ function Get-ValueKind {
     param($Grid, [int] $Row, [int] $Col)
     $n = $Grid.Numbers[$Row]
     if ($n -and $n[$Col]) { return 'N' }
-    if ([string]$Grid.Cells[$Row][$Col] -match $DatePattern) { return 'D' }
+    if ($DatePattern.IsMatch([string]$Grid.Cells[$Row][$Col])) { return 'D' }
     return ''
 }
 
@@ -60,10 +68,14 @@ function Read-HeaderAt {
     #     戻り値: @{ Row; Columns = 列番号の昇順の @{ Col; Name; Key }; HeaderRows（見出しの行数。1 か 2）; Keys（見出しの集合） }
     param($Grid, [int] $Index, [int] $MinColumns, [switch] $AnyValue)
     $row = $Grid.Rows[$Index]
-    if ($Grid.Cols[$row].Count -lt $MinColumns) { return $null }
-    foreach ($c in $Grid.Cols[$row]) {
-        if (-not $AnyValue -and (Get-ValueKind $Grid $row $c)) { return $null }
-        if ($Grid.Cells[$row][$c].TrimStart().StartsWith('■')) { return $null }
+    $cols = $Grid.Cols[$row]
+    if ($cols.Count -lt $MinColumns) { return $null }
+    if (-not $AnyValue -and $Grid.Numbers[$row]) { return $null }
+    $cells = $Grid.Cells[$row]
+    foreach ($c in $cols) {
+        $text = $cells[$c]
+        if (-not $AnyValue -and $DatePattern.IsMatch($text)) { return $null }
+        if ($text.TrimStart().StartsWith('■')) { return $null }
     }
     $upper = Get-RowCells $Grid $row
     $names = @{}
@@ -72,7 +84,7 @@ function Read-HeaderAt {
     if ($Index + 1 -lt $Grid.Rows.Count -and $Grid.Rows[$Index + 1] -eq $row + 1) {
         # 縦に結合した見出しは下の行にも同じ文字が入っている（-FillMerged）ので、除いてから 2 行の見出しかを見る
         $all = Get-RowCells $Grid ($row + 1)
-        $lower = @($all | Where-Object { $names[$_.Col] -cne $_.Text })
+        $lower = @(foreach ($c in $all) { if ($names[$c.Col] -cne $c.Text) { $c } })
         if ($lower.Count -eq 0) { $headerRows = 2 }
         else {
             # 縦に結合した見出しがあれば、2 行の見出し。無ければ、その下の行（「■」の行は飛ばす）が見出しの列を使っているかで決める
@@ -88,12 +100,17 @@ function Read-HeaderAt {
             if ($joined) { $headerRows = 2; $names = @{}; foreach ($c in $joined.Keys) { $names[$c] = $joined[$c] } }
         }
     }
-    $columns = New-Object System.Collections.Generic.List[object]
+    $columns = [System.Collections.Generic.List[object]]::new()
     $keys = @{}
-    foreach ($c in @($names.Keys | Sort-Object)) {
-        $key = ConvertTo-HeaderKey $names[$c]
+    $order = [int[]]::new($names.Count)
+    $names.Keys.CopyTo($order, 0)
+    [Array]::Sort($order)
+    foreach ($c in $order) {
+        $text = $names[$c]
+        $key = $HeaderKeys[$text]
+        if ($null -eq $key) { $key = ConvertTo-HeaderKey $text }
         $keys[$key] = $true
-        $columns.Add([pscustomobject]@{ Col = $c; Name = $names[$c].Replace('↵', '').Trim(); Key = $key })
+        $columns.Add([pscustomobject]@{ Col = $c; Name = $text.Replace('↵', '').Trim(); Key = $key })
     }
     return [pscustomobject]@{ Row = $row; Columns = $columns; HeaderRows = $headerRows; Keys = $keys }
 }
@@ -114,10 +131,12 @@ function Read-TableAt {
     #     Blank（番号だけの行の数）; Totals（合計の行の数）; Notes（注記の行の数）; Unread（続きか分からず読まなかった最初の行。無ければ 0） }
     #       空の行・「■」の行のあとは、番号が同じ形の行（A-05 の次の A-06）か、表の数・日付の列に数・日付のある行だけを続きとみなす（下にある別の表や注記を入れない）
     param($Grid, [int] $Index, $Head)
-    $rows = New-Object System.Collections.Generic.List[int]
+    $rows = [System.Collections.Generic.List[int]]::new()
     $extra = @{}
     $isColumn = @{}
     foreach ($c in $Head.Columns) { $isColumn[$c.Col] = $true }
+    $gridRows = $Grid.Rows
+    $oneRow = $Head.HeaderRows -eq 1
     $firstCol = $Head.Columns[0].Col
     $lastCol = $Head.Columns[$Head.Columns.Count - 1].Col
     $hasNo = $Head.Columns[0].Key -match '^(no|#|番号|項番|連番|通番|項目no|項目番号|id)$'
@@ -126,15 +145,22 @@ function Read-TableAt {
     $lastNo = ''                  # 前の行の番号の形（A-05 → A-0）
     $prev = $Head.Row + $Head.HeaderRows - 1
     $broken = $false
-    for ($k = $Index + $Head.HeaderRows; $k -lt $Grid.Rows.Count; $k++) {
-        $row = $Grid.Rows[$k]
+    for ($k = $Index + $Head.HeaderRows; $k -lt $gridRows.Count; $k++) {
+        $row = $gridRows[$k]
         $cols = $Grid.Cols[$row]
         $cells = $Grid.Cells[$row]
         if ($row -gt $prev + 1) { $broken = $true }
         # 見出しと同じ行（印刷のページごとにくり返した見出し）
-        $repeated = $true
-        foreach ($c in $Head.Columns) { if ($Head.HeaderRows -eq 1 -and (ConvertTo-HeaderKey ([string]$cells[$c.Col])) -cne $c.Key) { $repeated = $false; break } }
-        if ($Head.HeaderRows -eq 1 -and $repeated) { $prev = $row; continue }
+        if ($oneRow) {
+            $repeated = $true
+            foreach ($c in $Head.Columns) {
+                $text = [string]$cells[$c.Col]
+                $key = $HeaderKeys[$text]
+                if ($null -eq $key) { $key = ConvertTo-HeaderKey $text }
+                if ($key -cne $c.Key) { $repeated = $false; break }
+            }
+            if ($repeated) { $prev = $row; continue }
+        }
 
         $in = 0; $out = 0; $evidence = $false
         foreach ($c in $cols) {
@@ -171,7 +197,7 @@ function Read-TableAt {
         foreach ($c in $cols) {
             if (-not $isColumn[$c]) { $extra[$c] = $true; continue }
             $filled[$c] = 1 + [int]$filled[$c]
-            if (($numbers -and $numbers[$c]) -or $cells[$c] -match $DatePattern) { $kinds[$c] = 1 + [int]$kinds[$c] }
+            if (($numbers -and $numbers[$c]) -or $DatePattern.IsMatch($cells[$c])) { $kinds[$c] = 1 + [int]$kinds[$c] }
         }
         $rows.Add($row)
     }
@@ -181,11 +207,15 @@ function Read-TableAt {
 
 function Find-SheetTables {
     #     シートの表。Select（見出し → 読むか）を渡すと、その見出しの行からの表だけを返す。無ければ、上から順に表らしいところを全部返す
-    #       Cache: 見出しの行番号 → 読んだ表（同じシートをもう一度読むときに使う）
-    param($Grid, [int] $MinColumns, [scriptblock] $Select, [switch] $AnyValue, [hashtable] $Cache)
+    #       Cache: 見出しの行番号 → 読んだ表、Heads: 行番号 → 読んだ見出し（同じシートをもう一度読むときに使う。Heads には、見出しの数だけで外れた行は入れない）
+    param($Grid, [int] $MinColumns, [scriptblock] $Select, [switch] $AnyValue, [hashtable] $Cache, [hashtable] $Heads)
     $tables = New-Object System.Collections.Generic.List[object]
-    for ($i = 0; $i -lt $Grid.Rows.Count; $i++) {
-        $head = Read-HeaderAt $Grid $i $MinColumns -AnyValue:$AnyValue
+    $gridRows = $Grid.Rows
+    for ($i = 0; $i -lt $gridRows.Count; $i++) {
+        $row = $gridRows[$i]
+        if ($Grid.Cols[$row].Count -lt $MinColumns) { continue }
+        if ($Heads.ContainsKey($row)) { $head = $Heads[$row] }
+        else { $head = Read-HeaderAt $Grid $i $MinColumns -AnyValue:$AnyValue; $Heads[$row] = $head }
         if (-not $head -or ($Select -and -not (& $Select $head))) { continue }
         $t = $Cache[$head.Row]
         if (-not $t) { $t = Read-TableAt $Grid $i $head; $Cache[$head.Row] = $t }
@@ -307,12 +337,12 @@ if ($SheetNamePattern) { $searchArgs['SheetNamePattern'] = $SheetNamePattern }
 if ($SheetNameExclude) { $searchArgs['SheetNameExclude'] = $SheetNameExclude }
 if ($SkipHiddenSheets) { $searchArgs['SkipHiddenSheets'] = $true }
 if ($NoExcel) { $searchArgs['NoExcel'] = $true }
-$books = ConvertTo-DesignBooks @(& (Join-Path $PSScriptRoot 'Search-Excel.ps1') @searchArgs 6>$null)
+$books = ConvertTo-DesignBooks @(& (Join-Path $PSScriptRoot 'Search-Excel.ps1') @searchArgs 6>$null) -NoLabels
 
 $sheets = New-Object System.Collections.Generic.List[object]
 foreach ($f in $files) {
     if (-not $books.Contains($f.Path)) { continue }
-    foreach ($name in $books[$f.Path].Sheets.Keys) { $sheets.Add([pscustomobject]@{ File = $f; Name = $name; Grid = $books[$f.Path].Sheets[$name]; Cache = @{} }) }
+    foreach ($name in $books[$f.Path].Sheets.Keys) { $sheets.Add([pscustomobject]@{ File = $f; Name = $name; Grid = $books[$f.Path].Sheets[$name]; Cache = @{}; Heads = @{} }) }
 }
 
 # つなげる表の形を決める
@@ -323,7 +353,7 @@ if ($wanted.Count -gt 0) {
 }
 else {
     $all = New-Object System.Collections.Generic.List[object]
-    foreach ($s in $sheets) { foreach ($t in (Find-SheetTables $s.Grid 3 -Cache $s.Cache)) { $all.Add($t) } }
+    foreach ($s in $sheets) { foreach ($t in (Find-SheetTables $s.Grid 3 -Cache $s.Cache -Heads $s.Heads)) { $all.Add($t) } }
     if ($all.Count -eq 0) { throw '表が見つかりませんでした（見出しが 3 つ以上並ぶ行の下に、値の行があるところを表とみなします）。見出しの数が少ない表は、-Header で見出しを指定してください' }
     $forms = Select-TableForm $all
     $formKeys = $forms[0].Head.Keys
@@ -334,7 +364,7 @@ else {
 
 $tables = New-Object System.Collections.Generic.List[object]
 foreach ($s in $sheets) {
-    foreach ($t in (Find-SheetTables $s.Grid $minColumns $select -AnyValue:($wanted.Count -gt 0) -Cache $s.Cache)) {
+    foreach ($t in (Find-SheetTables $s.Grid $minColumns $select -AnyValue:($wanted.Count -gt 0) -Cache $s.Cache -Heads $s.Heads)) {
         $tables.Add([pscustomobject]@{ File = $s.File; Sheet = $s.Name; Grid = $s.Grid; Header = $t.Header; Rows = $t.Rows; Extra = $t.Extra; Blank = $t.Blank; Totals = $t.Totals; Notes = $t.Notes; Unread = $t.Unread; Columns = $null })
     }
 }
@@ -351,30 +381,37 @@ foreach ($t in $tables) { foreach ($c in $t.Columns) { $shared[$c.Id] = 1 + [int
 foreach ($t in $tables) {
     $colOf = @{}
     foreach ($c in $t.Columns) { $colOf[$c.Id] = $c.Col }
+    $targets = @(foreach ($c in $columns) { [pscustomobject]@{ Id = $c.Id; Name = $c.Name; Col = $colOf[$c.Id] } })
+    $fileName = $t.File.Name
+    $filePath = $t.File.Path
+    $place = "'{0}'!{1}" -f $t.Sheet.Replace("'", "''"), (ConvertTo-ColumnName $t.Header.Columns[0].Col)
     foreach ($r in $t.Rows) {
         $cells = $t.Grid.Cells[$r]
         $numbers = $t.Grid.Numbers[$r]
-        $record = [ordered]@{ $FileColumn = $t.File.Name; $SheetColumn = $t.Sheet; $RowColumn = $r }
+        $record = [ordered]@{ $FileColumn = $fileName; $SheetColumn = $t.Sheet; $RowColumn = $r }
         $values = New-Object System.Collections.Generic.List[object]
-        foreach ($v in @($t.File.Name, $t.Sheet, [double]$r)) { $values.Add($v) }
-        foreach ($c in $columns) {
+        $values.Add($fileName); $values.Add($t.Sheet); $values.Add([double]$r)
+        foreach ($c in $targets) {
             # 数は数、年月日は日付、それ以外は文字（オブジェクトの日付は文字のまま）
             $v = ''
-            $col = $colOf[$c.Id]
+            $col = $c.Col
             if ($col -and $cells.ContainsKey($col)) { $v = $cells[$col] }
             if ($v -and $numbers -and $numbers[$col]) {
                 $v = [double]::Parse($v, $invariant)
                 $values.Add($v)
                 if ([math]::Floor($v) -eq $v -and [math]::Abs($v) -lt 1e15) { $v = [long]$v }
             }
-            elseif ($v -match $DatePattern) { $values.Add((ConvertFrom-DateText $v)) }
+            elseif ($DatePattern.IsMatch($v)) { $values.Add((ConvertFrom-DateText $v)) }
             else { $v = $v.Replace('↵', "`n"); $values.Add($v) }
             $record[$c.Name] = $v
-            if ($sheetRows.Count -lt 500) { $w = Get-TextWidth ([string]$v); if ($w -gt [int]$widths[$c.Id]) { $widths[$c.Id] = $w } }
+            if ($sheetRows.Count -lt 500) {
+                # 全部が全角でも今の幅を超えない文字は、測らない
+                $text = [string]$v
+                if ($text.Length * 2 -gt [int]$widths[$c.Id]) { $w = Get-TextWidth $text; if ($w -gt [int]$widths[$c.Id]) { $widths[$c.Id] = $w } }
+            }
         }
         $objects.Add([pscustomobject]$record)
-        $location = "'{0}'!{1}{2}" -f $t.Sheet.Replace("'", "''"), (ConvertTo-ColumnName $t.Header.Columns[0].Col), $r
-        $sheetRows.Add(@{ Values = $values.ToArray(); Link = @{ Column = 0; Path = $t.File.Path; Location = $location; Tooltip = '元のファイルのこの行を開く' } })
+        $sheetRows.Add(@{ Values = $values.ToArray(); Link = @{ Column = 0; Path = $filePath; Location = $place + $r; Tooltip = '元のファイルのこの行を開く' } })
     }
 }
 

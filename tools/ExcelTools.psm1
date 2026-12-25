@@ -1755,39 +1755,77 @@ function ConvertTo-DesignBooks {
     #     戻り値: パス → @{ File; Path; Sheets = シート名 → シート }（ファイル・シートは読んだ順）
     #     シート: @{ Cells = 行番号 → @{ 列番号 → 文字 }; Rows = 行番号（昇順）; Cols = 行番号 → 列番号（昇順）; Labels = 行番号 → @{ 列番号 → ConvertTo-Label 済みの文字 };
     #             Numbers = 行番号 → @{ 列番号 → $true }（値が数のセル。Search-Excel の Number。日付・時刻の書式のものは除く） }
-    param($Hits)
+    #     NoLabels: Labels を作らない（使わないツール用。Labels は $null）
+    param($Hits, [switch] $NoLabels)
     $books = [ordered]@{}
     $numbers = @{}   # パスとシート名 → 行番号 → @{ 列番号 → $true }
+    # セルの数だけ回るので、前のセルと同じブック・シート・行は探し直さない。番地は、一度読んだ列の文字と行の数字を使い回す
+    $letters = [char[]]'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    $colOf = @{}; $rowOf = @{}
+    $path = $null; $sheet = $null; $rowText = $null
+    $sheets = $null; $cells = $null; $rowCells = $null; $row = 0
     foreach ($h in $Hits) {
-        $m = [regex]::Match([string]$h.Cell, '^([A-Z]+)(\d+)$')
-        if (-not $m.Success) { continue }
-        if (-not $books.Contains($h.Path)) { $books[$h.Path] = [pscustomobject]@{ File = $h.File; Path = $h.Path; Sheets = [ordered]@{} } }
-        $sheets = $books[$h.Path].Sheets
-        if (-not $sheets.Contains($h.Sheet)) { $sheets[$h.Sheet] = @{} }
-        $row = [int]$m.Groups[2].Value
-        if (-not $sheets[$h.Sheet].ContainsKey($row)) { $sheets[$h.Sheet][$row] = @{} }
-        $col = Get-ColumnIndex $m.Groups[1].Value
-        $sheets[$h.Sheet][$row][$col] = [string]$h.Text
+        $cell = [string]$h.Cell
+        $digits = $cell.TrimStart($letters)
+        $col = $colOf[$cell.Substring(0, $cell.Length - $digits.Length)]
+        $number = $rowOf[$digits]
+        if ($null -eq $col -or $null -eq $number) {
+            $m = [regex]::Match($cell, '^([A-Z]+)(\d+)$')
+            if (-not $m.Success) { continue }
+            $col = Get-ColumnIndex $m.Groups[1].Value
+            $number = [int]$m.Groups[2].Value
+            $colOf[$m.Groups[1].Value] = $col
+            $rowOf[$m.Groups[2].Value] = $number
+        }
+        $hitPath = $h.Path; $hitSheet = $h.Sheet
+        if ($hitPath -cne $path -or $null -eq $sheets) {
+            if (-not $books.Contains($hitPath)) { $books[$hitPath] = [pscustomobject]@{ File = $h.File; Path = $hitPath; Sheets = [ordered]@{} } }
+            $sheets = $books[$hitPath].Sheets
+            $path = $hitPath; $cells = $null
+        }
+        if ($hitSheet -cne $sheet -or $null -eq $cells) {
+            if (-not $sheets.Contains($hitSheet)) { $sheets[$hitSheet] = @{} }
+            $cells = $sheets[$hitSheet]
+            $sheet = $hitSheet; $rowCells = $null
+        }
+        if ($number -ne $row -or $null -eq $rowCells) {
+            $rowCells = $cells[$number]
+            if ($null -eq $rowCells) { $rowCells = @{}; $cells[$number] = $rowCells }
+            $row = $number
+        }
+        $rowCells[$col] = [string]$h.Text
         if ($h.Number) {
-            $key = $h.Path + '|' + $h.Sheet
-            if (-not $numbers.ContainsKey($key)) { $numbers[$key] = @{} }
-            if (-not $numbers[$key].ContainsKey($row)) { $numbers[$key][$row] = @{} }
-            $numbers[$key][$row][$col] = $true
+            $key = $hitPath + '|' + $hitSheet
+            $n = $numbers[$key]
+            if ($null -eq $n) { $n = @{}; $numbers[$key] = $n }
+            if ($null -eq $n[$number]) { $n[$number] = @{} }
+            $n[$number][$col] = $true
         }
     }
-    # 見出しを探すたびに比べる形へ変換しないよう、先に変換しておく
+    # 見出しを探すたびに比べる形へ変換しないよう、先に変換しておく（同じ文字は 1 回だけ）
+    $labelOf = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
     foreach ($book in $books.Values) {
         foreach ($name in @($book.Sheets.Keys)) {
             $cells = $book.Sheets[$name]
-            $rows = [int[]]@($cells.Keys)
+            $rows = [int[]]::new($cells.Count)
+            $cells.Keys.CopyTo($rows, 0)
             [Array]::Sort($rows)
-            $cols = @{}; $labels = @{}
+            $cols = @{}; $labels = $null
+            if (-not $NoLabels) { $labels = @{} }
             foreach ($r in $rows) {
-                $c = [int[]]@($cells[$r].Keys)
+                $rowCells = $cells[$r]
+                $c = [int[]]::new($rowCells.Count)
+                $rowCells.Keys.CopyTo($c, 0)
                 [Array]::Sort($c)
                 $cols[$r] = $c
+                if ($NoLabels) { continue }
                 $l = @{}
-                foreach ($col in $c) { $l[$col] = ($cells[$r][$col].Normalize($script:Nfkc) -replace '\s', '') }
+                foreach ($col in $c) {
+                    $text = $rowCells[$col]
+                    $label = $labelOf[$text]
+                    if ($null -eq $label) { $label = $text.Normalize($script:Nfkc) -replace '\s', ''; $labelOf[$text] = $label }
+                    $l[$col] = $label
+                }
                 $labels[$r] = $l
             }
             $nums = $numbers[$book.Path + '|' + $name]
