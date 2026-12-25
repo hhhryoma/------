@@ -16,6 +16,9 @@ $script:XmlSettings.DtdProcessing  = [System.Xml.DtdProcessing]::Prohibit
 $script:XmlSettings.XmlResolver    = $null
 $script:XmlSettings.IgnoreComments = $true
 $script:XmlSettings.CloseInput     = $true
+# 書き換えるパーツを読むとき（コメントも残す）
+$script:XmlEditSettings = $script:XmlSettings.Clone()
+$script:XmlEditSettings.IgnoreComments = $false
 
 # ---------------------------------------------------------------- 共通
 
@@ -169,13 +172,9 @@ function Read-PartXmlForEdit {
 
     $entry = Get-PackageEntry -Package $Package -PartName $PartName
     if ($null -eq $entry) { return $null }
-    $settings = New-Object System.Xml.XmlReaderSettings
-    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
-    $settings.XmlResolver = $null
-    $settings.CloseInput = $true
-    $reader = [System.Xml.XmlReader]::Create($entry.Open(), $settings)
+    $reader = [System.Xml.XmlReader]::Create($entry.Open(), $script:XmlEditSettings)
     try {
-        $doc = New-Object System.Xml.XmlDocument
+        $doc = [System.Xml.XmlDocument]::new()
         $doc.XmlResolver = $null
         $doc.PreserveWhitespace = $true
         $doc.Load($reader)
@@ -184,19 +183,26 @@ function Read-PartXmlForEdit {
     finally { $reader.Dispose() }
 }
 
+function Write-XmlStream {
+    #     XmlDocument を、UTF-8 でストリームに書く（書き方は ConvertTo-XmlString と同じ。ストリームは閉じない）
+    param([System.Xml.XmlDocument] $Document, [System.IO.Stream] $Stream)
+
+    $settings = New-Object System.Xml.XmlWriterSettings
+    $settings.Encoding = New-Object System.Text.UTF8Encoding($false)
+    $settings.Indent = $false
+    $settings.NewLineHandling = [System.Xml.NewLineHandling]::Entitize
+    $writer = [System.Xml.XmlWriter]::Create($Stream, $settings)
+    try { $Document.Save($writer) } finally { $writer.Dispose() }
+}
+
 function ConvertTo-XmlString {
     #     XmlDocument を、UTF-8 の宣言付きの文字列にする（字下げや改行は足さない）。
     #     属性の中の改行・タブ（入力規則のメッセージなどの &#10;）と文字の中の CR は文字参照で書く（そのまま書くと、読むときに空白・改行に変わる）。
     #     文字の中の改行（LF）はそのまま書く
     param([System.Xml.XmlDocument] $Document)
 
-    $settings = New-Object System.Xml.XmlWriterSettings
-    $settings.Encoding = New-Object System.Text.UTF8Encoding($false)
-    $settings.Indent = $false
-    $settings.NewLineHandling = [System.Xml.NewLineHandling]::Entitize
     $ms = New-Object System.IO.MemoryStream
-    $writer = [System.Xml.XmlWriter]::Create($ms, $settings)
-    try { $Document.Save($writer) } finally { $writer.Dispose() }
+    Write-XmlStream $Document $ms
     return [System.Text.Encoding]::UTF8.GetString($ms.ToArray())
 }
 
@@ -259,6 +265,9 @@ function Get-RelationshipIdAttribute {
     # r:id 属性を名前空間（Transitional / Strict）によらず取り出す
     param([System.Xml.XmlElement] $Element)
 
+    # ほとんどは Transitional なので、先に見る（属性を順に見るより速い）
+    $id = $Element.GetAttribute('id', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships')
+    if ($id) { return $id }
     foreach ($a in $Element.Attributes) {
         if ($a.LocalName -eq 'id' -and $a.NamespaceURI -like '*relationships') { return $a.Value }
     }
@@ -491,11 +500,11 @@ function ConvertTo-PrintAreaText {
 function Get-MaxDigitWidth {
     #     列の幅（文字数）をピクセルにするための、標準フォントの数字 1 文字の幅（ピクセル）の目安。
     #     日本語のフォント（游ゴシック・ＭＳ Ｐゴシックなど）は 11 ポイントで 8、欧文のフォント（Calibri など）は 7
-    param($Package, [string] $StylesPart)
-    $doc = $null
-    if ($StylesPart) { $doc = Read-PartXml -Package $Package -PartName $StylesPart }
-    if ($null -eq $doc) { return 7 }
-    $font = $doc.SelectSingleNode("//*[local-name()='fonts']/*[local-name()='font']")
+    #     Doc: 読んである styles.xml（あれば、パーツを読み直さない）
+    param($Package, [string] $StylesPart, $Doc)
+    if ($null -eq $Doc -and $StylesPart) { $Doc = Read-PartXml -Package $Package -PartName $StylesPart }
+    if ($null -eq $Doc) { return 7 }
+    $font = $Doc.SelectSingleNode("//*[local-name()='fonts']/*[local-name()='font']")
     if ($null -eq $font) { return 7 }
     $name = ''; $size = 11.0
     $n = $font.SelectSingleNode("*[local-name()='name']")
@@ -1981,6 +1990,17 @@ function ConvertTo-OutputMarkerXml {
     return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property fmtid="{{D5CDD505-2E9C-101B-9397-08002B2CF9AE}}" pid="2" name="{0}"><vt:lpwstr>{1}</vt:lpwstr></property></Properties>' -f $script:OutputMarkerName, (ConvertTo-XmlText $Tool))
 }
 
+function Get-OutputMarkerTool {
+    #     ブックに付いている、ツールの出力の印（ツールのファイル名）。印が無ければ $null
+    param($Package)
+    $custom = Read-PartXml -Package $Package -PartName 'docProps/custom.xml'
+    if ($null -eq $custom) { return $null }
+    foreach ($p in $custom.SelectNodes("//*[local-name()='property']")) {
+        if ($p.GetAttribute('name') -eq $script:OutputMarkerName) { return $p.InnerText.Trim() }
+    }
+    return $null
+}
+
 function Get-ToolOutputKind {
     #     ブック（xlsx / xlsm）が、ツールの書き出したものかを見分ける。ツールの出力なら、何の出力かの説明（違えば・読めなければ $null）:
     #       - Export-Workbook が印（docProps/custom.xml の ExcelTools）を付けたブック（整合性チェックなどの -OutXlsx）
@@ -1990,12 +2010,8 @@ function Get-ToolOutputKind {
     if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()) { return $null }
     try { $pkg = Open-ZipPackage $FilePath } catch { return $null }
     try {
-        $custom = Read-PartXml -Package $pkg -PartName 'docProps/custom.xml'
-        if ($custom) {
-            foreach ($p in $custom.SelectNodes("//*[local-name()='property']")) {
-                if ($p.GetAttribute('name') -eq $script:OutputMarkerName) { return ('{0} の出力' -f $p.InnerText.Trim()) }
-            }
-        }
+        $tool = Get-OutputMarkerTool $pkg
+        if ($null -ne $tool) { return ('{0} の出力' -f $tool) }
         $sheets = (Get-WorkbookSheetParts $pkg).Sheets
         $names = @($sheets.Keys)
         if ($names -contains '指摘一覧' -and $names -contains '観点消化状況') { return 'Invoke-DesignReview.ps1 のレビュー結果' }
@@ -3324,6 +3340,13 @@ function Get-MergeSourceFiles {
     $extensions = @('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb')
     $files = New-Object System.Collections.Generic.List[object]
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    # 前にまとめたブックか（印だけを見る。シートの一覧などは読まない）
+    $isMerged = {
+        param([string] $FilePath, [string] $Extension)
+        if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains $Extension) { return $false }
+        try { $pkg = Open-ZipPackage $FilePath } catch { return $false }
+        try { return $SkipTools -contains (Get-OutputMarkerTool $pkg) } catch { return $false } finally { $pkg.Zip.Dispose() }
+    }
     foreach ($p in $Paths) {
         $items = @(Get-PathItem $p)
         if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
@@ -3337,8 +3360,7 @@ function Get-MergeSourceFiles {
                 $name = $f.Name
                 if ($item.PSIsContainer) {
                     if ($isOutput) { continue }
-                    $kind = [string](Get-ToolOutputKind $f.FullName)
-                    if (@($SkipTools | Where-Object { $kind.StartsWith("$_ ") }).Count -gt 0) { Write-Warning "前にまとめたブックなので、まとめません: $($f.FullName)"; continue }
+                    if (& $isMerged $f.FullName $f.Extension.ToLowerInvariant()) { Write-Warning "前にまとめたブックなので、まとめません: $($f.FullName)"; continue }
                     $name = $f.FullName.Substring($item.FullName.TrimEnd('\', '/').Length).TrimStart('\', '/')
                 }
                 elseif ($isOutput) { throw "保存先と同じファイルは、まとめられません: $($f.FullName)" }
@@ -4151,7 +4173,8 @@ function Read-SheetFills {
 
 
 function Get-WorkbookSheetParts {
-    #     ブックのパーツ名と、シート名 → シートのパーツ名（シートの順）。StylesPart はスタイル（styles.xml）のパーツ名（無ければ $null）
+    #     ブックのパーツ名と、シート名 → シートのパーツ名（シートの順）。StylesPart はスタイル（styles.xml）のパーツ名（無ければ $null）。
+    #     Doc はブックの XML、Rels はブックのリレーション（もう一度読まなくて済むように返す）
     param($Package)
     $wbPart = @((Get-PartRelationships -Package $Package -PartName '') | Where-Object { $_.Kind -eq 'officeDocument' })[0].Target
     $wb = Read-PartXml -Package $Package -PartName $wbPart
@@ -4165,7 +4188,7 @@ function Get-WorkbookSheetParts {
     $styles = @($rels | Where-Object { $_.Kind -eq 'styles' })[0]
     $stylesPart = $null
     if ($styles) { $stylesPart = $styles.Target }
-    return [pscustomobject]@{ WorkbookPart = $wbPart; Sheets = $sheets; StylesPart = $stylesPart }
+    return [pscustomobject]@{ WorkbookPart = $wbPart; Sheets = $sheets; StylesPart = $stylesPart; Doc = $wb; Rels = $rels }
 }
 
 function Get-XmlChildElements {
