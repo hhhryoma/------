@@ -30,7 +30,7 @@ Test-Case 'ExcelTools: フォルダの中の、ツールが扱わない文書（
     foreach ($n in '図面.vsdx', '説明.pptx') { Assert-Match $text ('資料[\\/]' + [regex]::Escape($n)) }
     Assert-NotMatch $text '一覧\.pdf|画面\.png|一時'
     # PDF にする: PDF は、そのまま渡せるので知らせない
-    Assert-Match (& $run 'Export-ExcelToPdf.ps1' @{ Path = $dir; WhatIf = $true }) "PDF にしていないファイル 3 件（PowerPoint 1 件・Visio 1 件・Word 1 件）: "
+    Assert-Match (& $run 'Export-ExcelToPdf.ps1' @{ Path = $dir; WhatIf = $true }) "PDF にしていないファイル 3 件（PowerPoint 1 件・Visio 1 件・Word 1 件）: .*-IncludeWord"
     $only = Get-HostText { & (Join-Path $script:ToolsDir 'Export-ExcelToPdf.ps1') -Path (Join-Path $dir '資料') -WhatIf 3>$null }
     Assert-Match $only 'PDF にしていないファイル 3 件' 'Excel が 1 つも無いときも知らせる'
     # 表記ゆれ: Word も調べると、Word は知らせない

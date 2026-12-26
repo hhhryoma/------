@@ -6,6 +6,7 @@ param(
     [string] $OutputRoot,
 
     [switch] $NoRecurse,
+    [switch] $IncludeWord,
     [switch] $PerSheet,
     [switch] $SkipExisting,
     [switch] $FitToWidth,
@@ -38,6 +39,15 @@ $xlQualityStandard = 0
 $xlSheetVisible    = -1
 $xlSheetHidden     = 0
 $msoAutomationSecurityForceDisable = 3
+# ---- Word 定数 ----
+$wdAlertsNone            = 0
+$wdDoNotSaveChanges      = 0
+$wdExportFormatPDF       = 17
+$wdExportOptimizeForPrint = 0
+$wdExportAllDocument     = 0
+$wdExportDocumentContent = 0
+$wdStatisticPages        = 2
+$wordExtensions          = @('.docx', '.docm', '.doc')
 
 # ---------------------------------------------------------------- ヘルパー
 
@@ -393,6 +403,99 @@ function Open-WorkbookReadOnly {
     return $Excel.Workbooks.Open($FilePath, 0, $true)
 }
 
+function Start-WordApplication {
+    #     PDF 出力用の Word を起動して $script:word に入れる。PDF を出力する Word の文書が初めて出てきたときに呼ぶ。
+    #     起動できなかったときは覚えておき、2 つめからの文書では起動し直さない（Excel の分は続ける）
+    if ($script:wordError) { throw $script:wordError }
+    $pidsBefore = @(Get-Process -Name WINWORD -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    try {
+        $script:word = New-Object -ComObject Word.Application
+    }
+    catch {
+        $script:wordError = "Word を起動できません。デスクトップ版 Word がインストールされているか確認してください。 詳細: $($_.Exception.Message)"
+        throw $script:wordError
+    }
+    $pidsAfter = @(Get-Process -Name WINWORD -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $script:ownWordPids = @($pidsAfter | Where-Object { $pidsBefore -notcontains $_ })
+
+    $script:word.Visible = $false
+    $script:word.DisplayAlerts = $wdAlertsNone
+    try { $script:word.AutomationSecurity = $msoAutomationSecurityForceDisable }
+    catch { Write-Warning ("Word の AutomationSecurity を設定できませんでした（マクロが無効化されません）: {0}" -f $_.Exception.Message) }
+}
+
+function Open-WordDocument {
+    #     文書を読み取り専用で開く。ダミーのパスワードを渡すことで、保護された文書は入力待ちにならず例外になる。
+    #     引数: ファイル、変換の確認、読み取り専用、最近使ったファイルに足す、パスワード（文書・テンプレート）、開き直す、書き込みパスワード
+    param($Word, [string] $FilePath)
+
+    if (-not (Test-Path -LiteralPath $FilePath)) {
+        throw "ファイルが見つかりません（OneDrive のオンライン専用ファイルの可能性があります）: $FilePath"
+    }
+    try { $doc = $Word.Documents.Open($FilePath, $false, $true, $false, 'x', 'x', $false, 'x') }
+    catch {
+        # Office の相互運用アセンブリが入った環境では、参照（[ref]）で渡さないと受け取らないことがある
+        if ($_.Exception.Message -notmatch 'PSReference') { throw }
+        $doc = $Word.Documents.Open([ref]$FilePath, [ref]$false, [ref]$true, [ref]$false, [ref]'x', [ref]'x', [ref]$false, [ref]'x')
+    }
+    if ($null -eq $doc) { throw 'Word で開けませんでした' }
+    return $doc
+}
+
+function Close-WordDocument {
+    param($Document)
+    # 戻り値が呼び出し元の結果に混ざらないよう、捨てる
+    try { $null = $Document.Close($wdDoNotSaveChanges) } catch { try { $null = $Document.Close([ref]$wdDoNotSaveChanges) } catch { } }
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($Document) } catch { }
+}
+
+function Export-WordPdf {
+    #     Word の文書を PDF にして、結果の行を返す。変更履歴とコメントは出さず、本文だけを出力する（残っていれば件数を知らせる）
+    param([System.IO.FileInfo] $File, [string] $PdfPath)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $doc = $null
+    try {
+        if ($null -eq $script:word) { Start-WordApplication }
+        $outDir = [System.IO.Path]::GetDirectoryName($PdfPath)
+        if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
+
+        $doc = Open-WordDocument -Word $script:word -FilePath $File.FullName
+        # 引数: 保存先、形式、出力後に開く、用途、範囲（全体。開始・終了は使わない）、内容、プロパティを含める
+        $null = $doc.ExportAsFixedFormat($PdfPath, $wdExportFormatPDF, $false, $wdExportOptimizeForPrint, $wdExportAllDocument, 1, 1, $wdExportDocumentContent, $true)
+
+        $pi = Measure-PdfPages -PdfPath $PdfPath -IgnoreSmall:$IgnoreSmallPages -SmallRatio $SmallPageRatio
+        $pages = $pi.Counted
+        if ($null -eq $pages) { try { $pages = [int]$doc.ComputeStatistics($wdStatisticPages) } catch { } }
+        $left = @()
+        try { if ($doc.Revisions.Count -gt 0) { $left += '変更履歴 {0} 件' -f $doc.Revisions.Count } } catch { }
+        try { if ($doc.Comments.Count -gt 0) { $left += 'コメント {0} 件' -f $doc.Comments.Count } } catch { }
+        return New-ResultRecord -SourcePath $File.FullName -PdfPath $PdfPath -Status '成功' `
+            -Detail $(if ($left) { ($left -join '・') + 'は PDF に出していない' } else { '' }) `
+            -PageCount $pages -SmallPages $pi.Small -Seconds $sw.Elapsed.TotalSeconds
+    }
+    catch {
+        Write-Warning ("失敗: {0} : {1}" -f $File.FullName, $_.Exception.Message)
+        return New-ResultRecord -SourcePath $File.FullName -PdfPath '' -Status '失敗' -Detail $_.Exception.Message -PageCount $null -Seconds $sw.Elapsed.TotalSeconds
+    }
+    finally { if ($null -ne $doc) { Close-WordDocument $doc } }
+}
+
+function Stop-WordApplication {
+    #     自分が起動した Word を終わらせる。実行中に使う人が開いた文書がこの Word に入っていることがあるので、
+    #     そのときは終わらせず、画面に出しておく（終わらせると、書きかけの内容が消える）
+    if ($null -eq $script:word) { return }
+    $open = 0
+    try { $open = [int]$script:word.Documents.Count } catch { }
+    if ($open -gt 0) {
+        try { $script:word.Visible = $true } catch { }
+        $script:ownWordPids = @()
+        Write-Warning "実行中に開かれた Word の文書が $open 件あるので、Word を閉じずに表示しました。"
+    }
+    else { try { $null = $script:word.Quit($wdDoNotSaveChanges) } catch { try { $null = $script:word.Quit([ref]$wdDoNotSaveChanges) } catch { } } }
+    try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($script:word) } catch { }
+    $script:word = $null
+}
+
 function Set-FitToOnePageWide {
     param($Workbook, $Excel)
 
@@ -541,6 +644,11 @@ if ($CountOnly) {
     }
 }
 
+elseif ($IncludeWord -or ($singleFile -and $wordExtensions -contains $singleFile.Extension)) {
+    # Word の文書を 1 つだけ指定したときは、-IncludeWord が無くても PDF にする
+    $Extensions = @($Extensions) + $wordExtensions
+}
+
 $scanErrors = $null
 if ($singleFile) {
     $found = @($singleFile)
@@ -573,15 +681,15 @@ if ($scanErrors) {
 # 拡張子を選んだとき（-Extensions）は、選ばなかったものを知らせない
 $skippedFiles = @{}
 if (-not $CountOnly -and -not $singleFile -and -not $PSBoundParameters.ContainsKey('Extensions')) {
-    foreach ($f in $found) { Add-SkippedFile $skippedFiles $f $f.FullName.Substring($root.Length).TrimStart('\', '/') -Except 'PDF' }
+    foreach ($f in $found) { Add-SkippedFile $skippedFiles $f $f.FullName.Substring($root.Length).TrimStart('\', '/') -Except $(if ($IncludeWord) { 'PDF', 'Word' } else { 'PDF' }) }
 }
-$skippedNotice = 'Excel ではないため、PDF にしていない'
+$skippedHint = $(if (@($skippedFiles.Values | Where-Object { $_.Kind -eq 'Word' }).Count -gt 0) { 'Word も PDF にするときは、-IncludeWord（画面では「Word も PDF にする」）を付けてください' })
 
 if ($files.Count -eq 0) {
     if ($singleFile) { Write-Warning ("対象の拡張子（{0}）のファイルではありません: {1}" -f ($Extensions -join ' '), $singleFile.FullName) }
     elseif ($CountOnly) { Write-Warning "PDF が見つかりません: $root" }
     else { Write-Warning "対象ファイルがありません: $root" }
-    Write-SkippedNotice $skippedFiles $skippedNotice
+    Write-SkippedNotice $skippedFiles 'PDF にしていない' $skippedHint
     return
 }
 
@@ -636,6 +744,10 @@ $usedPdfPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System
 # Excel は PDF を出力するファイルが初めて出てきたときに起動する（Start-ExcelApplication）
 $excel   = $null
 $ownPids = @()
+# Word も同じ（Start-WordApplication）
+$word = $null
+$wordError = ''
+$ownWordPids = @()
 
 try {
     $index = 0
@@ -647,14 +759,15 @@ try {
         $pdfName = $file.BaseName
         if ($sameName[(Join-Path $outDir ($pdfName + '.pdf')).ToUpperInvariant()] -gt 1) { $pdfName = $file.Name }
 
-        if ($PerSheet) {
+        $isWord = $wordExtensions -contains $file.Extension
+        if ($PerSheet -and -not $isWord) {
             # シート単位の PDF（名前_シート名.pdf）は、ブックを開くまで名前が分からない
             $pdfPath = Join-Path $outDir ($pdfName + '_*.pdf')
         }
         else {
             $pdfPath = Get-UniquePath (Join-Path $outDir ($pdfName + '.pdf')) $usedPdfPaths
 
-            # ブック単位のときは、開く前にスキップ判定して無駄な起動を避ける
+            # ブック単位・Word の文書のときは、開く前にスキップ判定して無駄な起動を避ける
             if ($SkipExisting -and (Test-Path -LiteralPath $pdfPath)) {
                 $pdfItem = Get-Item -LiteralPath $pdfPath
                 if ($pdfItem.LastWriteTime -ge $file.LastWriteTime) {
@@ -673,6 +786,8 @@ try {
                 -Status 'WhatIf' -Detail '' -PageCount $null -Seconds 0))
             continue
         }
+
+        if ($isWord) { $results.Add((Export-WordPdf -File $file -PdfPath $pdfPath)); continue }
 
         if ($null -eq $excel) { Start-ExcelApplication }
 
@@ -838,17 +953,18 @@ finally {
         try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($excel) } catch { }
         $excel = $null
     }
+    Stop-WordApplication
     [System.GC]::Collect()
     [System.GC]::WaitForPendingFinalizers()
 
     # Quit しても残ることがあるため、自分が起動したプロセスだけ確実に落とす
-    foreach ($procId in $ownPids) {
+    foreach ($procId in @($ownPids) + @($ownWordPids)) {
         $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
         if ($p) {
             Start-Sleep -Seconds 2
             $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
             if ($p) {
-                Write-Verbose "残存した Excel プロセスを終了します (PID: $procId)"
+                Write-Verbose "残存した Excel・Word のプロセスを終了します (PID: $procId)"
                 Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
             }
         }
@@ -858,7 +974,7 @@ finally {
 # ---------------------------------------------------------------- 結果
 
 Write-RunSummary
-Write-SkippedNotice $skippedFiles $skippedNotice
+Write-SkippedNotice $skippedFiles 'PDF にしていない' $skippedHint
 if (@($results | Where-Object { $_.結果 -eq '失敗' }).Count -gt 0) { exit 1 }
 
 # ================================================================
@@ -867,7 +983,7 @@ if (@($results | Where-Object { $_.結果 -eq '失敗' }).Count -gt 0) { exit 1 
 # ================================================================
 
 # .SYNOPSIS
-#     フォルダ配下の Excel ファイルを PDF に一括出力します。
+#     フォルダ配下の Excel ファイルを（-IncludeWord で Word の文書も）PDF に一括出力します。
 #
 # .DESCRIPTION
 #     指定フォルダ（既定でサブフォルダも含む）内の .xls / .xlsx / .xlsm / .xlsb を
@@ -878,13 +994,17 @@ if (@($results | Where-Object { $_.結果 -eq '失敗' }).Count -gt 0) { exit 1 
 #     同じフォルダの、拡張子だけが違う同じ名前のブック（設計書.xls と 設計書.xlsx など）を一緒に出力するときは、
 #     PDF が重ならないよう名前に拡張子も含めます（設計書.xls.pdf・設計書.xlsx.pdf）。
 #
+#     -IncludeWord を付けると、Word の文書（.docx / .docm / .doc）も Word で開いて PDF にします。
+#     変更履歴とコメントは PDF に出しません（残っていれば、件数を詳細に書きます）。
+#     Word を起動できないときは、Word の文書だけを失敗として記録し、Excel の分は続けます。
+#
 #     - マクロは強制無効で開くため、xlsm を安全に処理できます
 #     - 元ファイルは読み取り専用で開き、保存しません
 #     - 既に起動しているユーザーの Excel は操作せず、専用インスタンスを使います
 #     - パスワード保護ファイルは入力待ちで止まらず、エラーとして記録します
 #
 # .PARAMETER Path
-#     走査するフォルダ、または Excel ファイル（1 つ）。ファイルを指定したときはそのファイルだけを出力し、
+#     走査するフォルダ、または Excel・Word のファイル（1 つ）。ファイルを指定したときはそのファイルだけを出力し、
 #     PDF は同じフォルダ（-OutputRoot を指定したときはその直下）に保存します。
 #
 # .PARAMETER OutputRoot
@@ -893,6 +1013,10 @@ if (@($results | Where-Object { $_.結果 -eq '失敗' }).Count -gt 0) { exit 1 
 #
 # .PARAMETER NoRecurse
 #     サブフォルダを走査しません。
+#
+# .PARAMETER IncludeWord
+#     Word の文書（.docx / .docm / .doc）も PDF にします。デスクトップ版の Word が必要です。
+#     -PerSheet・-FitToWidth・-SheetNamePattern など、シートについての指定は Word には効きません。
 #
 # .PARAMETER PerSheet
 #     ブック単位ではなくシート単位で出力します（ファイル名_シート名.pdf）。

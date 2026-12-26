@@ -37,7 +37,7 @@
 | [Merge-Excel.ps1](#merge-excelps1) | 複数の Excel のシートを、書式・図形・画像ごと 1 つのブックにまとめる。目次に、シートごとの元のファイル・元のシート・更新日時・元の場所を残す |
 | [Join-ExcelTable.ps1](#join-exceltableps1) | 複数の Excel に分かれた同じ形の一覧（課題一覧・指摘一覧など）の行を、元のファイル・シート・行の列を付けて 1 つの表につなげる |
 | [Copy-ListedFile.ps1](#copy-listedfileps1) | ファイル名の一覧（Excel・CSV・テキスト）にあるファイルを、OneDrive で同期した SharePoint のフォルダや共有フォルダから探して、まとめてコピーする（ダウンロードする） |
-| [Export-ExcelToPdf.ps1](#export-exceltopdfps1) | フォルダ配下の Excel を PDF に一括出力し、ページ数を数える |
+| [Export-ExcelToPdf.ps1](#export-exceltopdfps1) | フォルダ配下の Excel（と Word）を PDF に一括出力し、ページ数を数える |
 | [New-DocumentRegister.ps1](#new-documentregisterps1) | フォルダの成果物の表紙と改訂履歴から、文書番号・文書名・版数・更新日・最新の改訂の一覧（成果物一覧）を作り、古い版・版数の食い違い・未提出を見つける（Excel 不要） |
 | [New-TestSpecDraft.ps1](#new-testspecdraftps1) | 画面設計書（画面項目定義・イベント定義）とコード定義書・メッセージ一覧から、必須・桁数の境界・型・入力チェック・コード値・イベントのテストケースの下書きを、メッセージの文言付きで作る（Excel 不要） |
 | [New-IntegrationTestDraft.ps1](#new-integrationtestdraftps1) | 画面の遷移先・使用テーブル・IF 定義書から、結合テスト仕様書の下書き（画面遷移・業務の流れ・データのつながり・同時の操作・IF のケース）を作る（Excel 不要） |
@@ -4514,7 +4514,7 @@ AI の下書きです。会議の前に、事実と合っているかを確か�
 
 ## Export-ExcelToPdf.ps1
 
-フォルダ配下の Excel ファイル（.xls / .xlsx / .xlsm / .xlsb）を PDF に一括出力します（ファイルを 1 つだけ指定することもできます）。
+フォルダ配下の Excel ファイル（.xls / .xlsx / .xlsm / .xlsb）を PDF に一括出力します（ファイルを 1 つだけ指定することもできます）。`-IncludeWord` を付けると、Word の文書（.docx / .docm / .doc）も PDF にします。
 処理後に、ファイルごとの出力先PDFと**ページ数**の一覧を表示します。
 
 ![同じ名前の PDF ができる](gui/images/export-exceltopdf.png)
@@ -4522,6 +4522,7 @@ AI の下書きです。会議の前に、事実と合っているかを確か�
 ### 要件
 
 - Windows + **デスクトップ版 Excel**（COM 自動化を使用。Microsoft 365 のクラウド版のみでは動作しません）。`-CountOnly` と `-WhatIf` は Excel を起動しません
+- Word の文書を PDF にするときは、**デスクトップ版 Word**。起動できないときは Word の文書だけを失敗として記録し、Excel の分は続けます
 - PowerShell 5.1 以降（PowerShell 7 でも動作）
 - **対話的なデスクトップセッション**での実行
 
@@ -4533,6 +4534,9 @@ AI の下書きです。会議の前に、事実と合っているかを確か�
 
 # 1 つのファイルだけを PDF にする（同じフォルダに 基本設計書.pdf を保存）
 .\Export-ExcelToPdf.ps1 -Path D:\Docs\基本設計書.xlsx
+
+# Word の文書も一緒に PDF にする
+.\Export-ExcelToPdf.ps1 -Path D:\Docs -IncludeWord
 
 # 出力先を分け、フォルダ構成を再現し、結果をCSVログに残す
 .\Export-ExcelToPdf.ps1 -Path D:\Docs -OutputRoot D:\Pdf -LogPath D:\Pdf\result.csv
@@ -4548,6 +4552,7 @@ AI の下書きです。会議の前に、事実と合っているかを確か�
 
 - 元のファイル名の拡張子を `.pdf` にした名前です（`-PerSheet` は `ファイル名_シート名.pdf`）。前に出力した PDF は上書きします
 - 同じフォルダに、拡張子だけが違う同じ名前のブック（`設計書.xls` と `設計書.xlsx` など）を一緒に出力するときは、PDF が重ならないよう名前に拡張子も含めます（`設計書.xls.pdf`・`設計書.xlsx.pdf`、`-PerSheet` では `設計書.xls_シート名.pdf`）。`-SkipExisting` もこの名前の PDF で判定します
+- Word の文書と Excel が同じ名前のとき（`設計書.docx` と `設計書.xlsx`）も、同じように拡張子を含めます
 - `-PerSheet` で、ファイル名に使えない記号を `_` にすると同じ名前になるシート（`A/B` と `A_B` など）は、2 つめから `(2)` などを付けます
 
 実行ポリシーで止まる場合:
@@ -4556,11 +4561,19 @@ AI の下書きです。会議の前に、事実と合っているかを確か�
 powershell -ExecutionPolicy Bypass -File .\Export-ExcelToPdf.ps1 -Path D:\Docs
 ```
 
+Word の文書（`-IncludeWord`）:
+
+- 読み取り専用で開き、保存しません。パスワードの付いた文書は、入力待ちにせず失敗として記録します
+- **変更履歴とコメントは PDF に出しません**（本文だけを出力します）。残っていれば、「変更履歴 3 件は PDF に出していない」のように結果に書きます
+- シートについての指定（`-PerSheet`・`-FitToWidth`・`-SheetNamePattern` など）は効きません。文書ごとに 1 つの PDF にします
+- 実行中に開いた文書が、このツールの起動した Word に入ることがあります。そのときは、書きかけの内容が消えないよう、Word を閉じずに表示します
+
 ### 主なパラメーター
 
 | パラメーター | 説明 |
 | --- | --- |
-| `-Path` | 走査するフォルダ、または Excel ファイル（必須）。ファイルのときはそのファイルだけを出力する（`-CountOnly` では PDF ファイル） |
+| `-Path` | 走査するフォルダ、または Excel・Word のファイル（必須）。ファイルのときはそのファイルだけを出力する（`-CountOnly` では PDF ファイル） |
+| `-IncludeWord` | Word の文書（.docx / .docm / .doc）も PDF にする（画面では、最初からチェックが入っている） |
 | `-OutputRoot` | 出力先ルート。省略時は元ファイルと同じ場所 |
 | `-NoRecurse` | サブフォルダを走査しない |
 | `-PerSheet` | シート単位で出力（`ファイル名_シート名.pdf`） |
@@ -4708,7 +4721,7 @@ powershell -ExecutionPolicy Bypass -File .\Export-ExcelToPdf.ps1 -Path D:\Docs
 
 ### 既知の制約・注意
 
-- フォルダの中の Word・PowerPoint などは PDF にしません。あれば、PDF にしていないファイルとして名前を最後に知らせます
+- フォルダの中の PowerPoint・Visio など（`-IncludeWord` を付けないときは Word も）は PDF にしません。あれば、PDF にしていないファイルとして名前を最後に知らせます
 - **タスクスケジューラで「ユーザーがログオンしているかどうかに関わらず実行する」にすると失敗します。** Excel COM は対話的セッションを前提とするためです。回避する場合は `C:\Windows\System32\config\systemprofile\Desktop`（32bit Excel なら `SysWOW64` 側）を作成する必要がありますが、Microsoft 非推奨の構成です。定期実行するならログオンユーザーのタスクとして動かしてください
 - **プリンタードライバーが1つも無い環境では PageSetup 操作が失敗することがあります。** Microsoft Print to PDF を有効にしておくと安定します
 - 破損ファイル・非常に大きいブックで Excel が応答しなくなった場合、本スクリプトは待ち続けます。タイムアウトが必要なら1ファイルずつ別プロセス（`Start-Job` 等）で処理してください
@@ -5173,7 +5186,7 @@ Excel 差分（2 つ選ぶ）     作成   2 つのブック（またはフォ�
 | Excel 品質評価の定性分析 | Invoke-QualityAnalysis.ps1 | 品質評価のブック（またはそれを置いたフォルダ）を選ぶ。依頼をクリップボードにコピーするので、Copilot に貼り付け、回答をコピーして Enter を押すと、定性分析・対策の下書きを書き込んで開く |
 | Excel 1 つにまとめる | Merge-Excel.ps1 | 選んだファイル（またはフォルダの中の Excel）を名前の順にまとめ、まとめたブックを開く |
 | Excel 一覧を 1 つの表につなげる | Join-ExcelTable.ps1 | 選んだファイル（またはフォルダの中の Excel）の同じ形の一覧を名前の順につなげ、結果の Excel を開く |
-| Excel PDF にする | Export-ExcelToPdf.ps1 | 元のファイルと同じフォルダに PDF を保存する（Excel が必要） |
+| Excel PDF にする | Export-ExcelToPdf.ps1 | Excel・Word を PDF にして、元のファイルと同じフォルダに保存する（Excel・Word が必要） |
 
 - 結果の Excel は「ドキュメント\Excel ツールの結果」に `提出前チェック_20261021_101500.xlsx` のような名前で保存します（`-OutDir` で変えられます）
 - 終わったら、Enter キーを押すまでウィンドウを閉じません。エラーのときも内容を読めます

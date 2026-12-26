@@ -483,17 +483,19 @@
         }
         @{
             Id = 'Pdf'; Label = 'PDF にする'; Group = 'レビュー・提出'; Tool = 'Export-ExcelToPdf.ps1'
-            Summary = 'フォルダの中の Excel を、まとめて PDF にします。Excel の入ったパソコンで使います。'
+            Summary = 'フォルダの中の Excel と Word を、まとめて PDF にします。Excel と Word の入ったパソコンで使います。'
             Image = 'export-exceltopdf.png'
-            Main = @('Path', 'OutputRoot', 'PerSheet', 'FitToWidth')
-            Labels = @{ Path = 'Excel のファイル・フォルダ'; OutputRoot = 'PDF の保存先のフォルダ'; PerSheet = 'シートごとに PDF にする'; FitToWidth = '横 1 ページに収める' }
+            Main = @('Path', 'IncludeWord', 'OutputRoot', 'PerSheet', 'FitToWidth')
+            Labels = @{ Path = 'Excel・Word のファイル・フォルダ'; IncludeWord = 'Word も PDF にする'; OutputRoot = 'PDF の保存先のフォルダ'; PerSheet = 'シートごとに PDF にする'; FitToWidth = '横 1 ページに収める' }
             Notes = @{
                 Path = 'ファイルかフォルダを、1 つだけ入れます。フォルダなら、中のフォルダも全部 PDF にします。'
+                IncludeWord = 'チェックを外すと、フォルダの中の Excel だけを PDF にします。変更履歴とコメントは PDF に出しません。'
                 OutputRoot = '空欄なら、元のファイルと同じ場所に保存します。'
                 PerSheet = 'チェックを入れないと、1 つのブックを 1 つの PDF にします。'
                 FitToWidth = '横にはみ出して、ページが分かれるときにチェックを入れます。少し時間がかかります。'
             }
-            Open = @('OutputRoot', 'Path'); Keywords = 'PDF 印刷'
+            Defaults = @{ IncludeWord = $true }
+            Open = @('OutputRoot', 'Path'); Keywords = 'PDF 印刷 Word ワード'
             Details = @{
                 SkipExisting = '変わっていないファイルは飛ばす', '元のファイルより新しい PDF があれば、作り直しません。'
                 IncludeHiddenSheets = '非表示のシートも PDF にする', '「シートごとに PDF にする」にチェックを入れたときだけ効きます。'
