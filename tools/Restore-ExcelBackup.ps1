@@ -46,7 +46,8 @@ if (-not (Test-Path -LiteralPath $recordPath)) {
 }
 
 $prefix = $Path + [System.IO.Path]::DirectorySeparatorChar
-$targets = [ordered]@{}   # 元の場所（大文字にそろえたもの）→ @{ FilePath; Records（残した順） }
+$targets = New-Object System.Collections.Generic.List[object]   # @{ FilePath（元の場所）; Current（ツールが名前を変えた後の場所）; Records（残した順） }
+$byPlace = @{}   # いまの場所（大文字にそろえたもの）→ targets の 1 つ。名前を変えたあとにもう一度書き換えたファイルを、同じファイルとしてまとめる
 $known = @{}
 $when = New-Object System.Collections.Generic.List[string]
 $by = New-Object System.Collections.Generic.List[string]
@@ -57,9 +58,19 @@ foreach ($row in (Read-CsvFile $recordPath @('残したファイル', '元の場
     $kept = [System.IO.Path]::GetFullPath((Join-Path $Path $relative))
     if (-not $kept.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { Write-Warning "このフォルダの中のファイルではないため、読みません: $relative"; continue }
     $known[$kept.ToUpperInvariant()] = $true
-    $key = $original.ToUpperInvariant()
-    if (-not $targets.Contains($key)) { $targets[$key] = [pscustomobject]@{ FilePath = $original; Records = (New-Object System.Collections.Generic.List[object]) } }
-    $targets[$key].Records.Add([pscustomobject]@{ Relative = $relative; Kept = $kept; After = [string]$row.'書き換えた後の中身' })
+    $target = $byPlace[$original.ToUpperInvariant()]
+    if ($null -eq $target) {
+        $target = [pscustomobject]@{ FilePath = $original; Current = $original; Records = (New-Object System.Collections.Generic.List[object]) }
+        $targets.Add($target)
+        $byPlace[$original.ToUpperInvariant()] = $target
+    }
+    $target.Records.Add([pscustomobject]@{ Relative = $relative; Kept = $kept; After = [string]$row.'書き換えた後の中身' })
+    $renamed = [string]$row.'変えた後の名前'
+    if ($renamed -and $renamed -notmatch '[\\/]') {
+        $byPlace.Remove($original.ToUpperInvariant())
+        $target.Current = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($original), $renamed)
+        $byPlace[$target.Current.ToUpperInvariant()] = $target
+    }
     $t = [string]$row.'残した日時'
     if ($t.Length -ge 16) { $when.Add($t.Substring(0, 16)) }
     $tool = [string]$row.'ツール'
@@ -76,10 +87,10 @@ if ($unrecorded.Count -gt 0) {
 
 
 function Test-RequestedFile {
-    #     -File で選んだファイルか（名前・残したフォルダの中の相対パス・元の場所のどれかと比べる。ワイルドカード可）
-    param([string] $Relative, [string] $FilePath)
+    #     -File で選んだファイルか（名前・残したフォルダの中の相対パス・元の場所のどれかと比べる。ワイルドカード可。名前を変えたファイルは、変えた後の名前でもよい）
+    param([string] $Relative, [string] $FilePath, [string] $Current)
     if (-not $File) { return $true }
-    $names = @([System.IO.Path]::GetFileName($FilePath), $Relative, $FilePath)
+    $names = @([System.IO.Path]::GetFileName($FilePath), $Relative, $FilePath, [System.IO.Path]::GetFileName($Current), $Current)
     foreach ($pattern in $File) {
         $p = ([string]$pattern).Trim()
         if (-not $p) { continue }
@@ -145,24 +156,32 @@ $results = New-Object System.Collections.Generic.List[object]
 $todo = New-Object System.Collections.Generic.List[object]
 $n = 0
 $skipped = 0
-foreach ($t in $targets.Values) {
+foreach ($t in $targets) {
     $n++
     $first = $t.Records[0]
-    if (-not (Test-RequestedFile $first.Relative $t.FilePath)) { $skipped++; continue }
+    if (-not (Test-RequestedFile $first.Relative $t.FilePath $t.Current)) { $skipped++; continue }
     Write-Progress -Activity '元に戻せるかを確かめています' -Status ('{0} / {1}: {2}' -f $n, $targets.Count, $first.Relative) -PercentComplete ([int](100 * $n / $targets.Count))
     $status = '戻す予定'
     $detail = ''
     $stamp = ''
+    $oldName = [System.IO.Path]::GetFileName($t.FilePath)
+    # ツールが名前を変えたファイルは、変えた後の場所にある（人が元の名前に戻していれば、元の場所にある）
+    $place = $t.Current
+    if (-not (Test-Path -LiteralPath $place -PathType Leaf) -and (Test-Path -LiteralPath $t.FilePath -PathType Leaf)) { $place = $t.FilePath }
+    $rename = $place -cne $t.FilePath
+    $content = $true   # 中身も戻すか（名前だけを変えたファイルは、名前だけを戻す）
     try {
         if (-not (Test-Path -LiteralPath $first.Kept -PathType Leaf)) { $status = '戻せない'; $detail = '残したファイルが、このフォルダにありません' }
-        elseif (-not (Test-Path -LiteralPath $t.FilePath -PathType Leaf)) { $status = '戻せない'; $detail = '元の場所にファイルがありません（名前を変えた・動かした・消した、または共有フォルダにつながっていないため）' }
+        elseif (-not (Test-Path -LiteralPath $place -PathType Leaf)) { $status = '戻せない'; $detail = '元の場所にファイルがありません（名前を変えた・動かした・消した、または共有フォルダにつながっていないため）' }
+        elseif ($rename -and -not [string]::Equals($place, $t.FilePath, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $t.FilePath)) { $status = '戻せない'; $detail = '元の名前のファイルがもうあるため、「{0}」を元の名前に戻せません' -f [System.IO.Path]::GetFileName($place) }
         else {
-            $stamp = Get-FileStampText $t.FilePath
-            $state = Get-RestoreState $t.FilePath $t.Records
-            if ($state -eq '書き換える前') { $status = '変更なし'; $detail = 'もう書き換える前の中身です' }
-            elseif ((Get-Item -LiteralPath $t.FilePath -Force).IsReadOnly) { $status = '戻せない'; $detail = '読み取り専用のファイルです' }
+            $stamp = Get-FileStampText $place
+            $state = Get-RestoreState $place $t.Records
+            if ($state -eq '書き換える前' -and -not $rename) { $status = '変更なし'; $detail = 'もう書き換える前の中身です' }
+            elseif ((Get-Item -LiteralPath $place -Force).IsReadOnly) { $status = '戻せない'; $detail = '読み取り専用のファイルです' }
+            elseif ($state -eq '書き換える前') { $content = $false }
             elseif ($state -ne 'ツールのまま') {
-                $changed = (Get-Item -LiteralPath $t.FilePath -Force).LastWriteTime.ToString('yyyy/MM/dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
+                $changed = (Get-Item -LiteralPath $place -Force).LastWriteTime.ToString('yyyy/MM/dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
                 $why = '書き換えたあとに直されています（更新: {0}）' -f $changed
                 if ($state -eq '不明') { $why = '書き換えが途中で終わっていて、そのあとに直されたかどうかが分かりません（更新: {0}）' -f $changed }
                 $detail = $why
@@ -172,9 +191,13 @@ foreach ($t in $targets.Values) {
         }
     }
     catch { $status = '失敗'; $detail = $_.Exception.Message }
-    $r = [pscustomobject]@{ PSTypeName = 'RestoredFile.Result'; File = $first.Relative; Status = $status; Detail = $detail; Path = $t.FilePath; Kept = $first.Kept }
+    if ($status -eq '戻す予定' -and $rename) {
+        $note = '名前{0}「{1}」から「{2}」に戻します' -f $(if ($content) { 'も' } else { 'だけを' }), [System.IO.Path]::GetFileName($place), $oldName
+        $detail = $(if ($detail) { $detail + '。' + $note } else { $note })
+    }
+    $r = [pscustomobject]@{ PSTypeName = 'RestoredFile.Result'; File = $first.Relative; Status = $status; Detail = $detail; Path = $(if ($status -eq '戻せない') { $t.FilePath } else { $place }); Kept = $first.Kept }
     $results.Add($r)
-    if ($status -eq '戻す予定') { $todo.Add([pscustomobject]@{ Result = $r; Stamp = $stamp }) }
+    if ($status -eq '戻す予定') { $todo.Add([pscustomobject]@{ Result = $r; Stamp = $stamp; Original = $t.FilePath; Rename = $rename; Content = $content }) }
 }
 Write-Progress -Activity '元に戻せるかを確かめています' -Completed
 if ($results.Count -eq 0) { throw ('-File に合うファイルがありません: {0}' -f ($File -join '、')) }
@@ -202,6 +225,7 @@ if ($todo.Count -gt 0 -and -not $WhatIfPreference -and -not $Force) {
 }
 
 $n = 0
+$namesBack = 0   # 名前も元に戻したファイルの数
 foreach ($x in $todo) {
     $n++
     $r = $x.Result
@@ -211,9 +235,21 @@ foreach ($x in $todo) {
     try {
         if (Test-FileLocked $r.Path) { throw 'ファイルを開いているため戻せません（Excel や Word で閉じてから実行してください）' }
         if ((Get-FileStampText $r.Path) -ne $x.Stamp) { throw '確かめたあとにファイルが更新されたため、戻していません。もう一度実行してください' }
-        if ($BackupDir) { $null = Save-BackupFile ([pscustomobject]@{ Info = (Get-Item -LiteralPath $r.Path -Force); Root = $Path; Relative = $r.File }) $BackupDir @{} $toolName }
-        Restore-FileContent $r.Kept $r.Path
-        if ($BackupDir) { Complete-BackupRecord $BackupDir $r.Path }
+        if ($BackupDir) {
+            $relative = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($r.File), [System.IO.Path]::GetFileName($r.Path))
+            $null = Save-BackupFile ([pscustomobject]@{ Info = (Get-Item -LiteralPath $r.Path -Force); Root = $Path; Relative = $relative }) $BackupDir @{} $toolName
+        }
+        if ($x.Content) { Restore-FileContent $r.Kept $r.Path }
+        if ($x.Rename) {
+            try { [System.IO.File]::Move($r.Path, $x.Original) }
+            catch {
+                if ($BackupDir) { Complete-BackupRecord $BackupDir $r.Path }
+                throw ('{0}元の名前に戻せませんでした: {1}' -f $(if ($x.Content) { '中身は戻しましたが、' }), $_.Exception.GetBaseException().Message)
+            }
+            $r.Path = $x.Original
+            $namesBack++
+        }
+        if ($BackupDir) { Complete-BackupRecord $BackupDir $r.Path -Renamed:$x.Rename }
         $r.Status = '戻した'
     }
     catch {
@@ -231,6 +267,7 @@ Write-Host ''
 Write-Host ('{0} ファイル: {1}' -f $results.Count, (@($results | Group-InOrder Status | ForEach-Object { '{0} {1}' -f $_.Name, $_.Count }) -join ' / '))
 if ($skipped -gt 0) { Write-Host ('-File に合わない {0} ファイルは、見ていません' -f $skipped) }
 if (@($results | Where-Object Status -eq 'あとから変更').Count -gt 0) { Write-Host '「あとから変更」のファイルは、直した内容が消えないように、戻していません。あとで別の置換などもしたときは、新しいほうのフォルダから順に戻してください。直した内容が消えてもよいときは、「あとから直したファイルも戻す」（-IncludeChanged）で戻せます' }
+if ($namesBack -gt 0 -and ($skipped -gt 0 -or @($results | Where-Object { @('戻した', '変更なし') -notcontains $_.Status }).Count -gt 0)) { Write-Warning ('{0} ファイルの名前を元に戻しました。戻していないファイルから、このファイルへのリンクは切れることがあります。全部のファイルを一緒に戻すと、リンクも元に戻ります' -f $namesBack) }
 if ($BackupDir -and @($results | Where-Object Status -eq '戻した').Count -gt 0) { Write-Host "戻す前のファイル: $BackupDir" }
 
 # .SYNOPSIS
@@ -240,8 +277,10 @@ if ($BackupDir -and @($results | Where-Object Status -eq '戻した').Count -gt 
 #     Replace-Excel.ps1・Test-ExcelDeliverable.ps1 -Fix・Reset-ExcelView.ps1・New-DesignDocument.ps1 が -BackupDir に残した
 #     「書き換える前のファイル」を、記録（元の場所.csv）を見て、それぞれの元の場所に戻します。
 #
+#     Replace-Excel.ps1 -IncludeFileName で名前も変えたファイルは、名前も元に戻します。
+#
 #     書き換えたあとに人が直したファイルは、直した内容が消えないように、戻さずに知らせます。
-#     元の場所に無いファイル（名前を変えた・動かした・消した）と、読み取り専用のファイルも戻しません。
+#     元の場所に無いファイル（人が名前を変えた・動かした・消した）と、読み取り専用のファイルも戻しません。
 #
 #     同じフォルダに 2 回以上残したファイルは、最初に残したときの中身に戻します。
 #

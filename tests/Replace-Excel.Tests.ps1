@@ -756,6 +756,144 @@ Test-Case 'Replace-Excel: 置換していないファイル（PowerPoint・PDF �
     Assert-NotMatch $text '写真'
 }
 
+function New-FileLinkSet {
+    #     ファイルの名前を変えると直すところ（いろいろな書き方のリンク・ほかのブックへの参照・数式・Word のリンクとフィールド）のあるフォルダ
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '受注一覧.xlsx') ([ordered]@{ '一覧' = @(@('受注番号'), @('1')) })
+    New-SheetsBook (Join-Path $dir '参照.xlsx') ([ordered]@{ 'S' = @(@('b'), @('2')) })
+    $book = Join-Path $dir '参照.xlsx'
+    $full = (Join-Path $dir '受注一覧.xlsx').Replace('\', '/').TrimStart('/')
+    $targets = @('受注一覧.xlsx', '%E5%8F%97%E6%B3%A8%E4%B8%80%E8%A6%A7.xlsx', "file:///$full", '受注説明.docx', 'https://example.com/a/%E5%8F%97%E6%B3%A8%E4%B8%80%E8%A6%A7.xlsx?web=1', '無い受注.xlsx', 'mailto:受注@example.com')
+    $formulas = @('HYPERLINK("受注一覧.xlsx","x")', 'HYPERLINK("[受注一覧.xlsx]一覧!A1","x")', 'INDIRECT("''[受注一覧.xlsx]一覧''!A1")', '[1]一覧!A1', '"受注一覧.xlsx の文字"', 'HYPERLINK("受注一覧.xlsx#一覧!A1","受注一覧.xlsx")')
+    $rows = -join @(for ($i = 0; $i -lt $formulas.Count; $i++) { '<row r="{0}"><c r="A{0}"><f>{1}</f><v>0</v></c></row>' -f ($i + 8), $formulas[$i] })
+    $links = -join @(for ($i = 0; $i -lt $targets.Count; $i++) { '<hyperlink ref="C{0}" r:id="rId{1}"/>' -f ($i + 1), ($i + 50) })
+    Edit-ZipText $book 'xl/worksheets/sheet1.xml' { param($x) ($x -replace '</sheetData>', ($rows + '</sheetData>')) -replace '</worksheet>', ('<hyperlinks xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' + $links + '</hyperlinks></worksheet>') }
+    Edit-ZipText $book 'xl/workbook.xml' { param($x) $x -replace '</sheets>', '</sheets><externalReferences><externalReference xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId91"/></externalReferences>' }
+    Edit-ZipText $book 'xl/_rels/workbook.xml.rels' { param($x) $x -replace '</Relationships>', '<Relationship Id="rId91" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" Target="externalLinks/externalLink1.xml"/></Relationships>' }
+    $rel = '<Relationship Id="{0}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{1}" Target="{2}" TargetMode="External"/>'
+    $rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{0}</Relationships>'
+    Set-TestZipParts $book @{
+        'xl/worksheets/_rels/sheet1.xml.rels' = ($rels -f (-join @(for ($i = 0; $i -lt $targets.Count; $i++) { $rel -f ('rId{0}' -f ($i + 50)), 'hyperlink', $targets[$i] })))
+        'xl/externalLinks/externalLink1.xml' = '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalBook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"><sheetNames><sheetName val="一覧"/></sheetNames></externalBook></externalLink>'
+        'xl/externalLinks/_rels/externalLink1.xml.rels' = ($rels -f (($rel -f 'rId1', 'externalLinkPath', '受注一覧.xlsx') + ($rel -f 'rId2', 'externalLinkPath', "file:///$full")))
+    }
+    $word = Join-Path $dir '受注説明.docx'
+    New-WordDoc $word @('説明')
+    $field = { param($Parts) '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>' + (-join @($Parts | ForEach-Object { '<w:r><w:instrText xml:space="preserve">' + $_ + '</w:instrText></w:r>' })) + '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>x</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' }
+    $body = (& $field @(' HYPERLINK "受注', '一覧.xlsx" \l "A1" ')) + (& $field @(' LINK Excel.Sheet.12 ".\\受注一覧.xlsx" "一覧!R1C1" ')) + '<w:p><w:fldSimple w:instr=" HYPERLINK &quot;受注一覧.xlsx&quot; "><w:r><w:t>y</w:t></w:r></w:fldSimple></w:p>'
+    Edit-ZipText $word 'word/document.xml' { param($x) $x.Replace('</w:body>', $body + '</w:body>') }
+    Set-TestZipParts $word @{ 'word/_rels/document.xml.rels' = ($rels -f ($rel -f 'rId7', 'hyperlink', '受注一覧.xlsx')) }
+    return $dir
+}
+
+function Assert-FileLinks {
+    #     New-FileLinkSet のリンクが、全部新しいファイルの名前になっている
+    param([string] $Dir, [string] $Word)
+    $book = Join-Path $Dir '参照.xlsx'
+    $rels = Read-PartText $book 'xl/worksheets/_rels/sheet1.xml.rels'
+    $targets = @([regex]::Matches($rels, 'Target="([^"]*)"') | ForEach-Object { $_.Groups[1].Value })
+    $full = (Join-Path $Dir '販売一覧.xlsx').Replace('\', '/').TrimStart('/')
+    Assert-Equal @('販売一覧.xlsx', '%E8%B2%A9%E5%A3%B2%E4%B8%80%E8%A6%A7.xlsx', "file:///$full", $Word, 'https://example.com/a/%E5%8F%97%E6%B3%A8%E4%B8%80%E8%A6%A7.xlsx?web=1', '無い受注.xlsx', 'mailto:受注@example.com') $targets '書き方はそのままで、ファイルの名前だけが変わる'
+    Assert-Equal 2 ([regex]::Matches((Read-PartText $book 'xl/externalLinks/_rels/externalLink1.xml.rels'), '販売一覧\.xlsx').Count) 'ほかのブックへの参照（相対パスとフルパス）'
+    $sheet = Read-PartText $book 'xl/worksheets/sheet1.xml'
+    foreach ($f in 'HYPERLINK("販売一覧.xlsx","x")', 'HYPERLINK("[販売一覧.xlsx]一覧!A1","x")', "INDIRECT(""'[販売一覧.xlsx]一覧'!A1"")", '[1]一覧!A1', '"受注一覧.xlsx の文字"') { Assert-Match $sheet ('<f>' + [regex]::Escape($f) + '</f>') }
+    Assert-Match $sheet '<f>HYPERLINK\("販売一覧\.xlsx#一覧!A1",'
+    Assert-Match (Read-PartText $book 'xl/workbook.xml') 'fullCalcOnLoad="1"' '数式のリンクを直したら、開いたときに再計算する'
+    Assert-WellFormed $book
+}
+
+Test-Case 'Replace-Excel: -IncludeFileName で、ファイルの名前を置換し、ほかのブックと Word からのリンク・参照・数式・フィールドも直す' {
+    $dir = New-FileLinkSet
+    $options = @{ Pattern = '受注'; Replacement = '販売'; SimpleMatch = $true; Path = $dir; IncludeWord = $true; IncludeFileName = $true; Force = $true }
+    $out = Join-Path (New-TestDir) '結果.xlsx'
+    $output = @(& $ReplaceExcel @options -OutXlsx $out 3>&1 6>$null)
+    $warnings = @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message })
+    $r = @($output | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })
+    Assert-Equal @('参照.xlsx', '販売一覧.xlsx', '販売説明.docx' | Sort-Object) @(Get-ChildItem -LiteralPath $dir -Name | Sort-Object)
+    Assert-FileLinks $dir '販売説明.docx'
+    $word = Join-Path $dir '販売説明.docx'
+    $doc = Read-PartText $word 'word/document.xml'
+    Assert-Match $doc ' HYPERLINK "販売一覧\.xlsx" \\l "A1" ' '分かれているフィールドも直す'
+    Assert-Match $doc ' LINK Excel\.Sheet\.12 "\.\\\\販売一覧\.xlsx" "一覧!R1C1" '
+    Assert-Match $doc 'w:instr=" HYPERLINK &quot;販売一覧\.xlsx&quot; "'
+    Assert-Match (Read-PartText $word 'word/_rels/document.xml.rels') 'Target="販売一覧\.xlsx"'
+    Assert-WellFormed $word
+    Assert-Equal @('ファイル名|受注一覧.xlsx → 販売一覧.xlsx', 'ファイル名|受注説明.docx → 販売説明.docx') @($r | Where-Object Kind -eq 'ファイル名' | ForEach-Object { '{0}|{1} → {2}' -f $_.Kind, $_.Before, $_.After } | Sort-Object)
+    Assert-Equal @('S!A13', 'S!A8', 'S!C1') @($r | Where-Object { $_.File -eq '参照.xlsx' -and @('S!C1', 'S!A8', 'S!A13') -contains $_.Location } | ForEach-Object { $_.Location } | Sort-Object) '直したリンクの場所も一覧に出す'
+    foreach ($x in $r) { Assert-True (Test-Path -LiteralPath $x.Path) ('結果の Path は新しい場所: {0}' -f $x.Path) }
+    Assert-Match (Read-PartText $out 'xl/worksheets/_rels/sheet1.xml.rels') '%E8%B2%A9%E5%A3%B2%E4%B8%80%E8%A6%A7\.xlsx|販売一覧\.xlsx'
+    Assert-Equal 1 $warnings.Count
+    Assert-Match $warnings[0] 'SharePoint などの URL のリンクは直していません。.*（1 件）: 受注一覧\.xlsx'
+    Assert-Equal 0 (Invoke-Replace $options).Count '2 回目は何も変わらない'
+}
+
+Test-Case 'Replace-Excel: -IncludeFileName は、試しに実行では名前を変えず、変わる名前を先に知らせる。付けないときは、名前に残る文字を知らせる' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '受注.xlsx') ([ordered]@{ 'S' = @(@('a'), @('1')) })
+    [System.IO.File]::WriteAllText((Join-Path $dir '受注手順.pdf'), 'x')
+    $text = Get-HostText { $script:r = @(& $ReplaceExcel -Pattern 受注 -Replacement 販売 -Path $dir -IncludeFileName -WhatIf 3>$null) }
+    Assert-Match $text '次の 1 ファイルは、名前も変えます。SharePoint・Teams・メールなどに貼ったリンク'
+    Assert-Match $text '受注\.xlsx → 販売\.xlsx'
+    Assert-Equal @('ファイル名|置換予定') @($script:r | ForEach-Object { '{0}|{1}' -f $_.Kind, $_.Result })
+    Assert-True (Test-Path -LiteralPath (Join-Path $dir '受注.xlsx'))
+    $warnings = @(& $ReplaceExcel -Pattern 受注 -Replacement 販売 -Path $dir -Force 3>&1 6>$null)
+    Assert-Equal 1 $warnings.Count
+    Assert-Match "$($warnings[0])" 'ファイルの名前にも、置換する文字があります（2 件）: .*-IncludeFileName（画面では「ファイルの名前も置き換える」）'
+    # 中身は変えずに名前だけを変えたファイルは、バイト単位で同じ
+    $hash = (Get-FileHash -LiteralPath (Join-Path $dir '受注.xlsx')).Hash
+    $warnings = @(& $ReplaceExcel -Pattern 受注 -Replacement 販売 -Path $dir -IncludeFileName -Force 3>&1 6>$null | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+    Assert-Equal $hash (Get-FileHash -LiteralPath (Join-Path $dir '販売.xlsx')).Hash
+    Assert-Match "$($warnings[0])" '中の文字を置換していないファイルは、名前も変えていません（1 件）: 受注手順\.pdf'
+}
+
+Test-Case 'Replace-Excel: -IncludeFileName は、使えない名前・同じ名前になるもの・読み取り専用・壊れたファイル・フォルダの名前を変えずに知らせる' {
+    $dir = New-TestDir
+    New-Item -ItemType Directory -Path (Join-Path $dir '受注フォルダ') | Out-Null
+    foreach ($n in 'A区分.xlsx', 'C種別.xlsx', 'B受注.xlsx', 'B販売.xlsx', '受注1.xlsx', '注文1.xlsx', '確定受注.xlsx', 'abc.xlsx') { New-SheetsBook (Join-Path $dir $n) ([ordered]@{ 'S' = @(@('a'), @('1')) }) }
+    [System.IO.File]::WriteAllText((Join-Path $dir '壊れた受注.xlsx'), 'x')
+    New-SheetsBook (Join-Path $dir '受注フォルダ/x.xlsx') ([ordered]@{ 'S' = @(@('a'), @('1')) })
+    $list = Join-Path (New-TestDir) 'list.csv'
+    [System.IO.File]::WriteAllText($list, "置換前,置換後`r`n区分,/`r`n種別,<|>`r`n受注,販売`r`n注文,販売`r`nabc,ABC`r`n", (New-Object System.Text.UTF8Encoding($true)))
+    $readOnly = Get-Item -LiteralPath (Join-Path $dir '確定受注.xlsx')
+    $readOnly.IsReadOnly = $true
+    try { $warnings = @(& $ReplaceExcel -ListPath $list -Path $dir -IncludeFileName -Force 3>&1 6>$null | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message }) }
+    finally { $readOnly.IsReadOnly = $false }
+    $text = $warnings -join "`n"
+    Assert-Match $text 'ファイルの名前を置換できません（7 件）'
+    Assert-Match $text 'A区分\.xlsx（ファイル名に使えない文字'
+    Assert-Match $text 'C種別\.xlsx（ファイル名に使えない文字'
+    Assert-Match $text 'B受注\.xlsx（同じ名前のファイル「B販売\.xlsx」があるため）'
+    Assert-Match $text '受注1\.xlsx（ほかのファイルと同じ「販売1\.xlsx」になるため）'
+    Assert-Match $text '注文1\.xlsx（ほかのファイルと同じ'
+    Assert-Match $text '確定受注\.xlsx（読み取り専用のため）'
+    Assert-Match $text '壊れた受注\.xlsx（中を読めないため）'
+    Assert-Match $text 'フォルダの名前は変えません（1 件）: 受注フォルダ'
+    $names = @(Get-ChildItem -LiteralPath $dir -Name)
+    foreach ($n in 'A区分.xlsx', 'B受注.xlsx', '受注1.xlsx', '注文1.xlsx', '確定受注.xlsx', '壊れた受注.xlsx', '受注フォルダ') { Assert-True ($names -ccontains $n) $n }
+    Assert-True ($names -ccontains 'ABC.xlsx') '大文字と小文字だけの変更もできる'
+}
+
+Test-Case 'Replace-Excel: 開いていて名前を変えられなかったファイルは失敗にして知らせ、もう一度実行すると変わる。前に変えたファイルへの古いリンクも後から直す' {
+    $dir = New-FileLinkSet
+    $options = @{ Pattern = '受注'; Replacement = '販売'; SimpleMatch = $true; IncludeFileName = $true; IncludeWord = $true; Force = $true }
+    $lock = [System.IO.File]::Open((Join-Path $dir '受注一覧.xlsx'), [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    try { $output = @(& $ReplaceExcel @options -Path $dir 3>&1 6>$null) } finally { $lock.Dispose() }
+    $warnings = @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message }) -join "`n"
+    Assert-Match $warnings 'ほかのファイルのリンクは新しいファイル名に直しましたが、次のファイルの名前は変えられませんでした。.*: 受注一覧\.xlsx'
+    Assert-Equal @('失敗') @($output | Where-Object { $_.File -eq '受注一覧.xlsx' } | ForEach-Object { $_.Result } | Select-Object -Unique)
+    Assert-True (Test-Path -LiteralPath (Join-Path $dir '受注一覧.xlsx'))
+    $null = Invoke-Replace ($options + @{ Path = $dir })
+    Assert-FileLinks $dir '販売説明.docx'
+    Assert-True (Test-Path -LiteralPath (Join-Path $dir '販売一覧.xlsx'))
+
+    # リンク先だけ先に名前を変えたとき
+    $dir = New-FileLinkSet
+    $null = Invoke-Replace ($options + @{ Path = @((Join-Path $dir '受注一覧.xlsx'), (Join-Path $dir '受注説明.docx')) })
+    Assert-Match (Read-PartText (Join-Path $dir '参照.xlsx') 'xl/worksheets/_rels/sheet1.xml.rels') 'Target="受注一覧\.xlsx"'
+    $null = Invoke-Replace ($options + @{ Path = (Join-Path $dir '参照.xlsx') })
+    Assert-FileLinks $dir '販売説明.docx'
+}
+
 Test-Case 'Replace-Excel: Get-Help でヘルプが表示される' {
     $h = Get-Help $ReplaceExcel
     Assert-Match $h.Synopsis '置換'

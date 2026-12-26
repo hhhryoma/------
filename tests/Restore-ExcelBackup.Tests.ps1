@@ -262,3 +262,59 @@ Test-Case 'Restore-ExcelBackup: Get-Help でヘルプが表示される' {
     Assert-Match $h.Synopsis '書き換える前の中身に戻します'
     Assert-Equal @('BackupDir', 'File', 'Force', 'IncludeChanged', 'Path') @($h.parameters.parameter | Where-Object { @('WhatIf', 'Confirm') -notcontains $_.name } | ForEach-Object { $_.name } | Sort-Object)
 }
+
+Test-Case 'Restore-ExcelBackup: 置換でファイルの名前も変えていれば、名前とリンクも元に戻す。続けて 2 回変えたときも、戻したのを取り消すときも同じ' {
+    $dir = New-TestDir
+    New-RestoreBook (Join-Path $dir '受注一覧.xlsx')
+    New-RestoreBook (Join-Path $dir 'sub/受注.xlsx') '名前だけ'
+    New-RestoreBook (Join-Path $dir '目次.xlsx') '目次'
+    Edit-ZipText (Join-Path $dir '目次.xlsx') 'xl/worksheets/sheet1.xml' { param($x) $x -replace '</sheetData>', '<row r="8"><c r="A8"><f>HYPERLINK("受注一覧.xlsx","x")</f><v>0</v></c></row></sheetData>' }
+    $paths = @('受注一覧.xlsx', 'sub/受注.xlsx', '目次.xlsx' | ForEach-Object { Join-Path $dir $_ })
+    $before = Get-RestoreHash $paths
+    $backup = Join-Path (New-TestDir) '置換前'
+    $null = & $RestoreReplace 受注 販売 $dir -SimpleMatch -IncludeFileName -Force -BackupDir $backup 6>$null
+    $null = & $RestoreReplace 販売 発注 $dir -SimpleMatch -IncludeFileName -Force -BackupDir $backup 6>$null
+    $names = { @(Get-ChildItem -LiteralPath $dir -Recurse -File -Name | ForEach-Object { ConvertTo-Slash $_ } | Sort-Object) }
+    Assert-Equal @('sub/発注.xlsx', '発注一覧.xlsx', '目次.xlsx' | Sort-Object) (& $names)
+
+    $r = Invoke-Restore @{ Path = $backup; WhatIf = $true }
+    Assert-Equal @('sub/発注.xlsx', '発注一覧.xlsx', '目次.xlsx' | Sort-Object) (& $names) '試しに実行では変えない'
+    Assert-Match (@($r.Rows | ForEach-Object { $_.Detail }) -join "`n") '名前だけを「発注\.xlsx」から「受注\.xlsx」に戻します'
+
+    $undo = Join-Path (New-TestDir) '戻す前'
+    $r = Invoke-Restore @{ Path = $backup; BackupDir = $undo }
+    Assert-Equal @('戻した|sub/受注.xlsx', '戻した|受注一覧.xlsx', '戻した|目次.xlsx' | Sort-Object) $r.Lines
+    Assert-Equal $before (Get-RestoreHash $paths) '名前も中身も元のとおり'
+    Assert-Equal 3 (& $names).Count
+    Assert-NotMatch $r.Text 'リンクは切れる'
+    Assert-Equal @('変更なし') @((Invoke-Restore @{ Path = $backup }).Rows | ForEach-Object { $_.Status } | Select-Object -Unique) 'もう一度戻しても何も変わらない'
+
+    # 戻したのを取り消す
+    $r = Invoke-Restore @{ Path = $undo }
+    Assert-Equal @('戻した') @($r.Rows | ForEach-Object { $_.Status } | Select-Object -Unique)
+    Assert-Equal @('sub/発注.xlsx', '発注一覧.xlsx', '目次.xlsx' | Sort-Object) (& $names)
+
+    # 一部だけを戻すと、リンクが切れることを知らせる（変えた後の名前でも選べる）
+    $r = Invoke-Restore @{ Path = $backup; File = '発注一覧.xlsx' }
+    Assert-Equal @('戻した|受注一覧.xlsx') $r.Lines
+    Assert-Match $r.Text '1 ファイルの名前を元に戻しました。戻していないファイルから、このファイルへのリンクは切れることがあります'
+}
+
+Test-Case 'Restore-ExcelBackup: 元の名前のファイルがもうあれば、名前を変えたファイルは戻さない。人が元の名前に戻したファイルは中身だけを戻す。前の版の記録にも名前を足せる' {
+    $dir = New-TestDir
+    New-RestoreBook (Join-Path $dir '受注1.xlsx')
+    New-RestoreBook (Join-Path $dir '受注2.xlsx')
+    $backup = Join-Path (New-TestDir) '置換前'
+    # 変えた後の名前の列が無い、前の版の記録
+    [void][System.IO.Directory]::CreateDirectory($backup)
+    [System.IO.File]::WriteAllText((Join-Path $backup '元の場所.csv'), "残したファイル,元の場所,ツール,残した日時,書き換えた後の中身`r`n", (New-Object System.Text.UTF8Encoding($true)))
+    $before = Get-RestoreHash (Join-Path $dir '受注2.xlsx')
+    $null = & $RestoreReplace 受注 販売 $dir -SimpleMatch -IncludeFileName -Force -BackupDir $backup 6>$null
+    New-RestoreBook (Join-Path $dir '受注1.xlsx') '新しく作った'
+    [System.IO.File]::Move((Join-Path $dir '販売2.xlsx'), (Join-Path $dir '受注2.xlsx'))
+    $r = Invoke-Restore @{ Path = $backup }
+    Assert-Equal @('戻した|受注2.xlsx', '戻せない|受注1.xlsx' | Sort-Object) $r.Lines
+    Assert-Match (@($r.Rows | ForEach-Object { $_.Detail }) -join "`n") '元の名前のファイルがもうあるため、「販売1\.xlsx」を元の名前に戻せません'
+    Assert-Equal $before (Get-RestoreHash (Join-Path $dir '受注2.xlsx'))
+    Assert-True (Test-Path -LiteralPath (Join-Path $dir '販売1.xlsx'))
+}
