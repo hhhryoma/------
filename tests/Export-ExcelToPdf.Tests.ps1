@@ -58,8 +58,9 @@ function New-FakeWord {
     $export = {
         $calls.Add('Export ' + (@($args | ForEach-Object { [System.IO.Path]::GetFileName([string]$_) }) -join ','))
         Copy-Item -LiteralPath $sample -Destination $args[0] -Force
+        return '戻り値'
     }.GetNewClosure()
-    $close = { $calls.Add("Close $($args[0])") }.GetNewClosure()
+    $close = { $calls.Add("Close $($args[0])"); return '戻り値' }.GetNewClosure()
     $open = {
         $calls.Add('Open ' + (@($args | ForEach-Object { [System.IO.Path]::GetFileName([string]$_) }) -join ','))
         if ([string]$args[0] -like '*保護*') { throw 'パスワードが正しくありません' }

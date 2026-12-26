@@ -444,7 +444,8 @@ function Open-WordDocument {
 
 function Close-WordDocument {
     param($Document)
-    try { $Document.Close($wdDoNotSaveChanges) } catch { try { $Document.Close([ref]$wdDoNotSaveChanges) } catch { } }
+    # 戻り値が呼び出し元の結果に混ざらないよう、捨てる
+    try { $null = $Document.Close($wdDoNotSaveChanges) } catch { try { $null = $Document.Close([ref]$wdDoNotSaveChanges) } catch { } }
     try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($Document) } catch { }
 }
 
@@ -460,7 +461,7 @@ function Export-WordPdf {
 
         $doc = Open-WordDocument -Word $script:word -FilePath $File.FullName
         # 引数: 保存先、形式、出力後に開く、用途、範囲（全体。開始・終了は使わない）、内容、プロパティを含める
-        $doc.ExportAsFixedFormat($PdfPath, $wdExportFormatPDF, $false, $wdExportOptimizeForPrint, $wdExportAllDocument, 1, 1, $wdExportDocumentContent, $true)
+        $null = $doc.ExportAsFixedFormat($PdfPath, $wdExportFormatPDF, $false, $wdExportOptimizeForPrint, $wdExportAllDocument, 1, 1, $wdExportDocumentContent, $true)
 
         $pi = Measure-PdfPages -PdfPath $PdfPath -IgnoreSmall:$IgnoreSmallPages -SmallRatio $SmallPageRatio
         $pages = $pi.Counted
@@ -490,7 +491,7 @@ function Stop-WordApplication {
         $script:ownWordPids = @()
         Write-Warning "実行中に開かれた Word の文書が $open 件あるので、Word を閉じずに表示しました。"
     }
-    else { try { $script:word.Quit($wdDoNotSaveChanges) } catch { try { $script:word.Quit([ref]$wdDoNotSaveChanges) } catch { } } }
+    else { try { $null = $script:word.Quit($wdDoNotSaveChanges) } catch { try { $null = $script:word.Quit([ref]$wdDoNotSaveChanges) } catch { } } }
     try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($script:word) } catch { }
     $script:word = $null
 }
