@@ -109,7 +109,7 @@ function Test-AllowedName {
 
 function Read-SheetFacts {
     #     シートの XML を 1 回だけ先頭から読み、チェックに必要な情報を集める。
-    #     表示（sheetView / pane / selection）、非表示の行・列、エラー値のセル、ハイパーリンク
+    #     表示（sheetView / pane / selection）、非表示の行・列、エラー値のセル、ハイパーリンクと HYPERLINK の数式
     #     印刷の設定（pageSetup / pageMargins / headerFooter / 列の幅）と、値のあるセルの範囲・印刷範囲の外のセル
     param($Package, [string] $PartName, $PrintAreas)
 
@@ -119,6 +119,7 @@ function Read-SheetFacts {
         HiddenRows = 0; HiddenCols = 0
         Errors = New-Object System.Collections.Generic.List[object]
         Links = New-Object System.Collections.Generic.List[object]
+        LinkFormulas = New-Object System.Collections.Generic.List[object]
         PageSetup = @{}; FitToPage = $false; MarginLeft = 0.7; MarginRight = 0.7
         HeaderFooter = @{}; HasColBreaks = $false
         Cols = New-Object System.Collections.Generic.List[object]; DefaultColWidth = 0.0; BaseColWidth = 8
@@ -139,6 +140,7 @@ function Read-SheetFacts {
         $digits = '0123456789'.ToCharArray()
         $columnNumbers = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)   # 列の文字 → 列番号
         $hasAreas = $PrintAreas -and $PrintAreas.Count -gt 0
+        $wantLinks = $checkSet['Link']
         while ($true) {
             if ($advance -and -not $reader.Read()) { break }
             $advance = $true
@@ -191,7 +193,15 @@ function Read-SheetFacts {
                 if (@('1', 'true') -contains $reader.GetAttribute('hidden')) { $facts.HiddenRows++ }
                 continue
             }
-            if ($name -ceq 'f' -or $name -ceq 't' -or $name -ceq 'r') { continue }
+            if ($name -ceq 'f') {
+                if ($wantLinks) {
+                    $formula = $reader.ReadElementContentAsString()
+                    $advance = $false
+                    if ($formula.IndexOf('HYPERLINK(', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $facts.LinkFormulas.Add([pscustomobject]@{ Ref = $cellRef; Formula = $formula }) }
+                }
+                continue
+            }
+            if ($name -ceq 't' -or $name -ceq 'r') { continue }
 
             switch ($name) {
                 'sheetView' {
@@ -659,6 +669,9 @@ function Test-Workbook {
             }
         }
 
+        $linkBook = $null
+        if ($checkSet['Link']) { $linkBook = [pscustomobject]@{ Path = $FilePath; Dir = (Get-LinkBase $pkg $FilePath); Places = (Get-BookPlaces $pkg $wbDoc) } }
+
         # ---- シートごとに読む
         $needFacts = $checkSet['View'] -or $checkSet['Hidden'] -or $checkSet['Error'] -or $checkSet['Link'] -or $checkSet['Print']
         foreach ($s in $sheets) {
@@ -706,6 +719,8 @@ function Test-Workbook {
                     }
                 }
             }
+
+            if ($checkSet['Link']) { Test-SheetLinks -Package $pkg -Sheet $s -SheetRels $sheetRels -Book $linkBook }
 
             if ($checkSet['Comment']) {
                 # スレッド形式のコメントにも互換用のメモ（comments）が必ず付くので、メモだけを数える
@@ -788,6 +803,7 @@ function Test-Workbook {
                 $target = Get-ExternalTarget -Package $pkg -SourcePart $rel.Target -Kind 'externalLinkPath'
                 if (-not $target) { $target = '（参照先不明）' }
                 Add-Issue '警告' '情報漏れ' '外部リンク' "他のブックを参照しています（$target）"
+                Test-ExternalBook -Package $pkg -PartName $rel.Target -Dir ([System.IO.Path]::GetDirectoryName($FilePath))
             }
             foreach ($dn in $wbDoc.SelectNodes("//*[local-name()='definedNames']/*[local-name()='definedName']")) {
                 $name = $dn.GetAttribute('name')
@@ -919,6 +935,7 @@ function Test-WordDocument {
                     }
                 }
             }
+            Test-WordLinks -Package $pkg -Parts $parts -Nsm $nsm -FilePath $FilePath
             # 文書のテンプレートの場所（ユーザー名やサーバー名が入りやすい）
             $settingsRels = Read-PartXml -Package $pkg -PartName 'word/_rels/settings.xml.rels'
             if ($settingsRels) {
@@ -971,6 +988,357 @@ function Test-InternalLink {
     return $false
 }
 
+# ---------------------------------------------------------------- リンク切れ
+
+
+$script:PathStates = @{}    # リンク先のパス・その場所（\\サーバー\共有、ドライブ） → 調べた結果
+$script:LinkedPlaces = @{}  # リンク先のブック・文書のパス → 中の場所（Get-BookPlaces など。読めなければ $null）
+$script:UnseenLinks = New-Object 'System.Collections.Generic.Dictionary[string,int]'    # 開けない場所 → そこを指すリンクの数（1 ファイル分）
+
+function Test-FolderReady {
+    #     サーバーの共有フォルダやドライブを開けるか。今は無いサーバーは答えが返るまで長くかかることがあるので、5 秒で「開けない」とみなす
+    param([string] $Root)
+    if ([string]::Equals($Root, [System.IO.Path]::GetPathRoot($script:CurrentPath), [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    $server = [regex]::Match($Root, '^[\\/]{2}[^\\/]+').Value
+    if ($server -and $script:PathStates[$server] -eq 'Unknown') { return $false }
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript('param($Folder) [System.IO.Directory]::Exists($Folder)').AddArgument($Root)
+    $wait = $ps.BeginInvoke()
+    if (-not $wait.AsyncWaitHandle.WaitOne(5000)) {
+        [void]$ps.BeginStop($null, $null)
+        if ($server) { $script:PathStates[$server] = 'Unknown' }   # 同じサーバーのほかの共有フォルダでは待たない
+        return $false
+    }
+    try { return [bool](@($ps.EndInvoke($wait))[0]) } catch { return $false } finally { $ps.Dispose() }
+}
+
+function Get-PathState {
+    #     リンク先のファイル: File・Folder・None（無い）・Unknown（サーバーやドライブにつながらず、あるか分からない）
+    param([string] $Path)
+    $root = [System.IO.Path]::GetPathRoot($Path)
+    # つながらないサーバーは 1 回調べるのにも時間がかかるので、先に場所ごとに 1 回だけ調べる
+    if (-not $script:PathStates.ContainsKey($root)) { $script:PathStates[$root] = $(if (Test-FolderReady $root) { 'Folder' } else { 'Unknown' }) }
+    if ($script:PathStates[$root] -eq 'Unknown') { return 'Unknown' }
+    if (-not $script:PathStates.ContainsKey($Path)) {
+        $state = 'None'
+        if ([System.IO.File]::Exists($Path)) { $state = 'File' }
+        elseif ([System.IO.Directory]::Exists($Path)) { $state = 'Folder' }
+        elseif ($Path.Length -ge 248) { $state = 'Unknown' }    # 長いパスは、あっても無いと答えることがある
+        $script:PathStates[$Path] = $state
+    }
+    return $script:PathStates[$Path]
+}
+
+function Get-BookPlaces {
+    #     ブックの中の、リンクで指せる場所の名前: Sheets（シート）・Names（名前の定義とテーブル）
+    param($Package, $Workbook)
+    $places = [pscustomobject]@{ Sheets = (New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)); Names = (New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)); IsWord = $false }
+    foreach ($s in $Workbook.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) { [void]$places.Sheets.Add((ConvertTo-PlaceName $s.GetAttribute('name'))) }
+    foreach ($n in $Workbook.SelectNodes("//*[local-name()='definedNames']/*[local-name()='definedName']")) { [void]$places.Names.Add((ConvertTo-PlaceName ($n.GetAttribute('name') -replace '^_xlnm\.', ''))) }   # 印刷範囲（Print_Area）など
+    foreach ($key in @($Package.Entries.Keys)) {
+        if ($key -notlike 'xl/tables/*.xml') { continue }
+        $table = Read-PartXml -Package $Package -PartName $key
+        if ($table) { [void]$places.Names.Add((ConvertTo-PlaceName $table.DocumentElement.GetAttribute('displayName'))) }
+    }
+    return $places
+}
+
+function Get-WordPlaces {
+    #     文書の中の、リンクで指せる場所の名前（しおり。先頭を表す _top と、フィールドで付けたしおりも）
+    param($Docs)
+    $places = [pscustomobject]@{ Sheets = $null; Names = (New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)); IsWord = $true }
+    [void]$places.Names.Add('_top')
+    foreach ($doc in $Docs) {
+        foreach ($a in $doc.SelectNodes("//*[local-name()='bookmarkStart']/@*[local-name()='name']")) { [void]$places.Names.Add((ConvertTo-PlaceName $a.Value)) }
+        foreach ($f in @(Get-WordFields $doc)) { if ($f.Code -match '^\s*(?:SET|ASK)\s+"?([^\s"]+)') { [void]$places.Names.Add((ConvertTo-PlaceName $Matches[1])) } }
+    }
+    return $places
+}
+
+function ConvertTo-PlaceName {
+    #     全角と半角の違いは同じ名前とみなす（Excel が同じとみなすことがあるので、切れているとは言い切れない）
+    param([string] $Name)
+    return $Name.Normalize([System.Text.NormalizationForm]::FormKC)
+}
+
+function Get-LinkedPlaces {
+    #     リンク先のブック・文書の中の場所の名前。読めなければ（古い形式・パスワード付きなど）$null
+    param([string] $Path)
+    if (-not $script:LinkedPlaces.ContainsKey($Path)) {
+        $script:LinkedPlaces[$Path] = $null
+        if ($Path -match '\.(?:xl[st][xm]|doc[xm])$') {
+            try {
+                $package = Open-ZipPackage -FilePath $Path
+                try {
+                    if ($Path -match '\.doc[xm]$') { $script:LinkedPlaces[$Path] = Get-WordPlaces @((Get-WordParts $package) | ForEach-Object { $_.Doc }) }
+                    else {
+                        $part = 'xl/workbook.xml'
+                        foreach ($rel in (Get-PartRelationships -Package $package -PartName '')) { if ($rel.Kind -eq 'officeDocument') { $part = $rel.Target; break } }
+                        $doc = Read-PartXml -Package $package -PartName $part
+                        if ($doc) { $script:LinkedPlaces[$Path] = Get-BookPlaces $package $doc }
+                    }
+                }
+                finally { $package.Zip.Dispose() }
+            }
+            catch { $script:LinkedPlaces[$Path] = $null }
+        }
+    }
+    return $script:LinkedPlaces[$Path]
+}
+
+function Get-LinkBase {
+    #     相対パスのリンクの起点のフォルダ。ファイルのプロパティに「ハイパーリンクの基点」があればそこ（URL なら空＝調べない）
+    param($Package, [string] $FilePath)
+    $dir = [System.IO.Path]::GetDirectoryName($FilePath)
+    $app = Read-PartXml -Package $Package -PartName 'docProps/app.xml'
+    if ($app) {
+        $base = $app.SelectSingleNode("//*[local-name()='HyperlinkBase']")
+        if ($base -and $base.InnerText.Trim()) { return (Get-LinkedFile ($base.InnerText.Trim().TrimEnd('\', '/') + '/') $dir) }
+    }
+    return $dir
+}
+
+function Get-PlaceProblem {
+    #     ブック・文書の中の場所（「一覧!A1」「'一覧 2'!A1」・名前の定義・テーブル・しおり）が無ければ、その説明（あれば空）
+    param([string] $Place, $Places)
+    if ($Place -match '#REF!') { return '参照先が壊れています（#REF!）' }
+    $Place = $Place.TrimStart('#').Trim()
+    if (-not $Place) { return '' }
+    if ($Places.IsWord) {
+        if ($Places.Names.Contains((ConvertTo-PlaceName $Place))) { return '' }
+        return "しおり「$Place」がありません"
+    }
+    $m = [regex]::Match($Place, "^(?:'((?:[^']|'')+)'|([^'!]+))!")
+    $rest = $Place
+    if ($m.Success) {
+        $sheet = $m.Groups[1].Value.Replace("''", "'") + $m.Groups[2].Value
+        if ($sheet -match '[\[\]]') { return '' }
+        if (-not $Places.Sheets.Contains((ConvertTo-PlaceName $sheet))) { return "シート「$sheet」がありません" }
+        $rest = $Place.Substring($m.Length)
+    }
+    # セルの番地（A1・A1:B5・A:C・1:5・R1C1。, で並べたものも）でなければ名前。テーブルは「売上[金額]」のように書ける
+    if ($rest -match '^[\s$,:]*(?:(?:[A-Za-z]{1,3}\$?\d+|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\d+:\$?\d+|[Rr]\d*[Cc]\d*)[\s$,:]*)*$') { return '' }
+    $name = $rest -replace '\[.*$', ''
+    if (-not $name -or $name -match '[!()]' -or $Places.Names.Contains((ConvertTo-PlaceName $name))) { return '' }
+    return "名前「$name」がありません"
+}
+
+function Get-LinkProblem {
+    #     リンクが切れていれば、その説明（切れていない・URL なので調べないときは空）。
+    #     Target はリンク先（ファイルの中だけのリンクなら空）、Place はファイルの中の場所、Dir は相対パスの起点、Path と Own はこのファイルと、その中の場所の名前
+    param([string] $Target, [string] $Place, [string] $Dir, [string] $Path, $Own)
+    if ($Target.StartsWith('#')) { if (-not $Place) { $Place = [System.Uri]::UnescapeDataString($Target.Substring(1)) }; $Target = '' }
+    if (-not $Target) {
+        $problem = Get-PlaceProblem $Place $Own
+        if ($problem) { return "リンク先の$problem" }
+        return ''
+    }
+    if ($Target -match '^(?!file:)[A-Za-z][A-Za-z0-9+.\-]+:') { return '' }
+    # 「一覧.xlsx#一覧!A1」と、Word に貼った表の「一覧.xlsx!一覧!R1C1:R5C3」
+    $m = [regex]::Match($Target, '^(?<file>.*?\.xl[st][xm])!(?<place>.+)$', 'IgnoreCase, Singleline')
+    if ($m.Success) { $Target = $m.Groups['file'].Value; if (-not $Place) { $Place = [System.Uri]::UnescapeDataString($m.Groups['place'].Value) } }
+    $hash = $Target.IndexOf('#')
+    if ($hash -ge 0) { if (-not $Place) { $Place = [System.Uri]::UnescapeDataString($Target.Substring($hash + 1)) }; $Target = $Target.Substring(0, $hash) }
+
+    $relative = $Target -notmatch '^(?:file:|[\\/]|[A-Za-z]:)'
+    if ($relative -and -not $Dir) { return '' }
+    if (-not $Dir) { $Dir = [System.IO.Path]::GetDirectoryName($Path) }
+    $file = Get-LinkedFile $Target $Dir
+    if (-not $file) { return '' }
+    $shown = [System.Uri]::UnescapeDataString($Target)
+    $state = Get-PathState $file
+    # Windows のほかでは、ドライブと \\サーバー は見られない
+    if ([System.IO.Path]::DirectorySeparatorChar -eq '/' -and $shown -match '^(?:file:/*)?(?:[A-Za-z]:|\\\\)|^file://[^/]') { $state = 'Unknown'; $file = $shown }
+    if ($state -eq 'Unknown') {
+        $where = [System.IO.Path]::GetPathRoot($file)
+        if (-not $where -or $file.Length -ge 248 -or $where -eq '/') { $where = $shown }
+        $script:UnseenLinks[$where] = 1 + $(if ($script:UnseenLinks.ContainsKey($where)) { $script:UnseenLinks[$where] } else { 0 })
+        return ''
+    }
+    if ($state -eq 'None') { return "リンク先のファイルがありません（$shown）" }
+    if ($state -ne 'File' -or -not $Place) { return '' }
+    $places = $Own
+    if (-not [string]::Equals($file, $Path, [System.StringComparison]::OrdinalIgnoreCase)) { $places = Get-LinkedPlaces $file }
+    if ($null -eq $places) { return '' }
+    # Word に貼ったグラフの場所は「一覧![一覧.xlsx]一覧 グラフ 1」
+    $problem = Get-PlaceProblem ($Place -replace '!\[.*$', '!A1') $places
+    if ($problem) { return "リンク先のファイル（$shown）に、$problem" }
+    return ''
+}
+
+function Add-LinkIssue {
+    #     切れているリンクを知らせる。1 シート（Word では本文など）で $maxPerSheet 件まで。Count は数の控え
+    param([string] $Problem, [string] $Sheet, [string] $Cell, [string] $Prefix, $Count)
+    if (-not $Problem) { return }
+    $Count[0]++
+    if ($Count[0] -le $maxPerSheet) { Add-Issue 'エラー' '壊れ' 'リンク切れ' ($Prefix + $Problem) -Sheet $Sheet -Cell $Cell }
+}
+
+function Test-SheetLinks {
+    #     シートのハイパーリンク・HYPERLINK の数式・図形のリンク・リンクしている画像が切れていないか
+    param($Package, $Sheet, $SheetRels, $Book)
+    $count = @(0)
+    $check = { param([string] $Target, [string] $Place) Get-LinkProblem $Target $Place $Book.Dir $Book.Path $Book.Places }
+    if ($Sheet.Facts) {
+        foreach ($l in $Sheet.Facts.Links) {
+            $target = ''
+            if ($l.RelId) { $target = Get-ExternalTarget -Package $Package -SourcePart $Sheet.Rel.Target -RelId $l.RelId; if (-not $target) { continue } }
+            Add-LinkIssue (& $check $target $l.Location) $Sheet.Name (($l.Ref -split ':')[0]) '' $count
+        }
+        foreach ($l in $Sheet.Facts.LinkFormulas) {
+            # リンク先を文字でそのまま書いたもの（セルの値や & で組み立てるものは、計算しないと分からないので調べない）
+            foreach ($m in [regex]::Matches($l.Formula, '(?<![\w.])HYPERLINK\(\s*"((?:[^"]|"")*)"\s*[,)]', 'IgnoreCase')) {
+                $text = $m.Groups[1].Value.Replace('""', '"')
+                if (-not $text) { continue }
+                $b = [regex]::Match($text, '^\[([^\]]+)\](.*)$')
+                if ($b.Success) { $problem = & $check $b.Groups[1].Value $b.Groups[2].Value } else { $problem = & $check $text '' }
+                Add-LinkIssue $problem $Sheet.Name $l.Ref 'HYPERLINK の' $count
+            }
+        }
+    }
+    foreach ($rel in $SheetRels) {
+        if ($rel.Kind -ne 'drawing') { continue }
+        $slash = $rel.Target.LastIndexOf('/')
+        $rels = Read-PartXml -Package $Package -PartName ($rel.Target.Substring(0, $slash) + '/_rels/' + $rel.Target.Substring($slash + 1) + '.rels')
+        if ($null -eq $rels) { continue }
+        $targets = @{}
+        foreach ($r in $rels.SelectNodes("//*[local-name()='Relationship']")) { if ($r.GetAttribute('Type') -like '*/hyperlink' -or $r.GetAttribute('TargetMode') -eq 'External') { $targets[$r.GetAttribute('Id')] = $r.GetAttribute('Target') } }
+        if ($targets.Count -eq 0) { continue }
+        $drawing = Read-PartXml -Package $Package -PartName $rel.Target
+        if ($null -eq $drawing) { continue }
+        foreach ($a in $drawing.SelectNodes("//*[local-name()='hlinkClick']/@*[local-name()='id'] | //*[local-name()='blip']/@*[local-name()='link']")) {
+            if (-not $a.Value -or -not $targets.ContainsKey($a.Value)) { continue }
+            $problem = & $check $targets[$a.Value] ''
+            if (-not $problem) { continue }
+            $cell = ''
+            $from = $a.OwnerElement.SelectSingleNode("ancestor::*[local-name()='twoCellAnchor' or local-name()='oneCellAnchor']/*[local-name()='from']")
+            if ($from) { $cell = (ConvertTo-ColumnName (1 + [int]$from.SelectSingleNode("*[local-name()='col']").InnerText)) + (1 + [int]$from.SelectSingleNode("*[local-name()='row']").InnerText) }
+            $prefix = '画像の'
+            if ($a.LocalName -eq 'id') { $prefix = '図形「{0}」の' -f $a.OwnerElement.ParentNode.GetAttribute('name') }
+            Add-LinkIssue $problem $Sheet.Name $cell $prefix $count
+        }
+    }
+    if ($count[0] -gt $maxPerSheet) { Add-Issue 'エラー' '壊れ' 'リンク切れ' ('ほかにも切れているリンクが {0} 個あります' -f ($count[0] - $maxPerSheet)) -Sheet $Sheet.Name }
+}
+
+function Test-ExternalBook {
+    #     数式で参照しているほかのブックと、その中のシートがあるか
+    param($Package, [string] $PartName, [string] $Dir)
+    $slash = $PartName.LastIndexOf('/')
+    $rels = Read-PartXml -Package $Package -PartName ($PartName.Substring(0, $slash) + '/_rels/' + $PartName.Substring($slash + 1) + '.rels')
+    if ($null -eq $rels) { return }
+    # Excel 2019 以降は、同じブックを相対パス・フルパス・URL で持つことがある。どれかで見つかればよい
+    $found = ''; $missing = ''
+    foreach ($r in $rels.SelectNodes("//*[local-name()='Relationship'][@TargetMode='External']")) {
+        $target = $r.GetAttribute('Target')
+        if ($r.GetAttribute('Type') -notmatch 'externalLinkPath|xlPathMissing' -or $target -match '^(?!file:)[A-Za-z][A-Za-z0-9+.\-]+:') { $found = 'URL'; break }
+        $before = $script:UnseenLinks.Count
+        $problem = Get-LinkProblem $target '' $Dir $script:CurrentPath $null
+        if (-not $problem) { $found = Get-LinkedFile $target $Dir; if ($script:UnseenLinks.Count -gt $before) { $found = 'Unknown' }; break }
+        $missing = [System.Uri]::UnescapeDataString($target)
+    }
+    if (-not $found) { if ($missing) { Add-Issue 'エラー' '壊れ' 'リンク切れ' "数式で参照しているブックがありません（$missing）" }; return }
+    if ($found -eq 'URL' -or $found -eq 'Unknown') { return }
+    $places = Get-LinkedPlaces $found
+    $doc = Read-PartXml -Package $Package -PartName $PartName
+    if ($null -eq $places -or $null -eq $doc) { return }
+    foreach ($s in $doc.SelectNodes("//*[local-name()='sheetNames']/*[local-name()='sheetName']")) {
+        $name = $s.GetAttribute('val')
+        if ($name -and -not $places.Sheets.Contains((ConvertTo-PlaceName $name))) { Add-Issue 'エラー' '壊れ' 'リンク切れ' ('数式で参照しているブック（{0}）に、シート「{1}」がありません' -f [System.IO.Path]::GetFileName($found), $name) }
+    }
+}
+
+function Test-WordLinks {
+    #     Word のリンク（文字のリンク・目次・相互参照・貼り付けた表・リンクしている画像）が切れていないか
+    param($Package, $Parts, $Nsm, [string] $FilePath)
+    $dir = Get-LinkBase $Package $FilePath
+    $places = Get-WordPlaces @($Parts | ForEach-Object { $_.Doc })
+    foreach ($p in $Parts) {
+        $targets = @{}
+        $others = New-Object System.Collections.Generic.List[string]
+        $slash = $p.Part.LastIndexOf('/')
+        $rels = Read-PartXml -Package $Package -PartName ($p.Part.Substring(0, $slash) + '/_rels/' + $p.Part.Substring($slash + 1) + '.rels')
+        if ($rels) {
+            foreach ($r in $rels.SelectNodes("//*[local-name()='Relationship'][@TargetMode='External']")) {
+                $targets[$r.GetAttribute('Id')] = $r.GetAttribute('Target')
+                if ($r.GetAttribute('Type') -match '/(?:image|oleObject)$') { $others.Add($r.GetAttribute('Target')) }
+            }
+        }
+        # 本文のグラフのデータ（ほかのブックにリンクしているもの）
+        if ($p.Part -eq 'word/document.xml') {
+            foreach ($key in @($Package.Entries.Keys | Where-Object { $_ -like 'word/charts/_rels/*.rels' } | Sort-Object)) {
+                foreach ($r in (Read-PartXml -Package $Package -PartName $key).SelectNodes("//*[local-name()='Relationship'][@TargetMode='External']")) { $others.Add($r.GetAttribute('Target')) }
+            }
+        }
+        $links = @($p.Doc.SelectNodes('//w:hyperlink', $Nsm))
+        $fields = @(Get-WordFields $p.Doc)
+        if ($links.Count + $fields.Count + $others.Count + $targets.Count -eq 0) { continue }
+
+        # リンクのある段落・表の行の場所
+        $cellOf = @{}
+        foreach ($b in @(Get-WordBlocks $p.Doc $Nsm)) { $cellOf[$b.Node] = $b.Cell }
+        $where = { param($Node) while ($Node) { if ($cellOf.ContainsKey($Node)) { return $cellOf[$Node] }; $Node = $Node.ParentNode }; '' }
+        $count = @(0)
+        $seen = @{}   # 同じ段落の同じリンク先は 1 回だけ（目次の行には、見出しへのリンクとページ番号の 2 つがある）
+        $report = {
+            param($Node, [string] $Problem, [string] $Key, [string] $Text)
+            if (-not $Problem) { return }
+            $cell = & $where $Node
+            if ($seen.ContainsKey("$cell`t$Key")) { return }
+            $seen["$cell`t$Key"] = $true
+            if ($Key -match '^_Toc') {
+                # 目次の行の文字。右端のページ番号は除く
+                $line = $Node.SelectSingleNode('ancestor-or-self::w:p[1]', $Nsm)
+                if ($line) { $Text = (((Get-WordParagraphText $line $Nsm) -replace '\t\s*[\dA-Za-z\-]+\s*$', '') -replace '\s+', ' ').Trim() }
+            }
+            if ($Text.Length -gt 30) { $Text = $Text.Substring(0, 30) + '…' }
+            $prefix = ''
+            if ($Key -match '^_Toc') { $Problem = 'の見出しがありません。目次を更新してください'; $prefix = "目次の「$Text」" }
+            elseif ($Text) { $prefix = "「$Text」の" }
+            Add-LinkIssue $Problem $p.Name $cell $prefix $count
+        }
+        foreach ($h in $links) {
+            $id = Get-RelationshipIdAttribute $h
+            $target = ''
+            if ($id) { $target = [string]$targets[$id]; if (-not $target) { continue } }
+            $anchor = $h.GetAttribute('anchor', $Nsm.LookupNamespace('w'))
+            if (-not $anchor) { $anchor = $h.GetAttribute('docLocation', $Nsm.LookupNamespace('w')) }
+            if (-not $target -and -not $anchor) { continue }
+            & $report $h (Get-LinkProblem $target $anchor $dir $FilePath $places) $(if ($target) { "$target#$anchor" } else { $anchor }) (Get-WordText $h $Nsm)
+        }
+        # 図形・画像に付けたリンク
+        foreach ($a in $p.Doc.SelectNodes("//*[local-name()='hlinkClick']/@*[local-name()='id']")) {
+            if ($a.Value -and $targets.ContainsKey($a.Value)) { & $report $a.OwnerElement (Get-LinkProblem $targets[$a.Value] '' $dir $FilePath $places) $targets[$a.Value] '' }
+        }
+        foreach ($f in $fields) {
+            $field = Read-WordFieldCode $f.Code
+            $target = ''; $place = ''
+            if (@('REF', 'PAGEREF', 'NOTEREF') -contains $field.Kind) { if ($field.Words.Count -gt 1 -and $field.Words[1].Raw -notmatch '^\\') { $place = $field.Words[1].Text } }
+            else {
+                if ($field.Book -gt 0) { $target = $field.Words[$field.Book].Text }
+                if ($field.Anchor -gt 0) { $place = $field.Words[$field.Anchor].Text }
+                if ($field.Item -gt 0) { $place = $field.Words[$field.Item].Text }
+            }
+            if (-not $target -and -not $place) { continue }
+            & $report $f.Node (Get-LinkProblem $target $place $dir $FilePath $places) $(if ($target) { "$target#$place" } else { $place }) ''
+        }
+        foreach ($target in $others) {
+            $problem = Get-LinkProblem $target '' ([System.IO.Path]::GetDirectoryName($FilePath)) $FilePath $places
+            if ($problem -and -not $seen.ContainsKey("`t$target")) { $seen["`t$target"] = $true; Add-LinkIssue $problem $p.Name '' '貼り付けた画像・表・グラフの' $count }
+        }
+        if ($count[0] -gt $maxPerSheet) { Add-Issue 'エラー' '壊れ' 'リンク切れ' ('ほかにも切れているリンクが {0} 個あります' -f ($count[0] - $maxPerSheet)) -Sheet $p.Name }
+    }
+}
+
+function Add-UnseenLinkIssue {
+    #     つながらないサーバーやドライブを指していて、切れているか分からないリンクを知らせる（1 ファイルに 1 件）
+    if ($script:UnseenLinks.Count -eq 0) { return }
+    $total = 0
+    foreach ($n in $script:UnseenLinks.Values) { $total += $n }
+    $list = @($script:UnseenLinks.Keys | Select-Object -First 3)
+    Add-Issue '情報' '壊れ' 'リンク切れ' ('この PC から開けない場所へのリンクが {0} 個あり、切れているか確かめていません（{1}{2}）' -f $total, ($list -join '、'), $(if ($script:UnseenLinks.Count -gt 3) { ' など' }))
+}
+
 function Get-FileKind {
     # 先頭 4 バイトで実体を判定する
     param([string] $FilePath)
@@ -994,6 +1362,7 @@ function Invoke-FileChecks {
     param($Entry)
     $script:CurrentFile = $Entry.Relative
     $script:CurrentPath = $Entry.Info.FullName
+    $script:UnseenLinks.Clear()
 
     if ($FileNamePattern -and $Entry.Info.Name -notmatch $FileNamePattern) {
         Add-Issue '警告' 'ファイル' 'ファイル名' "ファイル名が命名規則（$FileNamePattern）に合っていません"
@@ -1006,6 +1375,7 @@ function Invoke-FileChecks {
             if ($kind -eq 'Ole') { Add-Issue '情報' 'ファイル' 'パスワード' 'パスワードで保護（暗号化）されているためチェックしていません'; return }
             if ($kind -ne 'Zip') { Add-Issue '情報' 'ファイル' '形式' 'docx / docm 形式ではないためチェックしていません'; return }
             Test-WordDocument -FilePath $Entry.Info.FullName
+            Add-UnseenLinkIssue
             return
         }
         if ($ext -eq '.xlsb' -or ($kind -eq 'Ole' -and $ext -eq '.xls') -or $kind -eq 'Unknown') {
@@ -1018,6 +1388,7 @@ function Invoke-FileChecks {
         }
 
         Test-Workbook -FilePath $Entry.Info.FullName
+        Add-UnseenLinkIssue
 
         if ($checkSet['Word'] -and $Words) {
             $hits = @(& $searchScript -Pattern $Words -Path ([System.Management.Automation.WildcardPattern]::Escape($Entry.Info.FullName)) -Target Value, Shape -NoExcel -WarningAction SilentlyContinue 6>$null)
@@ -1227,7 +1598,11 @@ Write-Progress -Activity '提出前チェック' -Completed
 
 $levelOrder = @{ 'エラー' = 0; '警告' = 1; '情報' = 2 }
 $categoryOrder = @{ 'ファイル' = 0; '壊れ' = 1; '情報漏れ' = 2; '版数' = 3; '消し忘れ' = 4; '体裁' = 5; '印刷' = 6; 'マクロ' = 7 }
-$sorted = @($script:Issues | Sort-Object @{ e = { $_.File } }, @{ e = { $levelOrder[$_.Level] } }, @{ e = { $categoryOrder[$_.Category] } }, @{ e = { $_.Sheet } })
+# 同じシートの同じ分類の指摘は、見つけた順（上のセルから）に並べる
+$number = 0
+$sorted = @($script:Issues | ForEach-Object { [pscustomobject]@{ Issue = $_; No = ($number++) } } |
+    Sort-Object @{ e = { $_.Issue.File } }, @{ e = { $levelOrder[$_.Issue.Level] } }, @{ e = { $categoryOrder[$_.Issue.Category] } }, @{ e = { $_.Issue.Sheet } }, @{ e = { $_.No } } |
+    ForEach-Object { $_.Issue })
 $sorted
 
 $byFile = @{}
@@ -1305,7 +1680,8 @@ if ($Fix) {
 #       消し忘れ   非表示シート、コメント（メモ）、TODO などの文言、非表示の行・列とウィンドウ枠の固定で隠れた行・列（情報）
 #       情報漏れ   作成者・最終更新者・会社名などのプロパティ、他ブックへの外部リンク、社内パスへのハイパーリンク
 #                  （相対パスでチェックするフォルダの外を指すものも）
-#       壊れ       エラー値（#REF! など）のセル、参照先が壊れた名前の定義
+#       壊れ       エラー値（#REF! など）のセル、参照先が壊れた名前の定義、リンク切れ（リンク先のファイル・シート・名前の定義が無い
+#                  セルや図形のリンク・HYPERLINK の数式・数式で参照しているほかのブック）
 #       版数       表紙の版数・更新日と、改訂履歴の最後の行・ファイル名の版数の食い違い、改訂履歴の版数の逆戻り
 #       印刷       印刷すると横がはみ出す、印刷範囲の外のデータ、ヘッダー／フッターのファイルの場所（&Z）や TODO、
 #                  用紙のサイズ・向きがシートによって違う（情報）
@@ -1318,9 +1694,12 @@ if ($Fix) {
 #       消し忘れ   変更履歴（挿入・削除・移動・書式の変更）と、変更履歴の記録がオンのまま（情報）、コメント、隠し文字、
 #                  TODO などの文言（本文・ヘッダー・フッター・脚注）、蛍光ペン（情報）
 #       情報漏れ   作成者・最終更新者・会社名などのプロパティ、社内パスへのハイパーリンク（相対パスも）、テンプレートの場所（情報）
+#       壊れ       リンク切れ（リンク先のファイル・シート・しおりが無いリンク・目次・相互参照・貼り付けた画像や表）
 #       マクロ     VBA を含む文書（情報）
 #
 #     結果は 1 指摘 1 行のオブジェクトで出力し、-OutXlsx で該当セルへのリンク付きの一覧に保存できます。
+#     リンク切れは、URL（https: など）と、この PC から開けないサーバーやドライブを指すリンクは確かめません（開けない場所を指すリンクがあれば、情報として知らせます）。
+#
 #     区分は エラー（必ず直す）／警告（原則直す）／情報（意図どおりか確認する）の 3 つです。
 #
 #     -Fix を付けると、機械で直せる指摘（プロパティの個人名・会社名、ヘッダー／フッターのファイルの場所、
@@ -1331,7 +1710,7 @@ if ($Fix) {
 #
 # .PARAMETER Check
 #     チェックする項目。View（体裁）/ Hidden（非表示・隠し文字）/ Comment（コメント・蛍光ペン）/ Revision（Word の変更履歴）/
-#     Word（残っている文言）/ Property（プロパティ）/ Link（外部リンク・名前の定義・テンプレートの場所）/ Error（エラー値）/
+#     Word（残っている文言）/ Property（プロパティ）/ Link（外部リンク・リンク切れ・名前の定義・テンプレートの場所）/ Error（エラー値）/
 #     Macro（マクロ）/ Print（印刷）/ Version（表紙と改訂履歴の版数）/ Picture（画像）。既定はすべて。
 #
 # .PARAMETER Words
