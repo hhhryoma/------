@@ -2225,6 +2225,7 @@ function Select-DesignFiles {
     #         （同じなら更新日時の古いもの）。New-DocumentRegister.ps1 と同じく、版数を除いたパスが同じものを同じ文書とみなす
     #       - ツールの出力: ツールが書き出したブック（Get-ToolOutputKind）
     #       - 書き換える前のファイル: 指定したフォルダの下の、印のファイル（Add-BackupMarker）のあるフォルダの中（指定したフォルダ自体は読む）
+    #       - 古い形式の Word 文書（.doc）: -IncludeWord のとき
     #     Exclude: 読まないファイル・フォルダ（そのツールの -OutXlsx など。知らせない）。Extensions: 読む拡張子（Search-Excel.ps1 と同じ）
     #     戻り値: @{ Paths = Search-Excel の -Path に渡すパス; Files = @(@{ Path; Name; Relative }); RelativeOf = パス → 指定したフォルダからの相対パス;
     #               Skipped = @(@{ Kind; Note }); Reported = 知らせたもの（種類|Note） }（ファイルは見つけた順）
@@ -2250,7 +2251,8 @@ function Select-DesignFiles {
                 $found = @($item)
             }
             foreach ($f in $found) {
-                if ($exts -notcontains $f.Extension.ToLowerInvariant() -or $f.Name.StartsWith('~$')) { continue }
+                $oldWord = $IncludeWord -and $f.Extension -eq '.doc'
+                if ((-not $oldWord -and $exts -notcontains $f.Extension.ToLowerInvariant()) -or $f.Name.StartsWith('~$')) { continue }
                 if (@($excluded | Where-Object { [string]::Equals($f.FullName, $_, [System.StringComparison]::OrdinalIgnoreCase) -or $f.FullName.StartsWith($_ + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) { continue }
                 if (-not $seen.Add($f.FullName)) { continue }
                 $rel = $f.FullName
@@ -2259,6 +2261,7 @@ function Select-DesignFiles {
                 $backup = $null
                 if ($item.PSIsContainer) { $backup = Get-BackupFolderOf $f.FullName $root $markerOf }
                 if ($backup) { $skipped.Add([pscustomobject]@{ Kind = '書き換える前のファイル'; Note = $backup }); continue }
+                if ($oldWord) { $skipped.Add([pscustomobject]@{ Kind = '古い形式の Word'; Note = $rel }); continue }
                 $output = Get-ToolOutputKind $f.FullName
                 if ($output) { $skipped.Add([pscustomobject]@{ Kind = 'ツールの出力'; Note = ('{0}（{1}）' -f $rel, $output) }); continue }
                 $entries.Add([pscustomobject]@{ Path = $f.FullName; Name = $f.Name; Relative = $rel; Modified = $f.LastWriteTimeUtc; Key = (Get-VersionlessName $f.FullName); Version = (Get-PathNameVersion $f.FullName) })
@@ -2401,6 +2404,7 @@ function Write-DesignSkipWarning {
             '古い版' { Write-Warning ('古い版 {0} 件は読みませんでした（{1}。版数の大きいファイルだけを読みます）' -f $g.Count, $shown) }
             'ツールの出力' { Write-Warning ('ツールが書き出したファイル {0} 件は、設計書ではないので読みませんでした（{1}。下書きを直して設計書にしたものなど、読ませるときは、Excel の［ファイル］→［情報］→［プロパティ］→［詳細プロパティ］の［ユーザー設定］で「{2}」を削除してください）' -f $g.Count, $shown, $script:OutputMarkerName) }
             '書き換える前のファイル' { Write-Warning ('書き換える前のファイルを残したフォルダの {0} 件は読みませんでした（{1}。印のファイル「{2}」のあるフォルダ）' -f $g.Count, $shown, $script:BackupMarkerName) }
+            '古い形式の Word' { Write-Warning ('古い形式（.doc）は扱えないため、読んでいない文書が {0} 件あります（{1}。Word で .docx に保存し直すと扱えます）' -f $g.Count, $shown) }
             '雛形' { Write-Warning ('雛形（差し込み欄のまま）のシート・ブック {0} 件は読みませんでした（{1}）' -f $g.Count, $shown) }
         }
     }
@@ -3420,10 +3424,14 @@ function Get-FolderFile {
 }
 
 function Write-OldFormatNotice {
-    #     古い形式（.xls・.xlsb）のために扱わなかったファイルを、1 つの警告で知らせる（検索では見つかるので、黙って飛ばすと直し漏れになる）
+    #     古い形式（.xls・.xlsb。-Word なら .doc）のために扱わなかったファイルを、1 つの警告で知らせる（黙って飛ばすと、探し漏れ・直し漏れになる）
     #     $Files: フルパス → 表示する名前、$Undone: 「置換していない」のように、していないこと
-    param([hashtable] $Files, [string] $Undone)
+    param([hashtable] $Files, [string] $Undone, [switch] $Word)
     if ($Files.Count -eq 0) { return }
+    if ($Word) {
+        Write-Warning ('古い形式（.doc）は扱えないため、{0}文書が {1} 件あります: {2}。Word で .docx に保存し直すと扱えます' -f $Undone, $Files.Count, (Join-FileName $Files.Values))
+        return
+    }
     Write-Warning ('古い形式（.xls・.xlsb）は扱えないため、{0}ファイルが {1} 件あります: {2}。Excel で .xlsx に保存し直すと扱えます' -f $Undone, $Files.Count, (Join-FileName $Files.Values))
 }
 
@@ -5127,6 +5135,18 @@ function Get-WordTextBoxes {
     foreach ($box in $Doc.SelectNodes('//w:txbxContent[not(ancestor::mc:Fallback)]', $Nsm)) {
         $n++
         [pscustomobject]@{ Name = ('テキストボックス {0}' -f $n); Text = (Get-WordTextBoxText $box $Nsm); Node = $box }
+    }
+}
+
+function Get-WordGraphics {
+    #     文書の中のグラフと SmartArt（互換用の写し mc:Fallback は除く）。Name は「グラフ n」「SmartArt n」、Node は a:graphic
+    param($Doc)
+    $count = @{ 'グラフ' = 0; 'SmartArt' = 0 }
+    foreach ($data in $Doc.SelectNodes("//*[local-name()='graphicData'][*[local-name()='chart' or local-name()='relIds']][not(ancestor::*[local-name()='Fallback'])]")) {
+        $kind = 'グラフ'
+        if ($data.SelectSingleNode("*[local-name()='relIds']")) { $kind = 'SmartArt' }
+        $count[$kind]++
+        [pscustomobject]@{ Name = ('{0} {1}' -f $kind, $count[$kind]); Node = $data.ParentNode }
     }
 }
 

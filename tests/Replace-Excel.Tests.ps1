@@ -588,6 +588,11 @@ Test-Case 'Replace-Excel: Word の文書は置換していないことを、名�
     Assert-Match (@(& $warn (Join-Path $dir '運用手順.docx')) -join '') '（1 件）: 運用手順\.docx。' 'Word だけを指定したとき'
     Assert-Equal 0 @(& $warn (Join-Path $dir '設計書.xlsx')).Count '無ければ何も言わない'
 
+    # 古い形式（.doc）は、-IncludeWord を付けても置換できない
+    $old = New-TestDir
+    [System.IO.File]::WriteAllBytes((Join-Path $old '古い.doc'), [byte[]](0xD0, 0xCF, 0x11, 0xE0))
+    Assert-Match @(& $tool 'x' 'y' $old -IncludeWord -WhatIf 6>$null 3>&1 | ForEach-Object { [string]$_ })[0] '（\.doc）は扱えないため、置換していない文書が 1 件あります: 古い\.doc。Word で \.docx に'
+
     # 多いときは 10 件と残りの件数
     $many = New-TestDir
     foreach ($i in 1..12) { New-WordDoc (Join-Path $many ('手順{0:00}.docx' -f $i)) @('x') }
@@ -741,4 +746,32 @@ Test-Case 'Replace-Excel: Word の対象は -Target と部分の名前で絞り�
     # パスワード付きの文書
     [System.IO.File]::WriteAllBytes($path, [byte[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1))
     Assert-Equal 'スキップ' @(& (Join-Path $script:ToolsDir 'Replace-Excel.ps1') '受注' '販売' $path -IncludeWord -Force 6>$null 3>$null)[0].Result
+}
+
+Test-Case 'Replace-Excel: Word の文書の中のグラフ（表示している系列名・項目名も）・SmartArt の文字も置換し、元の表に残ることを知らせる' {
+    $dir = New-TestDir
+    $path = Join-Path $dir '基本設計書.docx'
+    New-ChartWordDoc $path
+    $csv = Join-Path $dir 'list.csv'
+    [System.IO.File]::WriteAllText($csv, "置換前,置換後`n売上の,販売の`n金額（千円）,金額（百万円）`n見込み,予測`n受付,受領`n審査（2 日以内）,審査（3 日以内）`n利益,損益`n東京支店,東京本店`n実績,実際`n777,888`n", (New-Object System.Text.UTF8Encoding($true)))
+    $all = @(& $ReplaceExcel -ListPath $csv -Path $path -IncludeWord -Force 6>$null 3>&1)
+    $warned = @($all | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+    Assert-Equal 1 $warned.Count
+    Assert-Match ([string]$warned[0]) '系列名・項目名（グラフ 1、グラフ 2）も置換しますが、グラフの元の表は変えません'
+    Assert-Equal @(
+        '本文!段落 1|段落|売上の説明 → 販売の説明',
+        '本文!グラフ 1|図形|東京支店 → 東京本店', '本文!グラフ 1|図形|実績 → 実際', '本文!グラフ 1|図形|売上の推移 → 販売の推移', '本文!グラフ 1|図形|金額↵（千円） → 金額↵（百万円）', '本文!グラフ 1|図形|4月は見込み → 4月は予測',
+        '本文!SmartArt 1|図形|受付 → 受領', '本文!SmartArt 1|図形|審査↵（2 日以内） → 審査↵（3 日以内）',
+        '本文!グラフ 2|図形|実績 → 実際', '本文!グラフ 2|図形|利益の増減 → 損益の増減') @($all | Where-Object { $_.Location } | ForEach-Object { '{0}|{1}|{2} → {3}' -f $_.Location, $_.Kind, $_.Before, $_.After })
+    Assert-WellFormed $path
+    $texts = @(& (Join-Path $script:ToolsDir 'Search-Excel.ps1') '.' $path -IncludeWord -Target Shape 6>$null | ForEach-Object { $_.Text })
+    Assert-Equal @('販売の推移↵目標↵東京本店↵実際↵月↵金額↵（百万円）↵4月は予測', '受領↵審査↵（3 日以内）↵承認', '損益の増減↵実際') $texts
+    $chart = Read-PartText $path 'word/charts/chart1.xml'
+    Assert-Equal 2 ([regex]::Matches($chart, '東京本店').Count) '系列ごとの写しも全部変える'
+    Assert-Match $chart '<c:v>777</c:v>' '数値は変えない'
+    Assert-Match (Read-PartText $path 'word/diagrams/drawing1.xml') '受領.*3 日以内' '表示用の写し'
+
+    # 元の表に関係のない文字だけなら知らせない。-Target で外せる
+    Assert-Equal 0 @(& $ReplaceExcel '目標' '計画' $path -IncludeWord -Force 6>$null 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }).Count
+    Assert-Equal 0 @(& $ReplaceExcel '計画' '目標' $path -IncludeWord -Force -Target Value 6>$null).Count
 }

@@ -3164,11 +3164,13 @@ function Test-CompareOutputBook {
 }
 
 $script:SkippedOutputs = New-Object System.Collections.Generic.List[string]
+$script:OldWord = @{}   # 古い形式（.doc）のため比べない文書（旧と新で同じ名前なら 1 つ）
 function Get-ExcelFiles {
     param([string] $Dir)
     $map = [ordered]@{}
     $root = (Resolve-Path -LiteralPath $Dir).ProviderPath.TrimEnd('\', '/')
     foreach ($f in (Get-ChildItem -LiteralPath $root -File -Recurse:(-not $NoRecurse) | Sort-Object FullName)) {
+        if ($f.Extension -eq '.doc' -and -not $f.Name.StartsWith('~$')) { $script:OldWord[$f.FullName.Substring($root.Length).TrimStart('\', '/')] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
         if (@('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx') -notcontains $f.Extension.ToLowerInvariant()) { continue }
         if ($f.Name.StartsWith('~$')) { continue }
         if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
@@ -3352,6 +3354,7 @@ else {
     $newItem = $r.New
 }
 
+Write-OldFormatNotice $script:OldWord '比べていない' -Word
 if ($script:SkippedOutputs.Count -gt 0) {
     $skipped = @($script:SkippedOutputs | Select-Object -Unique)
     $names = @($skipped | Select-Object -First 5)

@@ -658,3 +658,30 @@ Test-Case 'Search-Excel: Get-Help でヘルプが表示される' {
     Assert-Match $h.Synopsis 'grep'
     Assert-True (@($h.examples.example).Count -ge 4) '使用例'
 }
+
+Test-Case 'Search-Excel: Word の文書の中のグラフ（表示している系列名・項目名も）・SmartArt の文字も、図形として探す' {
+    $path = Join-Path (New-TestDir) '基本設計書.docx'
+    New-ChartWordDoc $path
+    $show = { param($Pattern, $More = @{}) @(& $SearchExcel $Pattern $path -IncludeWord @More 6>$null | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Location, $_.Kind, $_.Name, $_.Text }) }
+    $chart = '本文!グラフ 1|図形|グラフ 1|売上の推移↵目標↵東京支店↵実績↵月↵金額↵（千円）↵4月は見込み'
+    foreach ($p in '推移', '^月$', '金額（千円）', '見込み', '目標', '東京支店') { Assert-Equal @($chart) (& $show $p) "グラフ: $p" }
+    Assert-Equal 0 (& $show '777').Count '数値は探さない'
+    Assert-Equal @('本文!SmartArt 1|図形|SmartArt 1|受付↵審査↵（2 日以内）↵承認') (& $show '審査（2 日以内）')
+    $chartEx = '本文!グラフ 2|図形|グラフ 2|利益の増減↵実績'
+    Assert-Equal @($chartEx) (& $show '利益') '新しい種類のグラフ。互換用の写しは数えない'
+    Assert-Equal @($chart, $chartEx) (& $show '実績') '表を参照する系列名'
+    Assert-Equal @('本文!段落 1|段落||売上の説明') (& $show '売上' @{ Target = 'Value' })
+}
+
+Test-Case 'Search-Excel: -IncludeWord のとき、古い形式の Word 文書（.doc）は探していないことを、名前と一緒に知らせる' {
+    $dir = New-TestDir
+    New-WordDoc (Join-Path $dir '新しい.docx') @('受注')
+    New-Item -ItemType Directory -Path (Join-Path $dir '下') | Out-Null
+    foreach ($n in '下/古い.doc', '~$古い.doc') { [System.IO.File]::WriteAllBytes((Join-Path $dir $n), [byte[]](0xD0, 0xCF, 0x11, 0xE0)) }
+    $warn = { param($Path, $More) @(& $SearchExcel -Pattern '受注' -Path $Path @More 6>$null 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { ConvertTo-Slash ([string]$_) }) }
+    $said = @(& $warn $dir @{ IncludeWord = $true })
+    Assert-Equal 1 $said.Count
+    Assert-Match $said[0] '（\.doc）は扱えないため、探していない文書が 1 件あります: 下/古い\.doc。Word で \.docx に'
+    Assert-Match @(& $warn (Join-Path $dir '下/古い.doc') @{ IncludeWord = $true })[0] '古い\.doc' '.doc だけを指定したとき'
+    Assert-Equal 0 @(& $warn $dir @{ NoExcel = $true } | Where-Object { $_ -match '\.doc' }).Count 'Word を探さないときは言わない'
+}

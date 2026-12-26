@@ -355,6 +355,41 @@ function New-ChartSearchBook {
     Edit-ZipText $Path 'xl/_rels/workbook.xml.rels' { param($x) $x.Replace('</Relationships>', (& $rel 'rIdChartSheet' "$relNs/chartsheet" 'chartsheets/sheet1.xml') + '</Relationships>') }
 }
 
+function New-ChartWordDoc {
+    #     グラフ・SmartArt・新しい種類のグラフ（New-ChartSearchBook と同じ中身）が本文にある Word 文書（テスト用）。
+    #     グラフには、表を参照する項目名（東京支店。系列ごとに同じもの）と数値も付ける
+    param([string] $Path)
+    $book = Join-Path (New-TestDir) 'グラフ.xlsx'
+    New-ChartSearchBook $book
+    $parts = @{}
+    $fs = [System.IO.File]::OpenRead($book)
+    try {
+        $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Read)
+        foreach ($name in 'charts/chart1.xml', 'charts/_rels/chart1.xml.rels', 'charts/chartEx1.xml', 'drawings/drawing9.xml', 'diagrams/data1.xml', 'diagrams/drawing1.xml') {
+            $sr = New-Object System.IO.StreamReader($zip.GetEntry("xl/$name").Open())
+            $parts["word/$name"] = $sr.ReadToEnd(); $sr.Dispose()
+        }
+        $zip.Dispose()
+    }
+    finally { $fs.Dispose() }
+    $parts['word/charts/chart1.xml'] = $parts['word/charts/chart1.xml'].Replace('</c:ser>', '<c:cat><c:strRef><c:f>S!$A$2</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>東京支店</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>S!$B$2</c:f><c:numCache><c:pt idx="0"><c:v>777</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>')
+    $rel = { param([string] $Id, [string] $Type, [string] $Target) '<Relationship Id="{0}" Type="{1}" Target="{2}"/>' -f $Id, $Type, $Target }
+    $relNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $parts['word/_rels/document.xml.rels'] = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + (& $rel 'rIdCh' "$relNs/chart" 'charts/chart1.xml') + (& $rel 'rIdDm' "$relNs/diagramData" 'diagrams/data1.xml') +
+        (& $rel 'rIdDr' 'http://schemas.microsoft.com/office/2007/relationships/diagramDrawing' 'diagrams/drawing1.xml') + (& $rel 'rIdCx' 'http://schemas.microsoft.com/office/2014/relationships/chartEx' 'charts/chartEx1.xml') + '</Relationships>'
+
+    New-WordDoc $Path @('売上の説明', '@1', '@2', '@3')
+    Set-TestZipParts $Path $parts
+    Edit-ZipText $Path 'word/document.xml' {
+        param($x)
+        $draw = { param([string] $Data) '<w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="' + $relNs + '">' + $Data + '</a:graphic></wp:inline></w:drawing>' }
+        $chart = & $draw '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rIdCh"/></a:graphicData>'
+        $smart = & $draw '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rIdDm" r:lo="rIdLo" r:qs="rIdQs" r:cs="rIdCs"/></a:graphicData>'
+        $ex = '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:cx1="http://schemas.microsoft.com/office/drawing/2015/9/8/chartex" Requires="cx1">' + (& $draw '<a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chart xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" r:id="rIdCx"/></a:graphicData>') + '</mc:Choice><mc:Fallback>' + $chart + '</mc:Fallback></mc:AlternateContent>'
+        $x.Replace('<w:t xml:space="preserve">@1</w:t>', $chart).Replace('<w:t xml:space="preserve">@2</w:t>', $smart).Replace('<w:t xml:space="preserve">@3</w:t>', $ex)
+    }
+}
+
 function Add-TestDrawing {
     #     ブックの Sheet 番目のシートに図形・画像を置く（テスト用）。Items の要素（列・行は 0 から数える）:
     #       @{ Kind = 'pic'; Name; Png（$script:TestPng のキー）; From = @(列, 行); To = @(列, 行); Descr（代替テキスト。省略可） }

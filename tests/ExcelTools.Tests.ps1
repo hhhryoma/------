@@ -412,6 +412,37 @@ Test-Case 'ExcelTools: Select-DesignHits は、ID の欄が差し込み欄のま
     Assert-Match $text 'sub[\\/]画面設計書_雛形\.xlsx（ブックのすべてのシート。画面ID が \{\{画面ID\}\}）' 'ファイルの名前は指定したフォルダからの相対パス'
 }
 
+Test-Case 'ExcelTools: Word を読むツールは、古い形式（.doc）のために扱わなかった文書を、名前と一緒に 1 回だけ知らせる' {
+    $dir = New-TestDir
+    foreach ($side in '旧', '新') {
+        New-Item -ItemType Directory -Path (Join-Path $dir "$side/下") | Out-Null
+        New-WordDoc (Join-Path $dir "$side/新しい.docx") @('画面ID SCR001 の受注一覧')
+        foreach ($n in '古い.doc', '下/大きい.DOC', '~$古い.doc', '資料.dat') { [System.IO.File]::WriteAllText((Join-Path $dir "$side/$n"), 'x') }
+    }
+    $new = Join-Path $dir '新'
+    $runs = [ordered]@{
+        'Search-Excel.ps1'           = @{ Pattern = '受注'; Path = $new; IncludeWord = $true }
+        'Replace-Excel.ps1'          = @{ Pattern = '受注'; Replacement = '販売'; Path = $new; IncludeWord = $true; WhatIf = $true }
+        'Test-ExcelTerms.ps1'        = @{ Path = $new; IncludeWord = $true }
+        'New-GlossaryDraft.ps1'      = @{ Path = $new; IncludeWord = $true }
+        'Test-ExcelDeliverable.ps1'  = @{ Path = $new }
+        'Export-ExcelToMarkdown.ps1' = @{ Path = $new }
+        'Export-ActionItems.ps1'     = @{ Path = $new }
+        'Compare-Excel.ps1'          = @{ Old = (Join-Path $dir '旧'); New = $new }
+    }
+    foreach ($tool in $runs.Keys) {
+        $options = $runs[$tool]
+        $said = @(& (Join-Path $script:ToolsDir $tool) @options 6>$null 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { ConvertTo-Slash ([string]$_) } | Where-Object { $_ -match '（\.doc）' })
+        Assert-Equal 1 $said.Count $tool
+        Assert-Match $said[0] '文書が 2 件あります' $tool
+        Assert-Match $said[0] '古い\.doc' $tool
+        Assert-Match $said[0] '大きい\.DOC' $tool
+        Assert-NotMatch $said[0] '~\$|資料' $tool
+    }
+    # Word を読まないとき（-IncludeWord を付けない用語集の下書き）は言わない
+    Assert-NotMatch ((@(& (Join-Path $script:ToolsDir 'New-GlossaryDraft.ps1') -Path $new 6>$null 3>&1) | ForEach-Object { [string]$_ }) -join "`n") '\.doc'
+}
+
 Test-Case 'ExcelTools: 置換・表示を整える・版を上げる・見積書の検算は、古い形式（.xls・.xlsb）のために扱わなかったファイルを知らせる' {
     $dir = New-TestDir
     New-Item -ItemType Directory -Path (Join-Path $dir '下') | Out-Null
