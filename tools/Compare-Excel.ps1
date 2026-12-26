@@ -1979,6 +1979,27 @@ function Sort-SheetDiff {
     for ($i = 0; $i -lt $count; $i++) { $script:Diffs[$From + $i] = $sorted[$i].Diff }
 }
 
+function Get-FileDigest {
+    #     ファイルの中身を表す短い文字列（SHA256）。読めなければ $null。Excel で開いている最中のファイルも読めるよう、共有モードで開く
+    param([string] $Path)
+    $fs = $null
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        return [Convert]::ToBase64String($sha.ComputeHash($fs))
+    }
+    catch { return $null }
+    finally { if ($fs) { $fs.Dispose() }; $sha.Dispose() }
+}
+
+function Test-SameContent {
+    #     2 つのファイル（Path・Length）が、1 バイトも違わないか。読めなければ $false
+    param($A, $B)
+    if ($A.Length -ne $B.Length) { return $false }
+    $digest = Get-FileDigest $A.Path
+    return $digest -and $digest -ceq (Get-FileDigest $B.Path)
+}
+
 function Test-SameFile {
     #     2 つの Excel ブック・Word 文書の中身が、1 バイトも違わないか（違わなければ、読まなくても差分は無い）。
     #     開けないもの（壊れている・パスワードで保護されている・.xls など）は $false にして、いつもどおり読んで確かめる
@@ -1988,15 +2009,8 @@ function Test-SameFile {
         $pkg = Open-ZipPackage $NewPath
         try { if (-not ($pkg.Entries.ContainsKey('xl/workbook.xml') -or $pkg.Entries.ContainsKey('word/document.xml'))) { return $false } }
         finally { $pkg.Zip.Dispose() }
-        # Excel で開いている最中のファイルも読めるよう、共有モードで開く
-        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
-        $hashes = foreach ($p in $OldPath, $NewPath) {
-            $fs = New-Object System.IO.FileStream($p, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
-            $sha = [System.Security.Cryptography.SHA256]::Create()
-            try { [Convert]::ToBase64String($sha.ComputeHash($fs)) }
-            finally { $fs.Dispose(); $sha.Dispose() }
-        }
-        return $hashes[0] -ceq $hashes[1]
+        $digest = Get-FileDigest $OldPath
+        return $digest -and $digest -ceq (Get-FileDigest $NewPath)
     }
     catch { return $false }
 }
@@ -3183,7 +3197,8 @@ function Get-ExcelFiles {
 }
 
 function Get-UnreadPair {
-    #     フォルダどうしで、中身を読めない文書（PowerPoint・PDF など）のうち、旧と新で違うもの（バイト単位）と片方にしかないもの。同じものは知らせなくてよい
+    #     フォルダどうしで、中身を読めない文書（PowerPoint・PDF など）のうち、旧と新で違うもの（バイト単位）と片方にしかないもの。同じものは知らせなくてよい。
+    #     片方にしかないものどうしが 1 バイトも違わなければ、名前か場所だけが変わったものとする（OldName）
     param([string] $OldDir, [string] $NewDir)
     $sides = @(foreach ($dir in @($OldDir, $NewDir)) {
             $map = @{}
@@ -3195,15 +3210,164 @@ function Get-UnreadPair {
             }
             $map
         })
+    $renamed = @{}
+    $onlyNew = @($sides[1].Keys | Where-Object { -not $sides[0].ContainsKey($_) } | Sort-Object)
+    foreach ($k in @($sides[0].Keys | Where-Object { -not $sides[1].ContainsKey($_) } | Sort-Object)) {
+        $o = $sides[0][$k]
+        foreach ($x in $onlyNew) {
+            $n = $sides[1][$x]
+            if ($renamed.ContainsKey($x) -or [System.IO.Path]::GetExtension($k) -ne [System.IO.Path]::GetExtension($x) -or -not (Test-SameContent $o $n)) { continue }
+            $renamed[$x] = $k
+            [pscustomobject]@{ Relative = $n.Relative; Old = $o.Path; New = $n.Path; Change = ''; OldName = $o.Relative }
+            break
+        }
+    }
     foreach ($k in @(@($sides[0].Keys) + @($sides[1].Keys) | Sort-Object -Unique)) {
+        if ($renamed.ContainsKey($k) -or $renamed.ContainsValue($k)) { continue }
         $o = $sides[0][$k]; $n = $sides[1][$k]
         if ($o -and $n) {
-            if ($o.Length -eq $n.Length -and (Get-FileHash -LiteralPath $o.Path).Hash -eq (Get-FileHash -LiteralPath $n.Path).Hash) { continue }
+            if (Test-SameContent $o $n) { continue }
             [pscustomobject]@{ Relative = $n.Relative; Old = $o.Path; New = $n.Path; Change = '変更' }
         }
         elseif ($n) { [pscustomobject]@{ Relative = $n.Relative; Old = $null; New = $n.Path; Change = '追加' } }
         else { [pscustomobject]@{ Relative = $o.Relative; Old = $o.Path; New = $null; Change = '削除' } }
     }
+}
+
+function Get-TextGrams {
+    #     文字を Size 文字ずつに区切った集まり（「受注一覧」の 3 文字ずつは「受注一」「注一覧」）。似ている度合いを、文字の一部が変わっても測れるように
+    param([string[]] $Texts, [int] $Size)
+    $set = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($t in $Texts) {
+        if ($t.Length -le $Size) { if ($t) { [void]$set.Add($t) }; continue }
+        for ($i = $t.Length - $Size; $i -ge 0; $i--) { [void]$set.Add($t.Substring($i, $Size)) }
+    }
+    return , $set
+}
+
+function Get-GramSimilarity {
+    #     2 つの集まり（Get-TextGrams）の似ている度合い（0〜1）
+    param($A, $B)
+    if ($A.Count + $B.Count -eq 0) { return 0.0 }
+    $common = New-Object 'System.Collections.Generic.HashSet[string]' (, $A)
+    $common.IntersectWith($B)
+    return 2.0 * $common.Count / ($A.Count + $B.Count)
+}
+
+function Get-FileGrams {
+    #     ブックのセルの文字・Word の本文の文字の集まり（Get-TextGrams）。読めないもの（.xls・パスワード付きなど）と、文字の少ないものは $null
+    param([string] $Path)
+    $isWord = Test-WordPath $Path
+    if (-not $isWord -and $Path -notmatch '\.xl[st][xm]$') { return $null }
+    $texts = New-Object System.Collections.Generic.List[string]
+    try {
+        $pkg = Open-ZipPackage $Path
+        try {
+            $parts = @('xl/sharedStrings.xml')
+            if ($isWord) { $parts = @('word/document.xml') }
+            # 文字をシートの中に直接書いたブック
+            elseif (-not (Get-PackageEntry -Package $pkg -PartName $parts[0])) { $parts = @($pkg.Entries.Keys | Where-Object { $_ -like 'xl/worksheets/*.xml' } | Sort-Object) }
+            # 大きいファイルは、初めのほうの文字で見分ける
+            $left = 60000; $steps = 300000
+            foreach ($part in $parts) {
+                $reader = New-PartXmlReader -Package $pkg -PartName $part
+                if ($null -eq $reader) { continue }
+                try {
+                    $text = ''
+                    $advance = $true
+                    while ($left -gt 0 -and $steps -gt 0) {
+                        $steps--
+                        if ($advance -and -not $reader.Read()) { break }
+                        $advance = $true
+                        $name = $reader.LocalName
+                        if ($reader.NodeType -eq [System.Xml.XmlNodeType]::Element) {
+                            if ($name -ceq 't') { $text += $reader.ReadElementContentAsString(); $advance = $false }
+                            elseif ($name -ceq 'rPh') { $reader.Skip(); $advance = $false }   # ふりがな
+                        }
+                        elseif ($reader.NodeType -eq [System.Xml.XmlNodeType]::EndElement -and ($name -ceq 'si' -or $name -ceq 'is' -or $name -ceq 'p')) {
+                            $text = $text.Trim()
+                            # 番号や日付だけの文字は、どの文書にもあるので数えない
+                            if ($text.Length -gt 1 -and $text -notmatch '^[\d./:,\- ]+$') { $texts.Add($text); $left -= $text.Length }
+                            $text = ''
+                        }
+                    }
+                }
+                finally { $reader.Dispose() }
+            }
+        }
+        finally { $pkg.Zip.Dispose() }
+    }
+    catch { return $null }
+    $grams = Get-TextGrams $texts.ToArray() 3
+    if ($grams.Count -lt 30) { return $null }
+    return , $grams
+}
+
+function Find-RenamedFile {
+    #     片方にしかないファイルどうしで、中身がよく似ているものを、名前か場所が変わった同じファイルとみなす。返り値: @{ Old; New }（Entry）の並び。
+    #     同じひな形から作っただけの別の設計書は、似ている度合いが 0.75 に届かない（詳細設計サンプルの画面設計書どうしで 0.65 まで）。
+    #     名前の中の ID（SCR001 など）が違えば別の設計書のことが多いので、ほとんど同じ（0.9 以上）ものだけにする。
+    #     中身を読めないファイルと文字の少ないファイル（画像だけのブックなど）は、1 バイトも違わないものだけ
+    param([object[]] $OldEntries, [object[]] $NewEntries)
+    if ($OldEntries.Count -eq 0 -or $NewEntries.Count -eq 0) { return }
+    $done = 0
+    $files = foreach ($e in $OldEntries + $NewEntries) {
+        Write-Progress -Activity '名前の変わったファイルを探しています' -Status $e.Relative -PercentComplete ([int](100 * $done++ / ($OldEntries.Count + $NewEntries.Count)))
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($e.Relative).ToLowerInvariant()
+        [pscustomobject]@{
+            Entry = $e; Path = $e.Path; Length = [System.IO.FileInfo]::new($e.Path).Length; IsWord = (Test-WordPath $e.Path); Grams = (Get-FileGrams $e.Path)
+            FileName = [System.IO.Path]::GetFileName($e.Relative).ToLowerInvariant(); Name = (Get-TextGrams $name 2); Folder = (Get-TextGrams ([System.IO.Path]::GetDirectoryName($e.Relative)) 2)
+            Ids = @([regex]::Matches($name, '[a-z]{2,}[-_]?\d{2,}') | ForEach-Object { $_.Value }) -join ' '
+        }
+    }
+    $files = @($files)
+    $used = @{}
+    # 同じ名前のもの（フォルダだけが変わったもの）を先に組にし、残ったものを総当たりで比べる
+    foreach ($sameName in $true, $false) {
+        $news = @{}   # ファイル名（$sameName でなければ '*'）→ 新のファイル
+        for ($j = $OldEntries.Count; $j -lt $files.Count; $j++) {
+            if ($used.ContainsKey($j)) { continue }
+            $key = $(if ($sameName) { $files[$j].FileName } else { '*' })
+            if (-not $news.ContainsKey($key)) { $news[$key] = New-Object System.Collections.Generic.List[int] }
+            $news[$key].Add($j)
+        }
+        $found = New-Object System.Collections.Generic.List[object]
+        for ($i = 0; $i -lt $OldEntries.Count; $i++) {
+            $o = $files[$i]
+            $key = $(if ($sameName) { $o.FileName } else { '*' })
+            if ($used.ContainsKey($i) -or -not $news.ContainsKey($key)) { continue }
+            if (-not $sameName) { Write-Progress -Activity '名前の変わったファイルを探しています' -Status $o.Entry.Relative -PercentComplete ([int](100 * $i / $OldEntries.Count)) }
+            foreach ($j in $news[$key]) {
+                $n = $files[$j]
+                if ($o.IsWord -ne $n.IsWord) { continue }
+                $similarity = 0.0
+                $least = $(if ($o.Ids -and $n.Ids -and $o.Ids -ne $n.Ids) { 0.9 } else { 0.75 })
+                if ($null -ne $o.Grams -and $null -ne $n.Grams) {
+                    # 大きさが違いすぎるものは、重なりを数えなくても届かない
+                    if (2.0 * [math]::Min($o.Grams.Count, $n.Grams.Count) / ($o.Grams.Count + $n.Grams.Count) -lt $least) { continue }
+                    $similarity = Get-GramSimilarity $o.Grams $n.Grams
+                }
+                elseif (Test-SameContent $o $n) { $similarity = 1.0 }
+                if ($similarity -lt $least) { continue }
+                # 中身がほとんど同じもの（ひな形のままのファイルなど）がいくつもあれば、名前、フォルダの順に近いほうを選ぶ
+                $score = $similarity + 0.1 * (Get-GramSimilarity $o.Name $n.Name) + 0.01 * (Get-GramSimilarity $o.Folder $n.Folder)
+                $found.Add([pscustomobject]@{ Old = $o.Entry; New = $n.Entry; Score = $score; OldNo = $i; NewNo = $j })
+            }
+        }
+        foreach ($c in ($found | Sort-Object @{ e = 'Score'; Descending = $true }, OldNo, NewNo)) {
+            if ($used.ContainsKey($c.OldNo) -or $used.ContainsKey($c.NewNo)) { continue }
+            $used[$c.OldNo] = $true; $used[$c.NewNo] = $true
+            $c
+        }
+    }
+    Write-Progress -Activity '名前の変わったファイルを探しています' -Completed
+}
+
+function Get-PathChange {
+    #     相対パスの違い: ファイルの名前が違えば「名前変更」、フォルダだけが違えば「移動」
+    param([string] $OldName, [string] $NewName)
+    if ([string]::Equals([System.IO.Path]::GetFileName($OldName), [System.IO.Path]::GetFileName($NewName), [System.StringComparison]::OrdinalIgnoreCase)) { return '移動' }
+    return '名前変更'
 }
 
 function Remove-OldVersions {
@@ -3274,6 +3438,7 @@ if (Test-ToolWorker $toolPath) { Invoke-ToolWorker $readPair; return }
 $pairs = New-Object System.Collections.Generic.List[object]
 function Add-ComparePairs {
     #     比べる組（旧・新のファイル）を $pairs に足す。フォルダどうしなら、同じ相対パスと、版数だけが違う名前のファイルを組にする。
+    #     残ったファイルで中身がよく似ているもの（名前か場所が変わったもの）も組にする（OldName に旧の相対パス）。
     #     Label を指定すると、ファイル名の後ろに「（v1.0 → v1.1）」のように付ける（-Versions）。Name は付ける前の名前（印を付けた写しの名前に使う）
     param([string] $OldPath, [string] $NewPath, [string] $Label)
     if (-not (Test-Path -LiteralPath $OldPath)) { throw "見つかりません: $OldPath" }
@@ -3313,11 +3478,19 @@ function Add-ComparePairs {
         foreach ($v in $byVersionless.Values) {
             if ($v.Old.Count -eq 1 -and $v.New.Count -eq 1) { $renamedOld[$v.Old[0]] = $v.New[0]; $renamedNew[$v.New[0]] = $v.Old[0] }
         }
+        # まだ残っているファイルは、中身がよく似ていれば、名前か場所が変わったものとして対応付ける
+        $oldNames = @{}
+        $restOld = @($oldFiles.Keys | Where-Object { -not $newFiles.Contains($_) -and -not $renamedOld.ContainsKey($_) } | ForEach-Object { $oldFiles[$_] })
+        $restNew = @($newFiles.Keys | Where-Object { -not $oldFiles.Contains($_) -and -not $renamedNew.ContainsKey($_) } | ForEach-Object { $newFiles[$_] })
+        foreach ($m in @(Find-RenamedFile $restOld $restNew)) {
+            $o = $m.Old.Relative.ToLowerInvariant(); $n = $m.New.Relative.ToLowerInvariant()
+            $renamedOld[$o] = $n; $renamedNew[$n] = $o; $oldNames[$n] = $m.Old.Relative
+        }
         foreach ($k in $newFiles.Keys) {
             $o = $null
             if ($oldFiles.Contains($k)) { $o = $oldFiles[$k].Path }
             elseif ($renamedNew.ContainsKey($k)) { $o = $oldFiles[$renamedNew[$k]].Path }
-            $pairs.Add([pscustomobject]@{ Relative = $newFiles[$k].Relative + $suffix; Name = $newFiles[$k].Relative; Label = $Label; Old = $o; New = $newFiles[$k].Path })
+            $pairs.Add([pscustomobject]@{ Relative = $newFiles[$k].Relative + $suffix; Name = $newFiles[$k].Relative; Label = $Label; Old = $o; New = $newFiles[$k].Path; OldName = $oldNames[$k] })
         }
         foreach ($k in $oldFiles.Keys) {
             if (-not $newFiles.Contains($k) -and -not $renamedOld.ContainsKey($k)) { $pairs.Add([pscustomobject]@{ Relative = $oldFiles[$k].Relative + $suffix; Name = $oldFiles[$k].Relative; Label = $Label; Old = $oldFiles[$k].Path; New = $null }) }
@@ -3333,7 +3506,7 @@ function Add-ComparePairs {
         }
         # 中身を読めない文書（PowerPoint・PDF など）は、違いのあるものだけを「未比較」として出す（「差分 0 件」を「変わっていない」と読まれないように）
         foreach ($u in (Get-UnreadPair $oldItem.FullName $newItem.FullName)) {
-            $pairs.Add([pscustomobject]@{ Relative = $u.Relative + $suffix; Name = $u.Relative; Label = $Label; Old = $u.Old; New = $u.New; Unread = $u.Change })
+            $pairs.Add([pscustomobject]@{ Relative = $u.Relative + $suffix; Name = $u.Relative; Label = $Label; Old = $u.Old; New = $u.New; Unread = $u.Change; OldName = $u.OldName })
         }
     }
     else {
@@ -3399,7 +3572,8 @@ $summary = New-Object System.Collections.Generic.List[object]
 $index = 0
 $markedCount = 0
 $overwritten = New-Object System.Collections.Generic.List[string]   # 版情報のほかに違いの無い版の組（-Versions）
-$items = @($pairs | Where-Object { -not $_.Stale -and -not $_.Unread -and $_.Old -and $_.New } | ForEach-Object {
+# 中身を読めない文書で、名前か場所だけが変わったもの（1 バイトも違わない）は、比べる組に入れない
+$items = @($pairs | Where-Object { -not $_.Stale -and $null -eq $_.Unread -and $_.Old -and $_.New } | ForEach-Object {
         @{ File = $_.Relative; Old = $_.Old; New = $_.New; Length = [math]::Max([System.IO.FileInfo]::new($_.Old).Length, [System.IO.FileInfo]::new($_.New).Length) }
     })
 $workOptions = @{ Old = '-'; New = '-'; NoExcel = $true }
@@ -3417,10 +3591,19 @@ foreach ($p in $pairs) {
     $script:CurrentOldPath = $p.Old
     $before = $script:Diffs.Count
     $state = ''
+    $named = 0   # 名前か場所が変わったことの差分の数
     try {
+        if ($p.OldName) {
+            $state = Get-PathChange $p.OldName $p.Name
+            $word = $(if ($state -eq '移動') { 'ファイルの場所を変更' } else { 'ファイル名を変更' })
+            Add-Diff '' $null $null 'ファイル' $state $p.OldName $p.Name -DetailText ('{0}: {1} → {2}' -f $word, $p.OldName, $p.Name)
+            $named = 1
+            if ($OutHistory) { $script:HistoryDrafts.Add([pscustomobject]@{ File = $p.Relative; Section = '全体'; Description = ('{0}（旧: {1}）' -f $word, $p.OldName); Location = '' }) }
+        }
         # 同じフォルダに新しい版のある古い版は比べない（Remove-OldVersions）
         if ($p.Stale) { $state = '古い版' }
         elseif ($p.Unread) { $state = '未比較' }
+        elseif ($null -ne $p.Unread) { }   # 中身を読めない文書で、名前か場所だけが変わったもの
         elseif (-not $p.Old) {
             Add-Diff '' $null $null 'ファイル' '追加' $null $p.Relative; $state = '追加'
             if ($OutHistory) { $script:HistoryDrafts.Add([pscustomobject]@{ File = $p.Relative; Section = '全体'; Description = '新規作成'; Location = '' }) }
@@ -3432,7 +3615,8 @@ foreach ($p in $pairs) {
             $itemIndex++
             Add-PairResult $result
             if ($result.Error) { throw $result.Error }
-            if ($script:Diffs.Count -eq $before) { $state = '同じ' } else { $state = '差分あり' }
+            if ($script:Diffs.Count -gt $before + $named) { $state = '差分あり' }
+            elseif (-not $named) { $state = '同じ' }
             # 版を続けて比べたとき（-Versions）、版数の違う 2 つの版が、版情報（表紙の版数・改訂履歴など。-Ignore で外したものも）のほかに違わなければ、
             # 前の版のファイルを直してから版を上げた（前の版が新しい内容で上書きされた）疑いがある
             $oldVersion = Get-NameVersion ([System.IO.Path]::GetFileName($p.Old))
@@ -3563,6 +3747,8 @@ if ($tagged.Count -gt 0) { $line += '（うち ' + ($tagged -join '・') + '）'
 $dropped = @(@('表記', '表記のみ'), @('版情報', '版情報') | ForEach-Object { if ($script:IgnoredCounts[$_[0]] -gt 0) { '{0} {1} 件' -f $_[1], $script:IgnoredCounts[$_[0]] } })
 if ($dropped.Count -gt 0) { $line += ' / 除いた差分: ' + ($dropped -join '・') }
 Write-Host $line
+$moved = @($pairs | Where-Object { $_.OldName })
+if ($moved.Count -gt 0) { Write-Host ('名前か場所が変わったとみなして、前のファイルと比べました（{0} 件）: {1}' -f $moved.Count, (Join-FileName @($moved | ForEach-Object { '{0} → {1}' -f $_.OldName, $_.Name }))) }
 if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 if ($OutHtml) { Write-Host "差分を見る HTML を保存しました（ブラウザーで開きます）: $OutHtml" }
 if ($markedCount -gt 0) { Write-Host ("差分の印を付けた写しを保存しました: {0}（{1} ファイル）" -f $OutMarkedDir, $markedCount) }
@@ -3592,6 +3778,7 @@ if ($OutHistory) {
 #     Word（.docx / .docm）は、本文の段落と表の行を文書の順に 1 つのシート「本文」の行として読み、同じ方法で比べます（書式・図・コメントは比べません）。
 #
 #     フォルダどうしを指定すると、同じ相対パスのファイルを比べ、片方にしかないファイルは追加・削除として出力します。
+#     片方にしかないファイルどうしで中身がよく似ていれば、名前か場所が変わった同じファイルとみなして中身を比べ、「名前変更」「移動」も出力します。
 #     中身を読めない文書（PowerPoint・PDF など）は比べず、旧と新で違うもの・片方にしかないものがあれば「未比較」として知らせます。
 #     版数だけが違う名前のファイル（_v1.0 と _v1.1、第1.0版 と 第1.1版 など）は、1 対 1 なら同じファイルとして比べます。
 #     結果は 1 差分 1 行のオブジェクトで出力し、-OutXlsx で該当セルへのリンク付きの一覧に保存できます。
@@ -3606,6 +3793,7 @@ if ($OutHistory) {
 # .PARAMETER New
 #     比較先（変更後）のファイルまたはフォルダ。
 #     フォルダどうしでは、同じ相対パスのファイルと、版数（_v1.0・第1.0版 など）だけが違う名前のファイルを比べます。
+#     名前や場所の変わったファイルは、中身がよく似ていれば前のファイルと比べます。
 #     同じフォルダに同じ文書の版が複数あれば（版を上げたあとに前の版が残った作業中のフォルダなど）、いちばん新しい版を比べ、
 #     古い版は比べずに「古い版」とします。前に比べるフォルダの中へ保存したこのツールの結果（印を付けた写し・差分の一覧）は比べません。
 #

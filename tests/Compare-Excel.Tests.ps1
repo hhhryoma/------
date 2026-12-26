@@ -469,6 +469,59 @@ Test-Case 'Compare-Excel: フォルダどうしでは、版数だけが違う名
     Assert-Equal @('DD03_テーブル定義書_v1.1.xlsx|Data|受注番号（ORDER_NO）: 桁数を 10 → 12 に変更', 'DD04_コード定義書_v1.0.xlsx|全体|新規作成') @(Import-Csv -LiteralPath $csv -Encoding UTF8 | ForEach-Object { '{0}|{1}|{2}' -f $_.'ファイル', $_.'改訂箇所', $_.'改訂内容' })
 }
 
+Test-Case 'Compare-Excel: フォルダどうしで、名前や場所の変わったファイルは、中身の似ているものどうしを比べる（別の設計書は組にしない）' {
+    $dir = New-TestDir
+    $old = Join-Path $dir 'v1'; $new = Join-Path $dir 'v2'
+    $null = New-Item -ItemType Directory -Path $old, $new, (Join-Path $new '一覧')
+    $header = @('論理名', '物理名', '型', '桁数', '備考')
+    $orders = { param($Word, $Size) @(@("${Word}番号", 'ORDER_NO', 'CHAR', $Size, "${Word}を特定する番号"), @("${Word}日", 'ORDER_DATE', 'DATE', '', "${Word}を受け付けた日付"), @('顧客コード', 'CUSTOMER_CD', 'CHAR', '8', '顧客マスタに登録されたコード'), @('納品先住所', 'DELIVERY_ADDRESS', 'VARCHAR', '200', '出荷指示に印字する住所')) }
+    $stocks = @(@('倉庫コード', 'WAREHOUSE_CD', 'CHAR', '4', '在庫を保管する倉庫'), @('在庫数量', 'STOCK_QUANTITY', 'NUMBER', '9', '引き当て前の数量'), @('棚番', 'SHELF_NO', 'CHAR', '6', '棚卸しで使う棚の番号'))
+    New-TableBook (Join-Path $old 'TBL001_受注.xlsx') $header (& $orders '受注' '10')
+    New-TableBook (Join-Path $new 'TBL001_販売.xlsx') $header (& $orders '販売' '12')                    # 名前と中身
+    New-TableBook (Join-Path $old 'TBL002_在庫.xlsx') $header $stocks
+    Copy-Item -LiteralPath (Join-Path $old 'TBL002_在庫.xlsx') -Destination (Join-Path $new '一覧')       # 場所だけ
+    New-TableBook (Join-Path $old 'TBL003_請求.xlsx') $header @(@('請求番号', 'BILLING_NO', 'CHAR', '10', '請求書に印字する番号'), @('締め日', 'CLOSING_DATE', 'DATE', '', '月末に締める日付'))
+    New-TableBook (Join-Path $new 'TBL009_社員.xlsx') $header @(@('社員番号', 'EMPLOYEE_NO', 'CHAR', '7', '人事システムの番号'), @('所属部署', 'DEPARTMENT', 'VARCHAR', '40', '兼務の部署は含めない'))
+    New-WordDoc (Join-Path $old '手順書.docx') @('受注の登録手順', '一覧画面で新規登録のボタンを押し、顧客コードと納品先住所を入力します。', '登録のボタンを押すと、出荷指示を作成します。')
+    New-WordDoc (Join-Path $new '操作手順.docx') @('受注の登録手順', '一覧画面で新規登録のボタンを押し、顧客コードと納品先住所を入力します。', '保存のボタンを押すと、出荷指示を作成します。')
+    [System.IO.File]::WriteAllText((Join-Path $old '説明.pdf'), 'pdf の中身'); [System.IO.File]::WriteAllText((Join-Path $new '説明書.pdf'), 'pdf の中身')
+    $out = Join-Path $dir '結果.xlsx'; $html = Join-Path $dir 'diff.html'; $csv = Join-Path $dir 'history.csv'
+    $text = Get-HostText { $script:d = @(& $CompareExcel -Old $old -New $new -OutXlsx $out -OutHtml $html -OutHistory $csv) }
+    $moved = '一覧{0}TBL002_在庫.xlsx' -f [System.IO.Path]::DirectorySeparatorChar
+    $files = @($script:d | Where-Object Kind -eq 'ファイル' | ForEach-Object { '{0}|{1}|{2}' -f $_.Change, $_.Old, $_.New } | Sort-Object)
+    Assert-Equal @(@('削除|TBL003_請求.xlsx|', '追加||TBL009_社員.xlsx', '名前変更|TBL001_受注.xlsx|TBL001_販売.xlsx', '名前変更|手順書.docx|操作手順.docx', '名前変更|説明.pdf|説明書.pdf', "移動|TBL002_在庫.xlsx|$moved") | Sort-Object) $files
+    $size = @($script:d | Where-Object { $_.File -eq 'TBL001_販売.xlsx' -and $_.Old -eq '10' })
+    Assert-Equal '値|変更|12' (($size | ForEach-Object { '{0}|{1}|{2}' -f $_.Kind, $_.Change, $_.New }) -join ',') '名前が変わっても、中のセルの違いが出る'
+    Assert-Equal '本文!A3' (@($script:d | Where-Object { $_.File -eq '操作手順.docx' -and $_.Kind -eq '値' } | ForEach-Object Location) -join ',')
+    foreach ($part in '6 ファイル: ', '差分あり 2', '名前変更 1', '移動 1', '追加 1', '削除 1') { Assert-Match $text $part }
+    Assert-Match $text '名前か場所が変わったとみなして、前のファイルと比べました（4 件）: '
+    $summary = Read-XlsxSheet -Path $out -Index 2
+    $state = @{}
+    foreach ($r in 2..$summary.Rows.Count) { $state[$summary.Rows[$r]['A']] = $summary.Rows[$r]['B'] }
+    Assert-Equal '差分あり|移動|名前変更|削除|追加' (@('TBL001_販売.xlsx', $moved, '説明書.pdf', 'TBL003_請求.xlsx', 'TBL009_社員.xlsx' | ForEach-Object { $state[$_] }) -join '|')
+    $data = [regex]::Match([System.IO.File]::ReadAllText($html), 'var DATA = (\{.*?\});\r?\n').Groups[1].Value | ConvertFrom-Json
+    $file = @($data.files | Where-Object { $_.name -eq 'TBL001_販売.xlsx' })[0]
+    Assert-Equal '差分あり|1|ファイル名を変更: TBL001_受注.xlsx → TBL001_販売.xlsx' ('{0}|{1}|{2}' -f $file.state, @($file.sheets).Count, $file.diffs[0].d)
+    $drafts = @(Import-Csv -LiteralPath $csv -Encoding UTF8 | Where-Object { $_.'改訂箇所' -eq '全体' } | ForEach-Object { '{0}|{1}' -f $_.'ファイル', $_.'改訂内容' })
+    Assert-True ($drafts -contains 'TBL001_販売.xlsx|ファイル名を変更（旧: TBL001_受注.xlsx）') ($drafts -join ' / ')
+    Assert-True ($drafts -contains "$moved|ファイルの場所を変更（旧: TBL002_在庫.xlsx）") ($drafts -join ' / ')
+}
+
+Test-Case 'Compare-Excel: 名前の中の ID が違うファイルは、中身がほとんど同じときだけ組にする。同じ中身がいくつもあれば、名前の近いものを組にする' {
+    $dir = New-TestDir
+    $header = @('項目名', '項目ID', '必須', '説明')
+    $rows = { param($Last) @(@('受注番号', 'orderNo', '○', '一覧で選んだ受注の番号を表示する'), @('顧客名', 'customerName', '○', '顧客マスタから取得した名称を表示する'), @('合計金額', 'totalAmount', '', '明細の金額を合計して表示する'), $Last) }
+    foreach ($v in 'v1', 'v2') { $null = New-Item -ItemType Directory -Path (Join-Path $dir $v) }
+    New-TableBook (Join-Path $dir 'v1/SCR001_受注詳細.xlsx') $header (& $rows @('備考', 'remarks', '', '納品のときの注意を入力する'))
+    New-TableBook (Join-Path $dir 'v2/SCR002_受注取消.xlsx') $header (& $rows @('取消理由', 'cancelReason', '○', '取り消す理由を選ぶ'))
+    foreach ($n in '甲', '乙') {
+        New-TableBook (Join-Path $dir "v1/ひな形_$n.xlsx") $header (& $rows @('空', 'blank', '', 'ひな形のまま'))
+        New-TableBook (Join-Path $dir "v2/新しいひな形_$n.xlsx") $header (& $rows @('空', 'blank', '', 'ひな形のまま'))
+    }
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2') }
+    Assert-Equal @(@('削除|SCR001_受注詳細.xlsx|', '追加||SCR002_受注取消.xlsx', '名前変更|ひな形_甲.xlsx|新しいひな形_甲.xlsx', '名前変更|ひな形_乙.xlsx|新しいひな形_乙.xlsx') | Sort-Object) @($d | ForEach-Object { '{0}|{1}|{2}' -f $_.Change, $_.Old, $_.New } | Sort-Object)
+}
+
 Test-Case 'Compare-Excel: フォルダに同じ文書の版が複数あれば、いちばん新しい版と比べ、古い版は比べない（版を上げたあとの作業中のフォルダ）' {
     # 納品した v1.0 と、v1.0 のファイルを直してから版を上げた作業中のフォルダ（v1.0 は新しい内容のまま残っている）
     $dir = New-TestDir

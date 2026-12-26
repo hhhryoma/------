@@ -108,6 +108,8 @@ $fileScreens = $null   # ファイル名から画面を探すときの、設計�
 foreach ($d in $diffs) {
     # 書式の変更と、改訂履歴のシート・版数・改訂日などの欄の変更（Compare-Excel の版情報）は、テストに関係しない
     if ($d.Kind -eq '書式' -or $d.Tag -eq '版情報') { continue }
+    # 置き場所のフォルダだけの変更も関係しない（名前の変更は、画面の名前が変わったことがあるので、画面の変更として扱う）
+    if ($d.Kind -eq 'ファイル' -and $d.Change -eq '移動') { continue }
     # 削除したセル・行・シート・ファイルは旧のブック、それ以外は新のブック（ファイルの追加・削除は、片方のパスが空）
     $deleted = $d.Change -eq '削除'
     $sheet = $(if ($deleted) { $d.OldSheet } else { $d.Sheet })
@@ -180,7 +182,7 @@ function Add-Selection {
 
 foreach ($ch in $changes) {
     # ファイルの追加・削除には場所が無い
-    $reason = ('{0} {1}' -f $ch.File, $ch.Location).TrimEnd() + ('（{0}）{1}を{2}' -f $ch.Kind, $ch.What, $ch.Change)
+    $reason = ('{0} {1}' -f $ch.File, $ch.Location).TrimEnd() + $(if ($ch.Change -eq '名前変更') { '（{0}）の名前を変更' -f $ch.Kind } else { '（{0}）{1}を{2}' -f $ch.Kind, $ch.What, $ch.Change })
     $reason = ($reason -replace '\s+', ' ').Trim()
     $inScreen = $cases
     if ($ch.Screen) {
@@ -251,7 +253,7 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #       高  変更した行の名前（項目名・イベント名・メッセージID・コード区分名・表示名・論理名など）がケースに出てくる
 #       中  画面設計書の変更で、その画面のケース（機能・ファイル名・シート名に画面 ID が出てくる）
 #
-#     画面 ID は画面設計書の「画面ID」の欄の値です（SCR001・SCR-001 など）。設計書のファイルの追加・削除と、
+#     画面 ID は画面設計書の「画面ID」の欄の値です（SCR001・SCR-001 など）。設計書のファイルの追加・削除・名前の変更と、
 #     画像（スクリーンショット）・図形・列・コメントの変更も、その画面の変更として扱います。
 #     表紙・改訂履歴のシートと、作成者・更新日・版数・改訂日などの欄の変更（Compare-Excel の版情報）は除きます。
 #     テストが見つからない変更（テストを足すか、影響が無いことを確かめるもの）も知らせます。

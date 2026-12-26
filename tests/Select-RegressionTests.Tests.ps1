@@ -66,24 +66,27 @@ Test-Case 'Select-RegressionTests: テストが見つからない変更を知ら
     Assert-Match $text 'テストが見つからない変更 2 件: DD02_画面設計書_SCR002_受注登録\.xlsx 画面項目定義!AF9 「支払方法・paymentMethod」の初期値・DD05_メッセージ一覧\.xlsx メッセージ一覧!K9 「E0004」のメッセージ'
 }
 
-Test-Case 'Select-RegressionTests: 設計書のファイルの追加・削除（名前の変更）も、その画面の変更として選び、テストの無い画面を知らせる' {
+Test-Case 'Select-RegressionTests: 設計書のファイルの追加・削除・名前の変更も、その画面の変更として選び、テストの無い画面を知らせる' {
     $dir = New-TestDir
     $old = Join-Path $dir 'v1'; $new = Join-Path $dir 'v2'
     New-Item -ItemType Directory -Path $old, $new | Out-Null
     $items = @(@('1', '受注日', 'orderDate', 'システム日付'), @('2', '支払方法', 'paymentMethod', '銀行振込'))
-    # 名前の変更（受注登録 → 受注入力）は、旧のファイルの削除と新のファイルの追加になる。SCR010 は新しい画面。
+    # 受注登録 → 受注入力は名前の変更、SCR001 は置き場所だけの変更（数えない）。SCR010 は新しい画面、SCR011 は無くなった画面。
     # 補足資料には画面ID の欄が無いので、ファイル名に出てくる画面 ID の画面とみなす
     New-RegressionScreen (Join-Path $old 'DD02_画面設計書_SCR009_受注登録.xlsx') 'SCR009' $items
     New-RegressionScreen (Join-Path $new 'DD02_画面設計書_SCR009_受注入力.xlsx') 'SCR009' $items
-    New-RegressionScreen (Join-Path $new 'DD02_画面設計書_SCR010_受注取消.xlsx') 'SCR010' $items
+    New-RegressionScreen (Join-Path $new 'DD02_画面設計書_SCR010_受注取消.xlsx') 'SCR010' @(@('1', '取消理由', 'cancelReason', '在庫切れ'), @('2', '返金方法', 'refundMethod', '口座振込'), @('3', '承認者', 'approver', 'ログインした人の上長'))
+    New-Item -ItemType Directory -Path (Join-Path $new '一覧') | Out-Null
+    foreach ($p in $old, (Join-Path $new '一覧')) { New-RegressionScreen (Join-Path $p 'DD02_画面設計書_SCR001_受注一覧.xlsx') 'SCR001' @(@('1', '検索条件', 'searchCondition', '前回の条件'), @('2', '並び順', 'sortOrder', '受注番号の降順')) }
+    New-RegressionScreen (Join-Path $old 'DD02_画面設計書_SCR011_帳票出力.xlsx') 'SCR011' @(@('1', '出力形式', 'outputFormat', 'PDF'), @('2', '用紙の大きさ', 'paperSize', 'A4 縦'))
     New-SheetsBook (Join-Path $new 'DD09_補足資料_SCR009.xlsx') ([ordered]@{ '補足' = @(@('No', '説明'), @('1', '支払方法の選び方')) })
     $spec = Join-Path $dir 'UT.xlsx'
     New-RegressionSpec $spec @(@('1', 'SCR009', '正常', '支払方法の初期値を確かめる', '銀行振込が選ばれている', 'OK'), @('2', 'SCR001', '正常', '検索ボタンで検索する', '一覧が表示される', 'OK'))
     $text = Get-HostText { $script:reg = @(& $RegressionTool -Old $old -New $new -TestPath $spec) }
     Assert-Equal @('中|SCR009|1') @($script:reg | ForEach-Object { '{0}|{1}|{2}' -f $_.Priority, $_.Function, $_.Id }) '変更の無い画面（SCR001）のケースは選ばない'
-    Assert-Equal '[中] DD02_画面設計書_SCR009_受注入力.xlsx（ファイル）を追加 ／ [中] DD09_補足資料_SCR009.xlsx（ファイル）を追加 ／ [中] DD02_画面設計書_SCR009_受注登録.xlsx（ファイル）を削除' $script:reg[0].Reason
-    Assert-Match $text '設計書の変更 4 件（差分 4 件。表紙・改訂履歴・作成日などは除く）: 再テストするケース 1 件（高 0・中 1）/ テストケース 2 件'
-    Assert-Match $text 'テストが見つからない変更 1 件: DD02_画面設計書_SCR010_受注取消\.xlsx(\n|$)'
+    Assert-Equal '[中] DD02_画面設計書_SCR009_受注入力.xlsx（ファイル）の名前を変更 ／ [中] DD09_補足資料_SCR009.xlsx（ファイル）を追加' $script:reg[0].Reason
+    Assert-Match $text '設計書の変更 4 件（差分 5 件。表紙・改訂履歴・作成日などは除く）: 再テストするケース 1 件（高 0・中 1）/ テストケース 2 件'
+    Assert-Match $text 'テストが見つからない変更 2 件: DD02_画面設計書_SCR010_受注取消\.xlsx・DD02_画面設計書_SCR011_帳票出力\.xlsx(\n|$)'
 }
 
 Test-Case 'Select-RegressionTests: スクリーンショットの貼り替え（画像）・図形・列の変更も、その画面の変更として選ぶ' {
