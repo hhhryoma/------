@@ -19,6 +19,7 @@ param(
     [string[]] $Target = @('Value', 'Comment', 'Shape', 'HeaderFooter', 'Validation'),
 
     [switch] $IncludeWord,
+    [switch] $IncludeName,
     [switch] $NoRecurse,
     [switch] $SkipHiddenSheets,
 
@@ -703,7 +704,7 @@ function New-ReplaceItem {
     param([string] $Sheet, [string] $Cell, [string] $Kind, [string] $Before, [string] $After, [string] $Name)
     $location = $Sheet
     if ($Cell) { $location = '{0}!{1}' -f $Sheet, $Cell }
-    return [pscustomobject]@{ Sheet = $Sheet; Cell = $Cell; Location = $location; Kind = $Kind; Before = (ConvertTo-OneLine $Before); After = (ConvertTo-OneLine $After); Name = $Name }
+    return [pscustomobject]@{ Sheet = $Sheet; Cell = $Cell; Location = $location; Kind = $Kind; Before = (ConvertTo-OneLine (Expand-Mask $Before -Old)); After = (ConvertTo-OneLine (Expand-Mask $After)); Name = $Name }
 }
 
 # ---------------------------------------------------------------- 図形・グラフ・SmartArt
@@ -868,16 +869,579 @@ function Update-SheetShapes {
 # ---------------------------------------------------------------- 1 ファイルの置換の計画
 
 
+# ---------------------------------------------------------------- シート名・名前の定義と、それを参照するところ
+
+
+$script:FormulaRx = Get-FormulaTokenRx
+$script:LinkTextRx = New-Object System.Text.RegularExpressions.Regex('\b(?:INDIRECT|HYPERLINK)\(', 'IgnoreCase')
+$script:Renames = @{}      # ブックのパス → Get-NameChange の結果（-IncludeName のとき、全部のブックを先に調べておく）
+$script:LinkedBooks = @{}  # リンク先のブックのパス → シート名（無い・読めないブックなら $null）
+$script:RuledNames = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+$script:Masks = New-Object System.Collections.Generic.List[object]
+$script:LinkChanged = $false
+
+function Get-RuledName {
+    #     名前に置換の規則を当てたもの（一致しなければ同じ名前）
+    param([string] $Name)
+    if (-not $script:RuledNames.ContainsKey($Name)) {
+        $res = Invoke-StringReplace $Name
+        $script:RuledNames[$Name] = $(if ($res) { $res[1] } else { $Name })
+    }
+    return $script:RuledNames[$Name]
+}
+
+function Test-SheetIncluded {
+    #     -SkipHiddenSheets・-SheetNamePattern・-SheetNameExclude の条件に合うシートか
+    param([string] $Name, [string] $State)
+    if ($SkipHiddenSheets -and ($State -eq 'hidden' -or $State -eq 'veryHidden')) { return $false }
+    if ($SheetNamePattern -and $Name -notmatch $SheetNamePattern) { return $false }
+    if ($SheetNameExclude -and $Name -match $SheetNameExclude) { return $false }
+    return $true
+}
+
+function Get-SheetNameProblem {
+    #     シートの名前にできない理由（できるなら空）
+    param([string] $Name)
+    if (-not $Name.Trim()) { return '名前が空になる' }
+    if ($Name.Length -gt 31) { return '31 文字を超える' }
+    if ($Name -match '[:\\/?*\[\]\x00-\x1f]') { return 'シート名に使えない文字（: \ / ? * [ ] と改行）が入る' }
+    if ($Name.StartsWith("'") -or $Name.EndsWith("'")) { return "先頭か末尾が ' になる" }
+    if (@('History', '履歴') -contains $Name) { return 'Excel が使う名前になる' }
+    return ''
+}
+
+function Get-DefinedNameProblem {
+    #     名前の定義の名前にできない理由（できるなら空）
+    param([string] $Name)
+    if ($Name.Length -gt 255) { return '255 文字を超える' }
+    if ($Name -notmatch '^[\p{L}_\\][\p{L}\p{M}\p{N}_.\\?]*$') { return '名前に使えない文字が入る' }
+    if ($Name -match '^(?:[A-Za-z]{1,3}\d+|[Rr]\d*(?:[Cc]\d*)?|[Cc]\d*|true|false)$') { return 'セルの番地と区別できない' }
+    return ''
+}
+
+function Get-NameChange {
+    #     ブックのシート名・名前の定義を置換すると、どう変わるかを求める。
+    #     戻り値: Sheets・Names（変わるものだけの 元の名前 → 新しい名前）・All（元のシート名）・Final（置換した後のシート名）・
+    #     Notes（置換できないものの知らせ）・Protected（ブックの構成が保護されているか）
+    param($Package, [System.Xml.XmlDocument] $Workbook)
+
+    $ignoreCase = [System.StringComparer]::OrdinalIgnoreCase
+    $result = [pscustomobject]@{
+        Sheets = New-Object 'System.Collections.Generic.Dictionary[string,string]' $ignoreCase
+        Names = New-Object 'System.Collections.Generic.Dictionary[string,string]' $ignoreCase
+        All = New-Object 'System.Collections.Generic.HashSet[string]' $ignoreCase
+        Final = New-Object 'System.Collections.Generic.HashSet[string]' $ignoreCase
+        Notes = New-Object System.Collections.Generic.List[string]
+        ReadOnly = $false
+    }
+    # 全角・半角や大文字・小文字だけが違う名前は、Excel では同じ名前とみなされることがあるので、同じものとして重なりを調べる
+    $fold = { param([string] $s) $s.Normalize([System.Text.NormalizationForm]::FormKC).ToLowerInvariant() }
+    $lock = $Workbook.SelectSingleNode("//*[local-name()='workbookProtection']")
+    $locked = $lock -and @('1', 'true') -contains $lock.GetAttribute('lockStructure')
+
+    $list = @(foreach ($s in $Workbook.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) {
+            $name = $s.GetAttribute('name')
+            [void]$result.All.Add($name)
+            $new = $name
+            if (Test-SheetIncluded $name $s.GetAttribute('state')) { $new = Get-RuledName $name }
+            $reason = ''
+            if ($new -cne $name) {
+                $reason = Get-SheetNameProblem $new
+                if (-not $reason -and $locked) { $reason = 'ブックの構成が保護されている' }
+                if ($reason) { $result.Notes.Add(('シート名「{0}」（{1}ため）' -f $name, $reason)); $new = $name }
+            }
+            [pscustomobject]@{ Name = $name; New = $new; Included = (Test-SheetIncluded $name $s.GetAttribute('state')) }
+        })
+    # ほかのシートと同じ名前になるものは変えない。戻した名前がまた重なることがあるので、重ならなくなるまで繰り返す
+    do {
+        $again = $false
+        $count = @{}
+        foreach ($x in $list) { $count[(& $fold $x.New)] = 1 + $count[(& $fold $x.New)] }
+        foreach ($x in $list) {
+            if ($x.New -ceq $x.Name -or $count[(& $fold $x.New)] -le 1) { continue }
+            $result.Notes.Add(('シート名「{0}」（ほかのシートと同じ「{1}」になるため）' -f $x.Name, $x.New))
+            $x.New = $x.Name
+            $again = $true
+        }
+    } while ($again)
+    foreach ($x in $list) {
+        [void]$result.Final.Add($x.New)
+        if ($x.New -cne $x.Name) { $result.Sheets[$x.Name] = $x.New }
+    }
+
+    # 名前の定義。同じ名前がシートごとにあれば、全部同じように変わる
+    $names = [ordered]@{}
+    $used = @{}
+    foreach ($n in $Workbook.SelectNodes("//*[local-name()='definedNames']/*[local-name()='definedName']")) {
+        $name = $n.GetAttribute('name')
+        $used[(& $fold $name)] = $true
+        # 印刷範囲など Excel が使う名前・マクロの名前・スライサーの名前（中身が #N/A）は変えない
+        if ($name -like '_xl*' -or $n.InnerText -eq '#N/A' -or @('hidden', 'function', 'vbProcedure', 'xlm', 'macro' | Where-Object { @('1', 'true') -contains $n.GetAttribute($_) }).Count -gt 0) { continue }
+        $scope = 0
+        if ([int]::TryParse($n.GetAttribute('localSheetId'), [ref]$scope)) { if ($scope -ge $list.Count -or -not $list[$scope].Included) { continue } }
+        elseif ($SheetNamePattern) { continue }
+        $names[$name] = Get-RuledName $name
+    }
+    $changing = @($names.Keys | Where-Object { $names[$_] -cne $_ })
+    if ($changing.Count -gt 0) {
+        # テーブルの名前とも重ならないようにする
+        foreach ($key in @($Package.Entries.Keys)) {
+            if ($key -notlike 'xl/tables/*.xml') { continue }
+            $doc = Read-PartXml -Package $Package -PartName $key
+            if ($doc) { $used[(& $fold $doc.DocumentElement.GetAttribute('displayName'))] = $true }
+        }
+    }
+    foreach ($name in $changing) {
+        $new = $names[$name]
+        $reason = Get-DefinedNameProblem $new
+        if (-not $reason -and $used.ContainsKey((& $fold $new)) -and (& $fold $new) -cne (& $fold $name)) { $reason = "ほかと同じ「$new」になる" }
+        if ($reason) { $result.Notes.Add(('名前の定義「{0}」（{1}ため）' -f $name, $reason)); continue }
+        $used[(& $fold $new)] = $true
+        $result.Names[$name] = $new
+    }
+    return $result
+}
+
+function Get-WorkbookPart {
+    #     ブック本体のパーツの名前（通常は xl/workbook.xml）
+    param($Package)
+    foreach ($rel in (Get-PartRelationships -Package $Package -PartName '')) { if ($rel.Kind -eq 'officeDocument') { return $rel.Target } }
+    return 'xl/workbook.xml'
+}
+
+function Get-LinkedBook {
+    #     リンク先のブックのパス。同じ PC・共有フォルダのブックでなければ空
+    param([string] $Target, [string] $Dir)
+    $path = ($Target -replace '#.*$', '')
+    if (-not $path) { return '' }
+    try {
+        if ($path -match '^file:') {
+            # file:///C:\設計書\一覧.xlsx、file:///\\server\share\一覧.xlsx、file://server/share/一覧.xlsx など
+            $path = [uri]::UnescapeDataString($path.Substring(5)).Replace('\', '/').TrimStart('/')
+            if ($path -notmatch '^[A-Za-z]:/') { $path = $(if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { '//' } else { '/' }) + $path }
+        }
+        elseif ($path -match '^[A-Za-z][A-Za-z0-9+.\-]+:') { return '' }   # https: など
+        else { $path = [uri]::UnescapeDataString($path) }
+        if ($path -notmatch '\.xl[st][xm]$') { return '' }
+        $path = $path.Replace('\', [string][System.IO.Path]::DirectorySeparatorChar).Replace('/', [string][System.IO.Path]::DirectorySeparatorChar)
+        # 「\設計書\一覧.xlsx」は、このブックと同じドライブの中
+        if ($path -match '^[\\/](?![\\/])' -and [System.IO.Path]::GetPathRoot($Dir).Length -gt 1) { $path = [System.IO.Path]::GetPathRoot($Dir).TrimEnd('\', '/') + $path }
+        return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($Dir, $path))
+    }
+    catch { return '' }
+}
+
+function Convert-LinkedSheet {
+    #     ほかのブックのシート名を、そのブックで変えた後の名前にする（変わらなければ空）。
+    #     今回いっしょに変えるシートのほか、前に変えてリンクだけが古い名前で残っているもの（そのブックに今の名前のシートが無く、置換した名前のシートがある）も直す
+    param([string] $Target, [string] $Name, [string] $Dir)
+    $new = Get-RuledName $Name
+    if ($new -ceq $Name) { return '' }
+    $path = Get-LinkedBook $Target $Dir
+    if (-not $path) { return '' }
+    $change = $script:Renames[$path]
+    if ($change -and -not $change.ReadOnly) {
+        if ($change.Sheets.ContainsKey($Name)) { return $change.Sheets[$Name] }
+        $final = $change.Final
+    }
+    else {
+        if (-not $script:LinkedBooks.ContainsKey($path)) {
+            $script:LinkedBooks[$path] = $null
+            try {
+                if ([System.IO.File]::Exists($path)) {
+                    $package = Open-ZipPackage -FilePath $path
+                    try {
+                        $doc = Read-PartXml -Package $package -PartName (Get-WorkbookPart $package)
+                        $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+                        foreach ($s in $doc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) { [void]$set.Add($s.GetAttribute('name')) }
+                        $script:LinkedBooks[$path] = $set
+                    }
+                    finally { $package.Zip.Dispose() }
+                }
+            }
+            catch { $script:LinkedBooks[$path] = $null }
+        }
+        $final = $script:LinkedBooks[$path]
+    }
+    if ($null -eq $final -or $final.Contains($Name) -or -not $final.Contains($new)) { return '' }
+    return $new
+}
+
+function ConvertTo-SheetQualifier {
+    #     数式の中のシート名（「一覧!」「'一覧 2'!」）。' が無くてよいとはっきり言える名前のほかは ' で囲む（囲んでも意味は同じ）
+    param([string] $Name, [bool] $Quoted)
+    if (-not $Quoted -and $Name -match '^[A-Za-z_\u3005\u3041-\u3096\u30A1-\u30FA\u30FC\u4E00-\u9FFF][A-Za-z0-9_\u3005\u3041-\u3096\u30A1-\u30FA\u30FC\u4E00-\u9FFF]*$' -and
+        $Name -notmatch '^(?:[A-Za-z]{1,3}\d+|[Rr]\d*(?:[Cc]\d*)?|[Cc]\d*|true|false)$') { return $Name + '!' }
+    return "'" + $Name.Replace("'", "''") + "'!"
+}
+
+function Convert-SheetQualifier {
+    #     数式のシート名（Text。「一覧」や、複数のシートにまたがる「一覧:詳細」）を変えた「名前!」。変わらなければ空
+    param([string] $Text, [bool] $Quoted, $Map)
+    if ($Map.Sheets.ContainsKey($Text)) { return ConvertTo-SheetQualifier $Map.Sheets[$Text] $Quoted }
+    $colon = $Text.IndexOf(':')
+    if ($colon -le 0) { return '' }
+    $a = $Text.Substring(0, $colon); $b = $Text.Substring($colon + 1)
+    if (-not $Map.All.Contains($a)) {
+        # 「A1:一覧!B2」のような、範囲の終わりに付いたシート名
+        if ($Map.Sheets.ContainsKey($b)) { return $a + ':' + (ConvertTo-SheetQualifier $Map.Sheets[$b] $false) }
+        return ''
+    }
+    if (-not $Map.Sheets.ContainsKey($a) -and -not $Map.Sheets.ContainsKey($b)) { return '' }
+    if ($Map.Sheets.ContainsKey($a)) { $a = $Map.Sheets[$a] }
+    if ($Map.Sheets.ContainsKey($b)) { $b = $Map.Sheets[$b] }
+    $x = ConvertTo-SheetQualifier $a $Quoted; $y = ConvertTo-SheetQualifier $b $Quoted
+    if ($x.StartsWith("'") -or $y.StartsWith("'")) { return "'{0}:{1}'!" -f $a.Replace("'", "''"), $b.Replace("'", "''") }
+    return $x.TrimEnd('!') + ':' + $y
+}
+
+function Protect-Name {
+    #     数式の文字を置換するあいだ、名前を印（文書では使わない文字）にしておく。後で Expand-Mask で新しい名前に戻す
+    param([string] $Old, [string] $New, $Map)
+    if (-not $Map.Mask) { return $New }
+    $script:Masks.Add([pscustomobject]@{ Old = $Old; New = $New })
+    $digits = [System.Convert]::ToString($script:Masks.Count - 1, 16)
+    return [string][char]0xFDD0 + (-join @($digits.ToCharArray() | ForEach-Object { [char](0xFDD2 + [System.Convert]::ToInt32([string]$_, 16)) })) + [string][char]0xFDD1
+}
+
+function Expand-Mask {
+    #     Protect-Name の印を、新しい名前（-Old なら元の名前）に戻す。-Xml なら XML の中の文字として書く
+    param([string] $Text, [switch] $Old, [switch] $Xml)
+    if ($script:Masks.Count -eq 0 -or $Text.IndexOf([char]0xFDD0) -lt 0) { return $Text }
+    return [regex]::Replace($Text, '\uFDD0([\uFDD2-\uFDE1]+)\uFDD1', {
+            param($m)
+            $id = [System.Convert]::ToInt32((-join @($m.Groups[1].Value.ToCharArray() | ForEach-Object { ([int]$_ - 0xFDD2).ToString('x') })), 16)
+            $t = $script:Masks[$id].New
+            if ($Old) { $t = $script:Masks[$id].Old }
+            if ($Xml) { $t = ConvertTo-XmlText $t }
+            $t
+        })
+}
+
+function Convert-ReferenceToken {
+    param($Match, [string] $Formula, $Map)
+    $g = $Match.Groups
+    if ($g['t'].Success) {
+        # INDIRECT("一覧!A1")・HYPERLINK("#一覧!A1")・HYPERLINK("[設計書.xlsx]一覧!A1") のような、文字列の中のシート名
+        if (-not $Map.LinkText) { return $Match.Value }
+        $m = [regex]::Match($Match.Value, '^"(?<h>#|\[[^\]"]+\]|[^"#\[\]'']+#)?(?<w>''(?<q>(?:[^'']|'''')+)''|(?<s>[^''!"]+))!')
+        if (-not $m.Success) { return $Match.Value }
+        $quoted = $m.Groups['q'].Success
+        $name = $m.Groups['s'].Value
+        if ($quoted) { $name = $m.Groups['q'].Value.Replace("''", "'") }
+        $name = $name.Replace('""', '"')
+        $head = $m.Groups['h'].Value
+        $book = ''
+        $inner = ''
+        if ($head.Length -gt 1) { $book = $head.TrimEnd('#').Trim('[', ']') }
+        elseif ($quoted -and $name -match '^(.*)\[([^\]]+)\](.*)$') { $book = $Matches[1] + $Matches[2]; $inner = $Matches[1] + '[' + $Matches[2] + ']'; $name = $Matches[3] }
+        if ($book) {
+            if ($Map.Mask) { return $Match.Value }
+            $new = Convert-LinkedSheet $book $name $Map.Dir
+            if (-not $new) { return $Match.Value }
+            $script:LinkChanged = $true
+            $qualifier = ConvertTo-SheetQualifier ($inner + $new) $quoted
+        }
+        else {
+            $qualifier = Convert-SheetQualifier $name $quoted $Map
+            if (-not $qualifier) { return $Match.Value }
+        }
+        return '"' + $head + (Protect-Name ($m.Groups['w'].Value + '!') $qualifier.Replace('"', '""') $Map) + $Match.Value.Substring($m.Length)
+    }
+    $link = ''; $name = ''; $quoted = $false
+    if ($g['q'].Success) {
+        $quoted = $true
+        $name = $g['q'].Value.Substring(1, $g['q'].Length - 2).Replace("''", "'")
+        if ($name -match '^\[(\d+)\](.*)$') { $link = $Matches[1]; $name = $Matches[2] }
+    }
+    elseif ($g['x'].Success) { $link = $g['x'].Value; $name = $g['s'].Value }
+    elseif ($g['s'].Success) { $name = $g['s'].Value }
+    elseif ($g['n'].Success) {
+        $name = $g['n'].Value
+        if (-not $Map.Names.ContainsKey($name)) { return $Match.Value }
+        $end = $Match.Index + $Match.Length
+        $next = ''
+        if ($end -lt $Formula.Length) { $next = $Formula.Substring($end, 1) }
+        # 関数の名前・列の範囲（A:A）は、同じつづりの名前があっても書き換えない
+        if ($next -eq '(' -and -not $Map.Lambdas.ContainsKey($name)) { return $Match.Value }
+        if ($name -match '^[A-Za-z]{1,3}$' -and ($next -eq ':' -or ($Match.Index -gt 0 -and $Formula.Substring($Match.Index - 1, 1) -eq ':'))) { return $Match.Value }
+        return $g['z'].Value + (Protect-Name $name $Map.Names[$name] $Map)
+    }
+    else { return $Match.Value }
+
+    if ($link) {
+        # ほかのブックのシート（[1]一覧!A1）
+        if ($Map.Mask -or -not $name -or -not $Map.Links.ContainsKey($link)) { return $Match.Value }
+        $parts = @($name.Split(':')); $changed = $false
+        for ($i = 0; $i -lt $parts.Count; $i++) {
+            $new = Convert-LinkedSheet $Map.Links[$link] $parts[$i] $Map.Dir
+            if ($new) { $parts[$i] = $new; $changed = $true }
+        }
+        if (-not $changed) { return $Match.Value }
+        $new = $parts -join ':'
+        $qualifier = ConvertTo-SheetQualifier $new ($quoted -or $parts.Count -gt 1)
+        if ($qualifier.StartsWith("'")) { return "'[{0}]{1}'!" -f $link, $new.Replace("'", "''") }
+        return '[{0}]{1}' -f $link, $qualifier
+    }
+    $qualifier = Convert-SheetQualifier $name $quoted $Map
+    if (-not $qualifier) { return $Match.Value }
+    return Protect-Name $Match.Value $qualifier $Map
+}
+
+# 「一覧!売上範囲」のように、シート名を付けた名前
+$script:ScopedNameRx = New-Object System.Text.RegularExpressions.Regex(
+    '"(?:[^"]|"")*"|(?<k>(?:''(?!\[\d)(?:[^'']|'''')+''|(?<![\]\w])[^\s''"!\[\](){},;:=<>+\-*/^&%#$@~|`]+)!)(?<n>[^\s''"!\[\](){},;:=<>+\-*/^&%#$@~|`]+)(?![(!]|[^\s''"!\[\](){},;:=<>+\-*/^&%#$@~|`])')
+
+function Convert-Reference {
+    #     数式の中の、このブックのシート名・名前の定義と、ほかのブックのシート名を、変えた後の名前にする
+    param([string] $Formula, $Map)
+    if (-not $Formula) { return $Formula }
+    if ($Formula.IndexOf('!') -lt 0 -and $Map.Names.Count -eq 0) { return $Formula }
+    if ($Map.Names.Count -gt 0) {
+        $Formula = $script:ScopedNameRx.Replace($Formula, {
+                param($m)
+                if (-not $m.Groups['n'].Success -or -not $Map.Names.ContainsKey($m.Groups['n'].Value)) { return $m.Value }
+                $m.Groups['k'].Value + (Protect-Name $m.Groups['n'].Value $Map.Names[$m.Groups['n'].Value] $Map)
+            })
+    }
+    $Map.LinkText = $script:LinkTextRx.IsMatch($Formula)
+    return $script:FormulaRx.Replace($Formula, { param($m) Convert-ReferenceToken $m $Formula $Map })
+}
+
+function Convert-LinkLocation {
+    #     ハイパーリンクの場所（「一覧!A1」「'一覧 2'!A1」、または名前の定義）。Target があれば、ほかのブックの場所
+    param([string] $Location, $Map, [string] $Target)
+    $m = [regex]::Match($Location, '^(#?)(?:''((?:[^'']|'''')+)''|([^''!]+))!')
+    if (-not $m.Success) {
+        if (-not $Target -and $Map.Names.ContainsKey($Location)) { return $Map.Names[$Location] }
+        return $Location
+    }
+    $quoted = $m.Groups[2].Success
+    $name = $m.Groups[3].Value
+    if ($quoted) { $name = $m.Groups[2].Value.Replace("''", "'") }
+    if ($Target) {
+        $new = Convert-LinkedSheet $Target $name $Map.Dir
+        if (-not $new) { return $Location }
+        $qualifier = ConvertTo-SheetQualifier $new $quoted
+    }
+    else {
+        $qualifier = Convert-SheetQualifier $name $quoted $Map
+        if (-not $qualifier) { return $Location }
+    }
+    return $m.Groups[1].Value + $qualifier + $Location.Substring($m.Length)
+}
+
+function Get-ExternalTarget {
+    #     パーツから外へのリンク（Id → リンク先）
+    param($Package, [string] $PartName)
+    $result = @{}
+    $slash = $PartName.LastIndexOf([char]'/')
+    $name = $PartName.Substring(0, $slash + 1) + '_rels/' + $PartName.Substring($slash + 1) + '.rels'
+    if (-not $Package.Entries.ContainsKey($name.ToLowerInvariant())) { return $result }
+    $doc = Read-PartXml -Package $Package -PartName $name
+    foreach ($r in $doc.SelectNodes("//*[local-name()='Relationship'][@TargetMode='External']")) { $result[$r.GetAttribute('Id')] = $r.GetAttribute('Target') }
+    return $result
+}
+
+function New-ReferenceMap {
+    #     Convert-Reference に渡す、名前の変わり方。Mask なら、変える名前を印にする（Protect-Name）
+    param($Package, [string] $WorkbookPart, [System.Xml.XmlDocument] $Workbook, [string] $Dir, $Sheets, $Names, $All, [switch] $Mask)
+    $links = @{}
+    if (-not $Mask) {
+        $byId = @{}
+        foreach ($rel in (Get-PartRelationships -Package $Package -PartName $WorkbookPart)) { if ($rel.Kind -eq 'externalLink') { $byId[$rel.Id] = $rel.Target } }
+        $no = 0
+        foreach ($r in $Workbook.SelectNodes("//*[local-name()='externalReferences']/*[local-name()='externalReference']")) {
+            $no++
+            $part = $byId[(Get-RelationshipIdAttribute $r)]
+            if (-not $part) { continue }
+            $doc = Read-PartXml -Package $Package -PartName $part
+            if ($null -eq $doc) { continue }
+            $book = $doc.SelectSingleNode("//*[local-name()='externalBook']")
+            if ($null -eq $book) { continue }
+            $target = (Get-ExternalTarget $Package $part)[(Get-RelationshipIdAttribute $book)]
+            if ($target) { $links[[string]$no] = $target }
+        }
+    }
+    $lambdas = @{}
+    foreach ($n in $Workbook.SelectNodes("//*[local-name()='definedNames']/*[local-name()='definedName']")) { if ($n.InnerText -match '^_xlfn\.LAMBDA\(') { $lambdas[$n.GetAttribute('name')] = $true } }
+    return [pscustomobject]@{ Sheets = $Sheets; Names = $Names; All = $All; Links = $links; Lambdas = $lambdas; Dir = $Dir; Mask = [bool]$Mask; LinkText = $false }
+}
+
+function Update-References {
+    #     シート名・名前の定義を変え、それを参照するところ（数式・リンク・グラフ・入力規則・条件付き書式・図形・フォーム・ピボットテーブルの元の表など）を全部直す。
+    #     ほかのブックのシートを参照するところも、そのブックで名前が変わっていれば直す。対象外のシートの参照も、直さないと壊れるので直す。
+    #     返り値: Items（ほかのブックへのリンクを直した箇所）・Count（直した参照の数）・Built（シート名を文字で組み立てる数式のセル）
+    param($Package, [string] $WorkbookPart, [System.Xml.XmlDocument] $Workbook, [string] $FilePath, $Change, $Sheets, [hashtable] $Changes)
+
+    $result = [pscustomobject]@{ Items = (New-Object System.Collections.Generic.List[object]); Count = 0; Built = (New-Object System.Collections.Generic.List[string]) }
+    $map = New-ReferenceMap $Package $WorkbookPart $Workbook ([System.IO.Path]::GetDirectoryName($FilePath)) $Change.Sheets $Change.Names $Change.All
+    $olds = @($Change.Sheets.Keys) + @($Change.Names.Keys)
+    # 元の名前が出てこないパーツは読まない。XML で書き方が変わる文字（& ' など）のある名前なら、全部読んで確かめる
+    $oldRx = $null
+    if ($olds.Count -gt 0 -and @($olds | Where-Object { $_ -notmatch '^[\p{L}\p{N}_ .\-（）()・]+$' }).Count -eq 0) {
+        $oldRx = New-Object System.Text.RegularExpressions.Regex(((@($olds | ForEach-Object { [regex]::Escape($_) }) + '&#') -join '|'), 'IgnoreCase, CultureInvariant')
+    }
+    $owner = @{}   # パーツ → シート名（リンクの場所を知らせるため）
+    foreach ($sh in $Sheets) {
+        $owner[$sh.Part.ToLowerInvariant()] = $sh.Name
+        foreach ($rel in (Get-PartRelationships -Package $Package -PartName $sh.Part)) { if ($rel.Kind -eq 'drawing') { $owner[$rel.Target.ToLowerInvariant()] = $sh.Name } }
+    }
+    $workbookKey = $WorkbookPart.ToLowerInvariant()
+    $formulaPath = "//*[local-name()='f' or local-name()='formula' or local-name()='formula1' or local-name()='formula2' or local-name()='calculatedColumnFormula' or local-name()='totalsRowFormula' or local-name()='definedName'][not(*)]"
+    $attributePath = '//@textlink | //@cellRange | //@fmlaLink | //@fmlaRange | //@fmlaTxbx | //@fmlaGroup | //@fmlaPict | //@linkedCell | //@listFillRange | //@link | ' + "//*[local-name()='cfvo'][@type='formula']/@val"
+
+    foreach ($key in @($Package.Entries.Keys)) {
+        if ($key -notmatch '\.(?:xml|vml|rels)$') { continue }
+        if ($key -match '^(?:\[content_types\]\.xml|_rels/|customxml/|docprops/(?!app\.xml$)|xl/(?:sharedstrings|styles|calcchain|metadata|connections)\.xml$|xl/(?:theme|media|threadedcomments|persons|richdata|model|querytables|diagrams|embeddings)/|xl/comments)') { continue }
+        $text = $Changes[$key]
+        if ($null -eq $text) {
+            $reader = New-Object System.IO.StreamReader($Package.Entries[$key].Open())
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        }
+        $isSheet = $owner.ContainsKey($key) -and $key -notlike 'xl/drawings/*'
+
+        if ($key.EndsWith('.rels')) {
+            # 図形のリンクなど（Target="#一覧!A1"、Target="設計書.xlsx#一覧!A1"）
+            if ($text.IndexOf('#') -lt 0) { continue }
+            $doc = ConvertFrom-XmlStringForEdit $text
+            $edited = $false
+            foreach ($r in @($doc.SelectNodes("//*[local-name()='Relationship']"))) {
+                $target = $r.GetAttribute('Target')
+                $hash = $target.IndexOf('#')
+                if ($hash -lt 0 -or $r.GetAttribute('Type') -notlike '*/hyperlink') { continue }
+                $book = $target.Substring(0, $hash)
+                $old = [uri]::UnescapeDataString($target.Substring($hash + 1))
+                $new = Convert-LinkLocation $old $map $book
+                if ($new -ceq $old) { continue }
+                $r.SetAttribute('Target', $book + '#' + $new.Replace('%', '%25').Replace(' ', '%20'))
+                $edited = $true; $result.Count++
+                if ($book) { $result.Items.Add((New-ReplaceItem ([string]$owner[($key -replace '_rels/|\.rels$', '')]) $null 'リンク' ([uri]::UnescapeDataString($book) + '#' + $old) ([uri]::UnescapeDataString($book) + '#' + $new))) }
+            }
+            if ($edited) { $Changes[$key] = ConvertTo-XmlString $doc }
+            continue
+        }
+        if ($key.EndsWith('.vml')) {
+            # フォームのボタンなどの古い形式の図形。XML として正しくないことがあるため、文字列のまま書き換える
+            $new = [regex]::Replace($text, '<x:(Fmla(?!Macro)\w+)>([^<]*)</x:\1>', {
+                    param($m)
+                    $f = [System.Net.WebUtility]::HtmlDecode($m.Groups[2].Value)
+                    '<x:{0}>{1}</x:{0}>' -f $m.Groups[1].Value, $(if (($n = Convert-Reference $f $map) -cne $f) { ConvertTo-XmlText $n } else { $m.Groups[2].Value })
+                })
+            if ($new -cne $text) { $Changes[$key] = $new; $result.Count++ }
+            continue
+        }
+
+        # ほかのブックのシートを参照するところがあるかもしれないか
+        $linked = ($map.Links.Count -gt 0 -and $text -match '\[\d+\]') -or ($text.IndexOf('.xl', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $text -match 'HYPERLINK\(|INDIRECT\(') -or ($isSheet -and $text -match '\slocation="' -and $text -match '<(?:\w+:)?hyperlink ')
+        $builds = $isSheet -and $Change.Sheets.Count -gt 0 -and $text -match 'INDIRECT\('
+        if ($key -like 'xl/externallinks/*') { $linked = $true }
+        if (-not $linked -and -not $builds -and ($olds.Count -eq 0 -or ($oldRx -and -not $oldRx.IsMatch($text)))) { continue }
+
+        $doc = ConvertFrom-XmlStringForEdit $text
+        $edited = $false
+        if ($key -like 'xl/externallinks/*') {
+            # リンク先のブックのシート名の控え
+            $book = $doc.SelectSingleNode("//*[local-name()='externalBook']")
+            if ($null -eq $book) { continue }
+            $target = (Get-ExternalTarget $Package $key)[(Get-RelationshipIdAttribute $book)]
+            if (-not $target) { continue }
+            foreach ($s in @($book.SelectNodes("*[local-name()='sheetNames']/*[local-name()='sheetName']"))) {
+                $old = $s.GetAttribute('val')
+                $new = Convert-LinkedSheet $target $old $map.Dir
+                if (-not $new) { continue }
+                $s.SetAttribute('val', $new)
+                $edited = $true
+                $file = [uri]::UnescapeDataString(($target -replace '^.*[\\/]', ''))
+                $result.Items.Add((New-ReplaceItem '' $null 'リンク' ('[{0}]{1}' -f $file, $old) ('[{0}]{1}' -f $file, $new)))
+            }
+            if ($edited) { $Changes[$key] = ConvertTo-XmlString $doc }
+            continue
+        }
+        if ($key -eq 'docprops/app.xml') {
+            # ファイルのプロパティにある、シートと名前の一覧
+            foreach ($n in @($doc.SelectNodes("//*[local-name()='TitlesOfParts']//*[local-name()='lpstr']"))) {
+                $old = $n.InnerText
+                if ($Change.Sheets.ContainsKey($old)) { $new = $Change.Sheets[$old] } elseif ($Change.Names.ContainsKey($old)) { $new = $Change.Names[$old] } else { $new = Convert-Reference $old $map }
+                if ($new -cne $old) { $n.InnerText = $new; $edited = $true }
+            }
+            if ($edited) { $Changes[$key] = ConvertTo-XmlString $doc }
+            continue
+        }
+        if ($key -eq $workbookKey) {
+            foreach ($s in @($doc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']"))) {
+                if ($Change.Sheets.ContainsKey($s.GetAttribute('name'))) { $s.SetAttribute('name', $Change.Sheets[$s.GetAttribute('name')]); $edited = $true }
+            }
+            foreach ($n in @($doc.SelectNodes("//*[local-name()='definedNames']/*[local-name()='definedName']"))) {
+                if ($Change.Names.ContainsKey($n.GetAttribute('name'))) { $n.SetAttribute('name', $Change.Names[$n.GetAttribute('name')]); $edited = $true }
+            }
+        }
+        $path = $formulaPath
+        if ($key -like 'xl/charts/*') { $path += " | //*[local-name()='sqref'][not(*)]" }
+        foreach ($n in @($doc.SelectNodes($path))) {
+            $old = $n.InnerText
+            if (-not $old) { continue }
+            $script:LinkChanged = $false
+            $new = Convert-Reference $old $map
+            $cell = ''
+            if ($isSheet -and $n.LocalName -eq 'f' -and $n.ParentNode.LocalName -eq 'c') { $cell = $n.ParentNode.GetAttribute('r') }
+            if ($builds -and $cell -and $script:LinkTextRx.IsMatch($old) -and $old -match '"''?!') { $result.Built.Add(('{0}!{1}' -f $owner[$key], $cell)) }
+            if ($new -ceq $old) { continue }
+            $n.InnerText = $new
+            $edited = $true; $result.Count++
+            if ($script:LinkChanged) { $result.Items.Add((New-ReplaceItem ([string]$owner[$key]) $cell 'リンク' ('=' + $old) ('=' + $new))) }
+        }
+        foreach ($a in @($doc.SelectNodes($attributePath))) {
+            $new = Convert-Reference $a.Value $map
+            if ($new -cne $a.Value) { $a.Value = $new; $edited = $true; $result.Count++ }
+        }
+        # ピボットテーブル・統合の元の表
+        foreach ($e in @($doc.SelectNodes("//*[local-name()='worksheetSource' or local-name()='rangeSet' or local-name()='dataRef']"))) {
+            if (Get-RelationshipIdAttribute $e) { continue }
+            foreach ($pair in @(@('sheet', $Change.Sheets), @('name', $Change.Names))) {
+                $old = $e.GetAttribute($pair[0])
+                if ($old -and $pair[1].ContainsKey($old)) { $e.SetAttribute($pair[0], $pair[1][$old]); $edited = $true; $result.Count++ }
+            }
+        }
+        if ($isSheet) {
+            $targets = $null
+            foreach ($h in @($doc.SelectNodes("//*[local-name()='hyperlinks']/*[local-name()='hyperlink'][@location]"))) {
+                $id = Get-RelationshipIdAttribute $h
+                $target = ''
+                if ($id) {
+                    if ($null -eq $targets) { $targets = Get-ExternalTarget $Package $key }
+                    $target = [string]$targets[$id]
+                    if (-not $target) { continue }
+                }
+                $old = $h.GetAttribute('location')
+                $new = Convert-LinkLocation $old $map $target
+                if ($new -ceq $old) { continue }
+                $h.SetAttribute('location', $new)
+                $edited = $true; $result.Count++
+                if ($target) { $file = [uri]::UnescapeDataString($target); $result.Items.Add((New-ReplaceItem $owner[$key] (($h.GetAttribute('ref') -split ':')[0]) 'リンク' ($file + '#' + $old) ($file + '#' + $new))) }
+            }
+        }
+        if ($edited) { $Changes[$key] = ConvertTo-XmlString $doc }
+    }
+    return $result
+}
+
+# ---------------------------------------------------------------- ブックの置換
+
+
 function Get-ReplacePlan {
     #     ファイルを読み、置換する箇所と、書き換えたパーツの内容を求める（ファイルはまだ書き換えない）
     param([string] $FilePath)
 
     $items = New-Object System.Collections.Generic.List[object]
     $changes = @{}
+    $warnings = New-Object System.Collections.Generic.List[string]
+    $leftNames = New-Object System.Collections.Generic.List[string]   # 置換していないシート名・名前の定義
+    $references = 0
+    $script:Masks.Clear()
     $pkg = Open-ZipPackage -FilePath $FilePath
     try {
-        $wbPart = 'xl/workbook.xml'
-        foreach ($rel in (Get-PartRelationships -Package $pkg -PartName '')) { if ($rel.Kind -eq 'officeDocument') { $wbPart = $rel.Target; break } }
+        $wbPart = Get-WorkbookPart $pkg
         $wbDoc = Read-PartXml -Package $pkg -PartName $wbPart
         if ($null -eq $wbDoc) { throw 'Excel ブックではありません（workbook.xml が見つかりません）' }
         $relById = @{}
@@ -893,11 +1457,7 @@ function Get-ReplacePlan {
             $rel = $relById[(Get-RelationshipIdAttribute $s)]
             if ($null -eq $rel -or ($rel.Kind -ne 'worksheet' -and $rel.Kind -ne 'chartsheet' -and $rel.Kind -notmatch 'macrosheet')) { continue }
             $name = $s.GetAttribute('name')
-            $state = $s.GetAttribute('state')
-            $included = $true
-            if ($SkipHiddenSheets -and ($state -eq 'hidden' -or $state -eq 'veryHidden')) { $included = $false }
-            if ($SheetNamePattern -and $name -notmatch $SheetNamePattern) { $included = $false }
-            if ($SheetNameExclude -and $name -match $SheetNameExclude) { $included = $false }
+            $included = Test-SheetIncluded $name $s.GetAttribute('state')
             $headers = @{}
             $sheetRels = $null
             if ($included) { $sheetRels = Get-PartRelationships -Package $pkg -PartName $rel.Target }
@@ -905,6 +1465,43 @@ function Get-ReplacePlan {
             $sheets.Add([pscustomobject]@{ Name = $name; Part = $rel.Target; Included = $included; Headers = $headers; IsChart = ($rel.Kind -eq 'chartsheet'); Rels = $sheetRels; Text = $null })
         }
         $skippedHeaders = New-Object System.Collections.Generic.List[string]
+
+        # ---- シート名・名前の定義
+        $change = $script:Renames[$FilePath]
+        if (-not $change) { $change = Get-NameChange $pkg $wbDoc }
+        $renames = $IncludeName -and ($change.Sheets.Count + $change.Names.Count) -gt 0
+        if ($IncludeName) {
+            foreach ($n in $change.Notes) { $warnings.Add("置換できません: $n") }
+            foreach ($s in $change.Sheets.Keys) { $items.Add((New-ReplaceItem $s $null 'シート名' $s $change.Sheets[$s])) }
+            foreach ($n in $change.Names.Keys) {
+                $item = New-ReplaceItem '' $null '名前の定義' $n $change.Names[$n] $n
+                $item.Location = $n
+                $items.Add($item)
+            }
+        }
+        else {
+            foreach ($s in $change.Sheets.Keys) { $leftNames.Add($s) }
+            foreach ($n in $change.Names.Keys) { $leftNames.Add($n) }
+        }
+        # 数式の文字を置換するとき、数式の中のシート名・名前は文字として置換しない（実際のシートの名前と合わなくなり、参照が壊れるため）。
+        # シート名を変えないときも、置換した名前のシートがブックに無ければ守る（あれば、参照先を別のシートに変える置換なのでそのまま）
+        $mask = $null
+        if ($wantFormula) {
+            $maskSheets = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            $maskNames = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($s in $change.All) {
+                $ruled = Get-RuledName $s
+                if ($ruled -ceq $s -or (-not $IncludeName -and $change.All.Contains($ruled))) { continue }
+                $maskSheets[$s] = $(if ($IncludeName -and $change.Sheets.ContainsKey($s)) { $change.Sheets[$s] } else { $s })
+            }
+            $allNames = @($wbDoc.SelectNodes("//*[local-name()='definedNames']/*[local-name()='definedName']") | ForEach-Object { $_.GetAttribute('name') })
+            foreach ($n in $allNames) {
+                $ruled = Get-RuledName $n
+                if ($ruled -ceq $n -or (-not $IncludeName -and $allNames -contains $ruled)) { continue }
+                $maskNames[$n] = $(if ($IncludeName -and $change.Names.ContainsKey($n)) { $change.Names[$n] } else { $n })
+            }
+            if ($maskSheets.Count + $maskNames.Count -gt 0) { $mask = New-ReferenceMap $pkg $wbPart $wbDoc '' $maskSheets $maskNames $change.All -Mask }
+        }
 
         # ---- 値（共有文字列）: 置換した文字列を使っているセルを探す
         $repoint = @{}    # シートのパーツ → (セル番地 → 新しい共有文字列の番号)
@@ -957,7 +1554,7 @@ function Get-ReplacePlan {
 
         # ---- シートごと: セル内の文字列・共有文字列の付け替え・数式、コメント、図形
         $formulaChanged = $false
-        $valueChanged = $items.Count -gt 0
+        $valueChanged = @($sstChanged.Values | Where-Object { $_.In.Count -gt 0 }).Count -gt 0
         foreach ($sh in $sheets) {
             if (-not $sh.Included) { continue }
             if ($sh.IsChart) {
@@ -975,6 +1572,12 @@ function Get-ReplacePlan {
                 $doc = Read-PartXmlForEdit -Package $pkg -PartName $sh.Part
                 $map = $repoint[$sh.Part]
                 $edited = $false
+                if ($mask) {
+                    foreach ($f in @($doc.SelectNodes("//*[local-name()='c']/*[local-name()='f'] | //*[local-name()='dataValidation']//*[local-name()='formula1' or local-name()='formula2' or local-name()='f'][not(*)]"))) {
+                        $t = Convert-Reference $f.InnerText $mask
+                        if ($t -cne $f.InnerText) { $f.InnerText = $t }
+                    }
+                }
                 $cells = @()
                 if ($needCells) { $cells = Get-SheetCells $doc }
                 $shared = @{}
@@ -1051,16 +1654,31 @@ function Get-ReplacePlan {
             if ($wantShape) { foreach ($it in (Update-SheetShapes $pkg $rels $sh.Name $changes)) { $items.Add($it) } }
         }
 
+        # ---- シート名・名前の定義を参照するところ（ほかのブックのシートへのリンクも）
+        if ($IncludeName) {
+            $found = Update-References $pkg $wbPart $wbDoc $FilePath $change $sheets $changes
+            foreach ($it in $found.Items) { $items.Add($it) }
+            $references = $found.Count
+            if ($found.Built.Count -gt 0) { $warnings.Add(('シート名を文字で組み立てる数式（INDIRECT など）は直していません。正しく表示されるか確かめてください: {0}' -f (Join-FileName $found.Built))) }
+            if ($renames -and $pkg.Entries.ContainsKey('xl/vbaproject.bin')) { $warnings.Add('マクロの中のシート名・名前は直していません。マクロが動くか確かめてください') }
+            if ($change.Names.Count -gt 0 -and $pkg.Entries.ContainsKey('xl/connections.xml')) { $warnings.Add('外部データの接続（Power Query など）の中の名前は直していません。更新できるか確かめてください') }
+        }
+        foreach ($key in @($changes.Keys)) { $changes[$key] = Expand-Mask $changes[$key] -Xml }
+
         # ---- 数式を変えたとき・数式のあるブックでセルの文字を変えたときは、開いたときに再計算させる。
         #      保存されている計算結果は古く、指定しないと、置換したセルを参照する数式（=表紙!C3 など）が古い文字のまま表示されるため
+        #      シート名を変えたときも同じ（シート名を表示する数式や、シート名を文字で組み立てる数式があるため）
         $recalculate = $formulaChanged
-        if (-not $recalculate -and $valueChanged) {
+        if (-not $recalculate -and ($valueChanged -or $renames)) {
             foreach ($sh in $sheets) { if (-not $sh.IsChart -and (Get-SheetText $pkg $sh) -match '<(\w+:)?f[ />]') { $recalculate = $true; break } }
         }
         if ($recalculate) {
-            $entry = Get-PackageEntry -Package $pkg -PartName $wbPart
-            $sr = New-Object System.IO.StreamReader($entry.Open())
-            try { $wbXml = $sr.ReadToEnd() } finally { $sr.Dispose() }
+            $wbXml = $changes[$wbPart.ToLowerInvariant()]
+            if (-not $wbXml) {
+                $entry = Get-PackageEntry -Package $pkg -PartName $wbPart
+                $sr = New-Object System.IO.StreamReader($entry.Open())
+                try { $wbXml = $sr.ReadToEnd() } finally { $sr.Dispose() }
+            }
             $changes[$wbPart.ToLowerInvariant()] = Set-FullCalcOnLoad $wbXml
         }
     }
@@ -1069,7 +1687,8 @@ function Get-ReplacePlan {
     if ($skippedHeaders.Count -gt 0) {
         Write-Warning ("{0}: テーブルの見出しのセルは、テーブルの列名と一致している必要があるため置換しません: {1}" -f [System.IO.Path]::GetFileName($FilePath), (($skippedHeaders | Select-Object -Unique) -join ', '))
     }
-    return [pscustomobject]@{ Items = $items; Changes = $changes }
+    foreach ($w in $warnings) { Write-Warning ('{0}: {1}' -f [System.IO.Path]::GetFileName($FilePath), $w) }
+    return [pscustomobject]@{ Items = $items; Changes = $changes; Sheets = $change.Sheets; References = $references; LeftNames = $leftNames }
 }
 
 # ---------------------------------------------------------------- Word（.docx / .docm）
@@ -1464,6 +2083,25 @@ $newResult = {
     $r.PSObject.TypeNames.Insert(0, 'ReplaceExcel.Item')
     return $r
 }
+$leftNames = New-Object System.Collections.Generic.List[string]   # 置換していないシート名・名前の定義
+if ($IncludeName) {
+    # ほかのブックからのリンクも直せるように、全部のブックのシート名がどう変わるかを先に調べる（読めないブックは、下で知らせる）
+    foreach ($entry in $files) {
+        if ($entry.IsWord) { continue }
+        try {
+            $package = Open-ZipPackage -FilePath $entry.Info.FullName
+            try {
+                $doc = Read-PartXml -Package $package -PartName (Get-WorkbookPart $package)
+                if ($null -eq $doc) { continue }
+                $change = Get-NameChange $package $doc
+                $change.ReadOnly = $entry.Info.IsReadOnly
+                $script:Renames[$entry.Info.FullName] = $change
+            }
+            finally { $package.Zip.Dispose() }
+        }
+        catch { continue }
+    }
+}
 $index = 0
 $progressWatch = [System.Diagnostics.Stopwatch]::StartNew()   # 進み具合を最後に出してからの時間（表示にも時間がかかるので、0.2 秒おきに出す）
 foreach ($entry in $files) {
@@ -1477,6 +2115,7 @@ foreach ($entry in $files) {
         # 読む前の更新日時と大きさ（書き換える直前に、変わっていないかを確かめる）
         $stamp = Get-FileStamp $entry.Info.FullName
         if ($entry.IsWord) { $plan = Get-WordReplacePlan $entry.Info.FullName } else { $plan = Get-ReplacePlan $entry.Info.FullName }
+        if ($plan.LeftNames) { foreach ($n in $plan.LeftNames) { $leftNames.Add(('{0}（{1}）' -f $n, $entry.Relative)) } }
         if ($plan.Items.Count -eq 0) { continue }
         if ($entry.Info.IsReadOnly) {
             # 確定版などで意図的に読み取り専用にしていることが多いので、書き換えない
@@ -1496,8 +2135,11 @@ foreach ($entry in $files) {
 }
 Write-Progress -Activity '置換する箇所を探しています' -Completed
 
+if ($leftNames.Count -gt 0 -and ($wantValue -or $wantFormula)) { Write-Warning ('シート名・名前の定義にも、置換する文字があります（{0} 件）: {1}。これも置換するときは、-IncludeName（画面では「シートの名前も置き換える」）を付けてください' -f $leftNames.Count, (Join-FileName $leftNames)) }
+
 $total = 0
-foreach ($p in $plans) { $total += $p.Plan.Items.Count }
+$references = 0
+foreach ($p in $plans) { $total += $p.Plan.Items.Count; if ($p.Plan.References) { $references += $p.Plan.References } }
 Write-Host ''
 if ($total -eq 0) {
     Write-Host ("{0} ファイルを調べました。置換する箇所はありません。" -f $files.Count)
@@ -1517,12 +2159,16 @@ foreach ($p in $plans) {
     }
 }
 if ($total -gt $shown) { Write-Host ("  …ほか {0} か所" -f ($total - $shown)) }
+if ($references -gt 0) { Write-Host ('名前を変えるシートなどを参照している数式・リンク・グラフなども直します（{0} か所）。' -f $references) }
 
 $go = $true
 if (-not $WhatIfPreference -and -not $Force) {
     $go = $PSCmdlet.ShouldContinue(('{0} ファイル・{1} か所を置換します。よろしいですか？' -f $plans.Count, $total), '置換の確認')
 }
 
+$newSheets = @{}   # 書き換えたブックのパス → シート名の変わり方（結果のリンク先に使う）
+$notWritten = New-Object System.Collections.Generic.List[string]   # シート名を変えられなかったブック
+$linksWritten = $false
 foreach ($p in $plans) {
     $entry = $p.Entry
     $result = '置換予定'
@@ -1550,11 +2196,17 @@ foreach ($p in $plans) {
             Write-Warning ("{0}: {1}" -f $entry.Relative, $detail)
         }
     }
+    if ($p.Plan.Sheets -and $p.Plan.Sheets.Count -gt 0 -and $IncludeName) {
+        if ($result -eq '置換') { $newSheets[$entry.Info.FullName] = $p.Plan.Sheets } elseif ($result -eq '失敗') { $notWritten.Add($entry.Relative) }
+    }
+    if ($result -eq '置換' -and @($p.Plan.Items | Where-Object { $_.Kind -eq 'リンク' }).Count -gt 0) { $linksWritten = $true }
     foreach ($it in $p.Plan.Items) {
         $r = & $newResult $entry $it $result $detail
         $results.Add($r)
     }
 }
+
+if ($notWritten.Count -gt 0 -and $linksWritten) { Write-Warning ('ほかのブックからのリンクは新しいシート名に直しましたが、次のブックのシート名は変えられませんでした。ブックを閉じてから、もう一度実行してください: {0}' -f (Join-FileName $notWritten)) }
 
 $results
 
@@ -1564,7 +2216,9 @@ if ($OutXlsx) {
         $row = @{ Values = @($r.File, $r.Location, $r.Kind, $r.Result, $r.Before, $r.After, $r.Detail) }
         if ($r.Sheet) {
             $loc = ''
-            if ($r.Cell -and -not (Test-WordPath $r.Path)) { $loc = "'{0}'!{1}" -f $r.Sheet.Replace("'", "''"), $r.Cell }
+            $sheet = $r.Sheet
+            if ($newSheets.ContainsKey($r.Path) -and $newSheets[$r.Path].ContainsKey($sheet)) { $sheet = $newSheets[$r.Path][$sheet] }
+            if ($r.Cell -and -not (Test-WordPath $r.Path)) { $loc = "'{0}'!{1}" -f $sheet.Replace("'", "''"), $r.Cell }
             $row.Link = @{ Column = 1; Path = $r.Path; Location = $loc }
         }
         $rows.Add($row)
@@ -1635,13 +2289,21 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #     既定は Formula 以外のすべて。数式を置換すると、開いたときに再計算されるようにします。
 #     共有数式（コピーした数式）は、写しのセルもそれぞれの位置の数式で置換します。一部のセルだけが変わるときは、
 #     各セルに数式を書いて共有をやめます。入力規則のうち、ほかのシートの範囲を参照するリストや条件の数式は
-#     Formula を指定したときに置換します。ヘッダー・フッターの書式（フォントなど）とページ番号などの項目はそのままです。
+#     Formula を指定したときに置換します。数式の中のシート名・名前の定義は、-IncludeName で実際の名前を変えるときだけ一緒に変えます
+#     （置換した後の名前のシートがブックにあるときは、参照先を変える置換とみなして変えます）。ヘッダー・フッターの書式（フォントなど）とページ番号などの項目はそのままです。
 #     図形・グラフ・SmartArt は、改行をまたぐ文字も置換します（「受注↵管理」の「受注管理」を「販売管理」にすると「販売↵管理」）。
 #
 # .PARAMETER IncludeWord
 #     Word の文書（.docx / .docm）も置換します。Target の Value は本文・表・脚注、HeaderFooter はヘッダー・フッター、
 #     Comment はコメント、Shape はテキストボックス・グラフ・SmartArt です。-SheetNamePattern と -SheetNameExclude は、本文・ヘッダーなどの部分の名前で見ます。
 #     付けないときは、置換していない Word の文書の名前を知らせます。古い形式（.doc）は置換できないので、あれば名前を知らせます。
+#
+# .PARAMETER IncludeName
+#     シート名と名前の定義も置換します。変えた名前を参照している数式・リンク・グラフ・入力規則・条件付き書式・印刷範囲・図形・フォーム・
+#     ピボットテーブルの元の表も直します（置換の対象にしないシートの中も）。一緒に指定したブックや、すでにシート名を変えたブックへのリンクと参照も直します。
+#     シート名にできない名前（31 文字を超える・使えない文字が入る・ほかのシートと同じになる）と、構成を保護したブックのシート名は変えずに知らせます。
+#     INDIRECT などでシート名を文字から組み立てる数式と、マクロの中の名前は直せないので、あれば知らせます。
+#     付けないときは、置換する文字のあるシート名・名前の定義を知らせます。
 #
 # .PARAMETER NoRecurse
 #     フォルダを指定したとき、サブフォルダを見ません。
@@ -1672,6 +2334,10 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #     .\Replace-Excel.ps1 '受注管理システム' '販売管理システム' D:\設計書 -SimpleMatch -IncludeWord -BackupDir D:\置換前
 #
 # .EXAMPLE
+#     # シート名と名前の定義も置換する（参照している数式やリンクも直す）
+#     .\Replace-Excel.ps1 '受注' '販売' D:\設計書 -SimpleMatch -IncludeName -BackupDir D:\置換前
+#
+# .EXAMPLE
 #     # まず -WhatIf で置換する箇所を確かめる
 #     .\Replace-Excel.ps1 '受注管理システム' '販売管理システム' D:\設計書 -SimpleMatch -WhatIf
 #
@@ -1693,5 +2359,5 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #
 # .NOTES
 #     要件: PowerShell 5.1 以降。.xlsx / .xlsm（.xltx / .xltm）が対象で、.xls / .xlsb は置換できません。
-#     シート名、名前の定義、数値・日付のセルは置換しません。改行をまたぐ文字を置換するのは、図形・グラフ・SmartArt だけです（セルでは改行も含めて指定してください）。
+#     数値・日付のセルと、テーブル・ピボットテーブルの名前は置換しません。改行をまたぐ文字を置換するのは、図形・グラフ・SmartArt だけです（セルでは改行も含めて指定してください）。
 #     同じフォルダに ExcelTools.psm1 が必要です。

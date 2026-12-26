@@ -480,7 +480,7 @@ Test-Case 'Replace-Excel・Reset-ExcelView・Test-ExcelDeliverable: 書き換え
 
 Test-Case 'Replace-Excel: ヘルプの注意書き（.NOTES）は、既定で置換するヘッダー・フッターを「置換しません」に挙げず、README と同じく名前の定義を挙げる' {
     $notes = (Get-Help $ReplaceExcel -Full).alertSet.alert.Text -join "`n"
-    Assert-Match $notes 'シート名、名前の定義、数値・日付のセルは置換しません'
+    Assert-Match $notes '数値・日付のセルと、テーブル・ピボットテーブルの名前は置換しません'
     Assert-NotMatch $notes 'ヘッダー[^。]*置換しません'
 }
 
@@ -568,6 +568,182 @@ Test-Case 'Replace-Excel: 数式のあるブックでセルの文字を置換し
     Add-TestDrawing $file @(@{ Kind = 'sp'; Name = '図1'; Text = '受注管理'; From = @(1, 1); To = @(4, 4) })
     Assert-Equal @('図形') @(Invoke-Replace ($a + @{ Path = $file }) | ForEach-Object { $_.Kind })
     Assert-Equal '<calcPr calcId="191029"/>' (& $calc $file) '図形だけを置換したときは変えない'
+}
+
+function Get-ReferenceTexts {
+    #     ブックのシート名・名前の定義・数式・入力規則を、Search-Excel で「種類|場所|文字」の一覧にする
+    param([string] $Path, [string[]] $Target = @('SheetName', 'DefinedName', 'Formula'))
+    return @(& $SearchExcel -Pattern '[\s\S]' -Path ([System.Management.Automation.WildcardPattern]::Escape($Path)) -Target $Target 6>$null 3>$null | ForEach-Object { '{0}|{1}|{2}' -f $_.Kind, $_.Location, $_.Text })
+}
+
+Test-Case 'Replace-Excel: -IncludeName で、シート名と名前の定義を置換し、参照している数式・リンク・グラフ・入力規則・図形・印刷範囲も直す' {
+    $dir = New-TestDir
+    $file = Join-Path $dir 'A.xlsx'
+    Copy-Item -LiteralPath (Join-Path (Copy-Fixture 'merge') 'A.xlsx') -Destination $file
+    $list = Join-Path (New-TestDir) 'list.csv'
+    @('置換前,置換後', '一覧,台帳', '表紙,扉', '税率,消費税率') | Set-Content -LiteralPath $list -Encoding UTF8
+    $before = @(Get-ReferenceTexts $file)
+    $r = Invoke-Replace @{ ListPath = $list; Path = $file; IncludeName = $true; Force = $true }
+    Assert-Equal @('シート名|表紙|表紙 → 扉', 'シート名|一覧 表|一覧 表 → 台帳 表', '名前の定義|税率|税率 → 消費税率') @($r | Select-Object -First 3 | ForEach-Object { '{0}|{1}|{2}' -f $_.Kind, $_.Location, $_.Change })
+    Assert-WellFormed $file
+    # 数式・名前の定義は、名前だけが変わる（数・順番・ほかの文字は同じ）。C3 の "表紙!A1" はただの文字なので変わらない
+    $expected = @($before | ForEach-Object { if ($_ -like '数式|表紙!C3|*') { $_ -replace '^数式.表紙', '数式|扉'; return }; ($_ -replace '一覧 表', '台帳 表' -replace '表紙(?=[|!:]|$)', '扉' -replace '(?<![一-龥])税率', '消費税率') })
+    Assert-Equal $expected @(Get-ReferenceTexts $file)
+    # どのパーツにも、古い名前の参照が残らない
+    foreach ($part in @('xl/workbook.xml', 'xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml', 'xl/charts/chart1.xml', 'xl/drawings/drawing1.xml', 'docProps/app.xml')) {
+        Assert-NotMatch ((Read-PartText $file $part) -replace '"表紙!A1"|<v>[^<]*</v>', '') "(?:表紙|一覧 表)(?:'|&apos;)?!" $part
+    }
+    Assert-Match (Read-PartText $file 'xl/charts/chart1.xml') "'台帳 表'!\`$B\`$2:\`$B\`$4"
+    Assert-Match (Read-PartText $file 'xl/drawings/drawing1.xml') "textlink=`"'台帳 表'!\`$A\`$2`""
+    Assert-Match (Read-PartText $file 'docProps/app.xml') '<vt:lpstr>扉!Print_Area</vt:lpstr>'
+    Assert-Match (Read-PartText $file 'xl/workbook.xml') 'fullCalcOnLoad="1"'
+    Assert-Equal 0 (Invoke-Replace @{ ListPath = $list; Path = $file; IncludeName = $true; Force = $true }).Count '2 回目は何も変わらない'
+}
+
+Test-Case 'Replace-Excel: -IncludeName は、フォーム・ピボットテーブル・図形のリンク・テーブルの計算列・複数のシートにまたがる数式も直し、文字だけのところは変えない' {
+    $file = Join-Path (New-TestDir) 'a.xlsx'
+    New-SheetsBook $file ([ordered]@{ '受注' = @(@('a'), @('1')); '受注 明細' = @(@('b'), @('2')); '参照' = @(@('c'), @('3'), @('4'), @('5'), @('6'), @('7')) })
+    Edit-ZipText $file 'xl/workbook.xml' { param($x) $x -replace '</sheets>', '</sheets><definedNames><definedName name="受注_範囲">受注!$A$1:$A$9</definedName><definedName name="受注_範囲" localSheetId="1">''受注 明細''!$A$1</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">受注!$1:$1</definedName></definedNames>' }
+    $formulas = @('SUM(受注:''受注 明細''!A1)', 'SUM(''受注:受注 明細''!A1)', 'SUM(A1:受注!B2)', '受注!受注_範囲', 'IF(A1=&quot;受注!&quot;,受注_範囲,受注(1))', 'INDIRECT(&quot;受注!A1&quot;)&amp;&quot;受注&quot;')
+    Edit-ZipText $file 'xl/worksheets/sheet3.xml' { param($x) $x -replace '</sheetData>', ('<row r="20">' + (-join @(0..5 | ForEach-Object { '<c r="{0}20"><f>{1}</f><v>0</v></c>' -f 'ABCDEF'[$_], $formulas[$_] })) + '</row></sheetData>') }
+    $main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    Set-TestZipParts $file @{
+        'xl/ctrlProps/ctrlProp1.xml' = '<formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="List" fmlaLink="受注!$A$1" fmlaRange="''受注 明細''!$A$1:$A$3"/>'
+        'xl/drawings/vmlDrawing9.vml' = '<xml xmlns:x="urn:schemas-microsoft-com:office:excel"><x:ClientData ObjectType="Drop"><x:FmlaLink>受注!$A$1</x:FmlaLink><x:FmlaMacro>[0]!受注_登録</x:FmlaMacro><br></x:ClientData></xml>'
+        'xl/pivotCache/pivotCacheDefinition1.xml' = "<pivotCacheDefinition $main><cacheSource type=`"worksheet`"><worksheetSource ref=`"A1:B3`" sheet=`"受注 明細`"/></cacheSource><cacheFields count=`"1`"><cacheField name=`"受注`"/></cacheFields></pivotCacheDefinition>"
+        'xl/pivotCache/pivotCacheDefinition2.xml' = "<pivotCacheDefinition $main><cacheSource type=`"worksheet`"><worksheetSource name=`"受注_範囲`"/></cacheSource></pivotCacheDefinition>"
+        'xl/drawings/_rels/drawing9.xml.rels' = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="#''受注%20明細''!A1"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/#受注!A1" TargetMode="External"/></Relationships>'
+        'xl/tables/table9.xml' = "<table $main id=`"9`" displayName=`"T9`" ref=`"A1:B2`"><tableColumns count=`"1`"><tableColumn id=`"1`" name=`"受注`"><calculatedColumnFormula>受注!A1*2</calculatedColumnFormula></tableColumn></tableColumns></table>"
+    }
+    $null = Invoke-Replace @{ Pattern = '受注'; Replacement = '販売 管理'; SimpleMatch = $true; Path = $file; IncludeName = $true; Force = $true }
+    $book = Read-PartText $file 'xl/workbook.xml'
+    Assert-Equal @('販売 管理', '販売 管理 明細', '参照') @([regex]::Matches($book, '<sheet [^>]*?name="([^"]*)"') | ForEach-Object { $_.Groups[1].Value })
+    Assert-Match $book '<definedName name="受注_範囲">''販売 管理''!\$A\$1:\$A\$9</definedName><definedName name="受注_範囲" localSheetId="1">''販売 管理 明細''!\$A\$1<' '名前の定義には空白を使えないので、名前はそのままで中身だけ直す'
+    Assert-Match $book '>''販売 管理''!\$1:\$1<' '印刷タイトル'
+    $sheet = Read-PartText $file 'xl/worksheets/sheet3.xml'
+    Assert-Equal @('SUM(受注:''販売 管理 明細''!A1)', 'SUM(''販売 管理:販売 管理 明細''!A1)', 'SUM(A1:''販売 管理''!B2)', '''販売 管理''!受注_範囲', 'IF(A1="受注!",受注_範囲,受注(1))', 'INDIRECT("''販売 管理''!A1")&amp;"受注"') @([regex]::Matches($sheet, '<f>(.*?)</f>') | ForEach-Object { $_.Groups[1].Value.Replace('&quot;', '"') })
+    Assert-Match (Read-PartText $file 'xl/ctrlProps/ctrlProp1.xml') 'fmlaLink="''販売 管理''!\$A\$1" fmlaRange="''販売 管理 明細''!\$A\$1:\$A\$3"'
+    Assert-Match (Read-PartText $file 'xl/drawings/vmlDrawing9.vml') '<x:FmlaLink>(?:''|&apos;)販売 管理(?:''|&apos;)!\$A\$1</x:FmlaLink><x:FmlaMacro>\[0\]!受注_登録</x:FmlaMacro><br>'
+    Assert-Match (Read-PartText $file 'xl/pivotCache/pivotCacheDefinition1.xml') 'sheet="販売 管理 明細"[\s\S]*<cacheField name="受注"'
+    Assert-Match (Read-PartText $file 'xl/pivotCache/pivotCacheDefinition2.xml') 'worksheetSource name="受注_範囲"'
+    Assert-Match (Read-PartText $file 'xl/drawings/_rels/drawing9.xml.rels') 'Target="#''販売%20管理%20明細''!A1"[\s\S]*Target="https://example.com/#受注!A1"'
+    Assert-Match (Read-PartText $file 'xl/tables/table9.xml') 'name="受注"[^>]*><calculatedColumnFormula>''販売 管理''!A1\*2<'
+}
+
+Test-Case 'Replace-Excel: -IncludeName と -Target Formula を一緒に使っても、数式の中のシート名は実際のシートの名前と合う（共有数式・入力規則も）' {
+    $make = {
+        $file = Join-Path (New-TestDir) 'a.xlsx'
+        New-SheetsBook $file ([ordered]@{ '受注' = @(@('a'), @('1')); '受注受注受注受注受注受注受注受注受注' = @(@('b'), @('2')); '参照' = @(@('c'), @('3')) })
+        Edit-ZipText $file 'xl/worksheets/sheet3.xml' { param($x) $x -replace '</sheetData>', '<row r="8"><c r="A8"><f t="shared" ref="A8:A9" si="0">受注!A1&amp;"受注"</f><v>0</v></c><c r="B8"><f>受注受注受注受注受注受注受注受注受注!B1&amp;"受注"</f><v>0</v></c></row><row r="9"><c r="A9"><f t="shared" si="0"/><v>0</v></c></row></sheetData><dataValidations count="1"><dataValidation type="list" sqref="C1"><formula1>受注!$A$1:$A$3</formula1></dataValidation></dataValidations>' }
+        $file
+    }
+    $formulas = { param($file) [regex]::Matches((Read-PartText $file 'xl/worksheets/sheet3.xml'), '<(f|formula1)\b[^>]*>([^<]+)</') | ForEach-Object { $_.Groups[2].Value.Replace('&amp;', '&').Replace('&quot;', '"') } }
+
+    # シート 2 は「販売管理」9 回で 31 文字を超えるので、名前を変えない。参照も変えない
+    $file = & $make
+    $r = Invoke-Replace @{ Pattern = '受注'; Replacement = '販売管理'; SimpleMatch = $true; Path = $file; Target = 'Value', 'Formula', 'Validation'; IncludeName = $true; Force = $true }
+    Assert-Equal @('販売管理!A1&"販売管理"', '受注受注受注受注受注受注受注受注受注!B1&"販売管理"', '販売管理!$A$1:$A$3') @(& $formulas $file)
+    Assert-Equal '=受注!A2&"受注" → =販売管理!A2&"販売管理"' @($r | Where-Object Cell -eq 'A9')[0].Change '写しのセルの記録も、置換前は古い名前・置換後は新しい名前'
+    Assert-WellFormed $file
+
+    # シート名を変えないときは、数式の中のシート名も変えない（変えると参照が壊れる）
+    $file = & $make
+    $null = Invoke-Replace @{ Pattern = '受注'; Replacement = '販売管理'; SimpleMatch = $true; Path = $file; Target = 'Formula'; Force = $true }
+    Assert-Equal @('受注!A1&"販売管理"', '受注受注受注受注受注受注受注受注受注!B1&"販売管理"', '受注!$A$1:$A$3') @(& $formulas $file)
+    # 置換した名前のシートがあれば、参照先を変える置換なので変える
+    $file = & $make
+    $null = Invoke-Replace @{ Pattern = '^受注!'; Replacement = '参照!'; Path = $file; Target = 'Formula'; Force = $true }
+    Assert-Equal '参照!A1&"受注"' @(& $formulas $file)[0]
+}
+
+Test-Case 'Replace-Excel: シート名にできない名前・ほかのシートと同じ名前・保護されたブックのシート名は置換せず、理由を知らせる' {
+    $run = {
+        param($Sheets, [hashtable] $Options, [scriptblock] $Edit)
+        $file = Join-Path (New-TestDir) 'a.xlsx'
+        New-SheetsBook $file $Sheets
+        if ($Edit) { Edit-ZipText $file 'xl/workbook.xml' $Edit }
+        $warnings = @(& $ReplaceExcel -Path $file -IncludeName -Force @Options 3>&1 6>$null | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message })
+        $names = @([regex]::Matches((Read-PartText $file 'xl/workbook.xml'), '<sheet [^>]*?name="([^"]*)"') | ForEach-Object { $_.Groups[1].Value })
+        '{0}|{1}' -f ($names -join ','), ($warnings -join ' ')
+    }
+    $two = [ordered]@{ '受注' = @(@('a'), @('1')); '販売' = @(@('b'), @('2')) }
+    Assert-Match (& $run $two @{ Pattern = '受注'; Replacement = '販売' }) '^受注,販売\|.*「受注」（ほかのシートと同じ「販売」になるため）'
+    Assert-Match (& $run $two @{ Pattern = '受注'; Replacement = '受/注' }) '^受注,販売\|.*使えない文字'
+    Assert-Match (& $run $two @{ Pattern = '受注'; Replacement = '' }) '^受注,販売\|.*名前が空になるため'
+    Assert-Match (& $run $two @{ Pattern = '受注'; Replacement = ('長' * 32) }) '^受注,販売\|.*31 文字を超えるため'
+    Assert-Match (& $run $two @{ Pattern = '受注'; Replacement = '発注' } { param($x) $x -replace '<sheets>', '<workbookProtection lockStructure="1"/><sheets>' }) '^受注,販売\|.*ブックの構成が保護されているため'
+    # 2 つのシートが入れ替わりに同じ名前になるときは、どちらも変えない
+    Assert-Match (& $run ([ordered]@{ '一覧1' = @(@('a'), @('1')); '一覧2' = @(@('b'), @('2')) }) @{ Pattern = '\d'; Replacement = '' }) '^一覧1,一覧2\|'
+    # 対象外にしたシートの名前は変えない
+    Assert-Match (& $run ([ordered]@{ '受注1' = @(@('a'), @('1')); '受注2' = @(@('b'), @('2')) }) @{ Pattern = '受注'; Replacement = '販売'; SheetNameExclude = '2$' }) '^販売1,受注2\|$'
+}
+
+Test-Case 'Replace-Excel: -IncludeName は、ほかのブックのシートへのリンクと参照も直す。先にシート名だけ変えてあったリンクも、後から直せる' {
+    $make = {
+        $dir = New-TestDir
+        New-SheetsBook (Join-Path $dir '設計書.xlsx') ([ordered]@{ '受注一覧' = @(@('a'), @('1')) })
+        New-SheetsBook (Join-Path $dir '目次.xlsx') ([ordered]@{ '目次' = @(@('b'), @('2')) })
+        $menu = Join-Path $dir '目次.xlsx'
+        Edit-ZipText $menu 'xl/worksheets/sheet1.xml' { param($x) ($x -replace '</sheetData>', '<row r="8"><c r="A8"><f>[1]受注一覧!A1</f><v>0</v></c><c r="B8"><f>HYPERLINK("設計書.xlsx#受注一覧!A1","x")</f><v>0</v></c><c r="C8"><f>HYPERLINK("[無い.xlsx]受注一覧!A1","x")</f><v>0</v></c></row></sheetData>') -replace '(?s)(<pageMargins.*)?</worksheet>', '<hyperlinks><hyperlink xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ref="A2" r:id="rId91" location="受注一覧!B5"/></hyperlinks>$1</worksheet>' }
+        Edit-ZipText $menu 'xl/workbook.xml' { param($x) $x -replace '</sheets>', '</sheets><externalReferences><externalReference xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId91"/></externalReferences>' }
+        Edit-ZipText $menu 'xl/_rels/workbook.xml.rels' { param($x) $x -replace '</Relationships>', '<Relationship Id="rId91" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink" Target="externalLinks/externalLink1.xml"/></Relationships>' }
+        $rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId91" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{0}" Target="%E8%A8%AD%E8%A8%88%E6%9B%B8.xlsx" TargetMode="External"/></Relationships>'
+        Set-TestZipParts $menu @{
+            'xl/worksheets/_rels/sheet1.xml.rels' = ($rels -f 'hyperlink')
+            'xl/externalLinks/externalLink1.xml' = '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalBook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId91"><sheetNames><sheetName val="受注一覧"/></sheetNames></externalBook></externalLink>'
+            'xl/externalLinks/_rels/externalLink1.xml.rels' = ($rels -f 'externalLinkPath')
+        }
+        $dir
+    }
+    $check = {
+        param($Dir)
+        $menu = Join-Path $Dir '目次.xlsx'
+        $sheet = Read-PartText $menu 'xl/worksheets/sheet1.xml'
+        Assert-Match $sheet '<f>\[1\]販売一覧!A1</f>'
+        Assert-Match $sheet '<f>HYPERLINK\("設計書\.xlsx#販売一覧!A1","x"\)</f>'
+        Assert-Match $sheet '<f>HYPERLINK\("\[無い\.xlsx\]受注一覧!A1","x"\)</f>' '無いブックへのリンクは変えない'
+        Assert-Match $sheet 'location="販売一覧!B5"'
+        Assert-Match (Read-PartText $menu 'xl/externalLinks/externalLink1.xml') '<sheetName val="販売一覧"'
+        Assert-WellFormed $menu
+    }
+    $options = @{ Pattern = '受注'; Replacement = '販売'; SimpleMatch = $true; IncludeName = $true; Force = $true }
+    $dir = & $make
+    $r = Invoke-Replace ($options + @{ Path = $dir })
+    & $check $dir
+    Assert-Equal @('設計書.xlsx|シート名||受注一覧 → 販売一覧', '目次.xlsx|リンク|目次!B8|=HYPERLINK("設計書.xlsx#受注一覧!A1","x") → =HYPERLINK("設計書.xlsx#販売一覧!A1","x")', '目次.xlsx|リンク|目次!A2|設計書.xlsx#受注一覧!B5 → 設計書.xlsx#販売一覧!B5', '目次.xlsx|リンク||[設計書.xlsx]受注一覧 → [設計書.xlsx]販売一覧' | Sort-Object) `
+        @($r | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.File, $_.Kind, $(if ($_.Kind -eq 'リンク') { $_.Location }), ('{0} → {1}' -f $_.Before, $_.After) } | Sort-Object) '直したリンクも一覧に出す'
+    Assert-Equal 0 (Invoke-Replace ($options + @{ Path = $dir })).Count
+
+    # リンク元のブックだけ後から置換しても、リンク先の今のシート名に合わせる
+    $dir = & $make
+    $null = Invoke-Replace ($options + @{ Path = (Join-Path $dir '設計書.xlsx') })
+    Assert-Match (Read-PartText (Join-Path $dir '目次.xlsx') 'xl/worksheets/sheet1.xml') 'location="受注一覧!B5"'
+    $null = Invoke-Replace ($options + @{ Path = (Join-Path $dir '目次.xlsx') })
+    & $check $dir
+
+    # リンク先のシート名を変えないとき（読み取り専用など）は、リンクも変えない
+    $dir = & $make
+    $target = Get-Item -LiteralPath (Join-Path $dir '設計書.xlsx')
+    $target.IsReadOnly = $true
+    try { $r = Invoke-Replace ($options + @{ Path = $dir }) } finally { $target.IsReadOnly = $false }
+    Assert-Equal @('スキップ') @($r | ForEach-Object { $_.Result })
+    Assert-Match (Read-PartText (Join-Path $dir '目次.xlsx') 'xl/worksheets/sheet1.xml') 'location="受注一覧!B5"'
+}
+
+Test-Case 'Replace-Excel: 付けないときはシート名を変えず、置換していないシート名・名前の定義を知らせる。結果の一覧のリンクは新しいシート名になる' {
+    $dir = New-TestDir
+    $file = Join-Path $dir 'a.xlsx'
+    New-SheetsBook $file ([ordered]@{ '受注 一覧' = @(@('受注番号'), @('1')); '概要' = @(@('b'), @('2')) })
+    $warnings = @(& $ReplaceExcel -Pattern '受注' -Replacement '販売' -Path $file -Force 3>&1 6>$null | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message })
+    Assert-Match ($warnings -join ' ') 'シート名・名前の定義にも、置換する文字があります（1 件）: 受注 一覧（a\.xlsx）。これも置換するときは、-IncludeName（画面では「シートの名前も置き換える」）'
+    Assert-Match (Read-PartText $file 'xl/workbook.xml') 'name="受注 一覧"'
+    Assert-Equal 0 @(& $ReplaceExcel -Pattern '無い文字' -Replacement 'x' -Path $file -Force 3>&1 6>$null).Count
+
+    $out = Join-Path $dir '結果.xlsx'
+    $null = Invoke-Replace @{ Pattern = '販売|受注'; Replacement = '発注'; Path = $file; IncludeName = $true; Force = $true; OutXlsx = $out }
+    $locations = @([regex]::Matches((Read-PartText $out 'xl/worksheets/sheet1.xml'), 'location="([^"]*)"') | ForEach-Object { $_.Groups[1].Value.Replace('&apos;', "'") })
+    Assert-True ($locations -contains "'発注 一覧'!A1") ($locations -join ' ')
+    Assert-Equal 0 @($locations | Where-Object { $_ -like '*受注*' }).Count
 }
 
 Test-Case 'Replace-Excel: Get-Help でヘルプが表示される' {
