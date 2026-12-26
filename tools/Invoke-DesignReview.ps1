@@ -98,11 +98,6 @@ $severityOrder = @{ '高' = 0; '中' = 1; '低' = 2 }
 # ---------------------------------------------------------------- 設計書のテキスト化
 
 
-function Test-WordPath {
-    param([string] $FilePath)
-    return @('.docx', '.docm') -contains [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
-}
-
 function Get-ExcelCells {
     #     Search-Excel.ps1 で全セル（値・コメント・図形・シート名）を読み出す。
     #     ブックの並び順（シート順、行優先）のまま返る。Word の文書は、段落・表の行・テキストボックス・コメント（シートの列は本文・脚注などの部分）。

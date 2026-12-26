@@ -18,6 +18,7 @@ param(
     [ValidateSet('Value', 'Formula', 'Comment', 'Shape', 'HeaderFooter', 'Validation')]
     [string[]] $Target = @('Value', 'Comment', 'Shape', 'HeaderFooter', 'Validation'),
 
+    [switch] $IncludeWord,
     [switch] $NoRecurse,
     [switch] $SkipHiddenSheets,
 
@@ -649,7 +650,13 @@ function Remove-ShapeLine {
 function Invoke-ShapeTextReplace {
     #     図形・グラフ・SmartArt の文字（段落 <a:p> の並び）に、置換の規則を順に当てる。返り値: 置換したら @(置換前, 置換後)、変わらなければ $null
     param($Paragraphs)
-    $lines = Get-ShapeTextLines $Paragraphs
+    return Invoke-LinesReplace (Get-ShapeTextLines $Paragraphs) 'Remove-ShapeLine'
+}
+
+function Invoke-LinesReplace {
+    #     文字の行の並び（Get-ShapeTextLines・Get-WordTextLines）に、置換の規則を順に当てる。Remove: 文字が無くなった行を消す関数の名前。
+    #     返り値: 置換したら @(置換前, 置換後)、変わらなければ $null
+    param($Lines, [string] $Remove)
     $before = Get-ShapeText $lines
     if (-not $before) { return $null }
     $changed = $false
@@ -665,7 +672,7 @@ function Invoke-ShapeTextReplace {
         $changed = $true
         $texts = $null
         # 後ろの行から消す。全部の行が空になったときは、1 行は残す（文字の入れ物には段落が 1 つ要る）
-        foreach ($i in @($r.Emptied | Sort-Object -Descending)) { if ($lines.Count -gt 1) { Remove-ShapeLine $lines $i } }
+        foreach ($i in @($r.Emptied | Sort-Object -Descending)) { if ($lines.Count -gt 1) { & $Remove $lines $i } }
     }
     if (-not $changed) { return $null }
     $after = Get-ShapeText $lines
@@ -1046,6 +1053,288 @@ function Get-ReplacePlan {
     return [pscustomobject]@{ Items = $items; Changes = $changes }
 }
 
+# ---------------------------------------------------------------- Word（.docx / .docm）
+
+
+$wordNs = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+
+function Get-WordPieces {
+    #     段落の文字の部分を、置換できる形（InnerText を書き換えられる部分の並び）にする。タブと改行も、文字の 1 つとして入れる（Search-Excel が一致させる文字と同じ）。
+    #     書き換えた内容は Write-WordPieces で文書に戻す
+    param($Paragraph, $Nsm)
+    $list = New-Object System.Collections.Generic.List[object]
+    foreach ($n in (Get-WordTextNodes $Paragraph $Nsm)) {
+        $text = "`n"
+        if ($n.LocalName -eq 't') { $text = [string]$n.InnerText } elseif ($n.LocalName -eq 'tab') { $text = "`t" }
+        $list.Add([pscustomobject]@{ InnerText = $text; Before = $text; Node = $n })
+    }
+    return , $list.ToArray()
+}
+
+function Write-WordPieces {
+    #     置換した部分を、文書の要素（w:t・w:tab・w:br）に戻す。返り値: 文字を書き換えた、置換後も文書にある w:t（フィールドなどとのつながりを調べるため）
+    param($Pieces, $Nsm)
+    foreach ($p in $Pieces) {
+        if ($p.InnerText -ceq $p.Before) { continue }
+        $node = $p.Node
+        # 改ページ・段組みの区切りは消さない
+        if ($node.LocalName -eq 'br' -and @('page', 'column') -contains $node.GetAttribute('type', $wordNs)) { continue }
+        $text = $p.InnerText.Replace("`r`n", "`n").Replace("`r", "`n")
+        $kept = $node
+        if ($node.LocalName -eq 't' -and $text.IndexOf([char]10) -lt 0 -and $text.IndexOf([char]9) -lt 0) { $node.InnerText = $text }
+        else {
+            $kept = $null
+            foreach ($m in [regex]::Matches($text, '\t|\n|[^\t\n]+')) {
+                $name = 't'
+                if ($m.Value -eq "`t") { $name = 'tab' } elseif ($m.Value -eq "`n") { $name = 'br' }
+                $new = $node.OwnerDocument.CreateElement($node.Prefix, $name, $wordNs)
+                if ($name -eq 't') {
+                    $new.InnerText = $m.Value
+                    if ($null -eq $kept) { $kept = $new }
+                }
+                [void]$node.ParentNode.InsertBefore($new, $node)
+            }
+        }
+        foreach ($t in @($node.ParentNode.SelectNodes('w:t', $Nsm))) {
+            if ($t.InnerText -ne $t.InnerText.Trim()) { [void]$t.SetAttribute('space', $xmlNs, 'preserve') }
+        }
+        if ($kept -ne $node) { [void]$node.ParentNode.RemoveChild($node) }
+        if ($null -eq $kept) { continue }
+
+        # ルビを振った文字を変えたら、ふりがなが合わなくなるので、ルビを外して文字だけにする
+        $ruby = $kept.SelectSingleNode('ancestor::w:ruby[1]', $Nsm)
+        if ($ruby) {
+            $run = $ruby.ParentNode
+            foreach ($r in @($ruby.SelectNodes('w:rubyBase/*', $Nsm))) { [void]$run.ParentNode.InsertBefore($r, $run) }
+            [void]$run.RemoveChild($ruby)
+            if ($run.SelectNodes('*[not(self::w:rPr)]', $Nsm).Count -eq 0) { [void]$run.ParentNode.RemoveChild($run) }
+        }
+        $kept
+    }
+}
+
+function Get-WordTextLines {
+    #     テキストボックスの段落を、段落と、段落の中の改行で区切った行にする（Get-ShapeTextLines と同じ形）
+    param($Paragraphs, $Nsm)
+    $lines = New-Object System.Collections.Generic.List[object]
+    foreach ($p in $Paragraphs) {
+        $line = [pscustomobject]@{ Paragraph = $p; Br = $null; Nodes = (New-Object System.Collections.Generic.List[object]) }
+        foreach ($piece in (Get-WordPieces $p $Nsm)) {
+            if ($piece.InnerText -eq "`n" -and $piece.Node.LocalName -ne 't') {
+                $lines.Add($line)
+                $line = [pscustomobject]@{ Paragraph = $p; Br = $piece.Node; Nodes = (New-Object System.Collections.Generic.List[object]) }
+            }
+            else { $line.Nodes.Add($piece) }
+        }
+        $lines.Add($line)
+    }
+    return , $lines
+}
+
+function Remove-WordLine {
+    #     文字が無くなった行を、改行（w:br）か段落ごと消す。
+    #     絵やブックマークなどの入っている段落と、セルの最後の段落（消すと文書が壊れる）は、空のまま残す
+    param($Lines, [int] $Index)
+    $line = $Lines[$Index]
+    $next = $null
+    if ($Index + 1 -lt $Lines.Count -and $Lines[$Index + 1].Paragraph -eq $line.Paragraph) { $next = $Lines[$Index + 1] }
+    if ($line.Br) { [void]$line.Br.ParentNode.RemoveChild($line.Br) }
+    elseif ($next) { [void]$next.Br.ParentNode.RemoveChild($next.Br); $next.Br = $null }
+    else {
+        $p = $line.Paragraph
+        if ($p.SelectNodes("*[local-name()!='pPr' and local-name()!='r' and local-name()!='proofErr'] | *[local-name()='r']/*[local-name()!='rPr' and local-name()!='t']").Count -gt 0) { return }
+        if ($p.SelectNodes("preceding-sibling::*[1][local-name()='p'] | following-sibling::*[1][local-name()='p']").Count -eq 0) { return }
+        [void]$p.ParentNode.RemoveChild($p)
+    }
+    $Lines.RemoveAt($Index)
+}
+
+function Get-WordFieldCodes {
+    #     フィールドの結果として表示している文字（w:t）→ フィールドの種類と引数（「TITLE \* MERGEFORMAT」など。入れ子なら内側から順の配列）
+    param($Doc, $Nsm)
+    $map = @{}
+    $open = New-Object System.Collections.Generic.List[object]
+    foreach ($n in $Doc.SelectNodes('//w:fldChar | //w:instrText | //w:t', $Nsm)) {
+        if ($n.LocalName -eq 'fldChar') {
+            $type = $n.GetAttribute('fldCharType', $wordNs)
+            if ($type -eq 'begin') { $open.Add([pscustomobject]@{ Code = ''; Result = $false }) }
+            elseif ($open.Count -gt 0) { if ($type -eq 'separate') { $open[$open.Count - 1].Result = $true } elseif ($type -eq 'end') { $open.RemoveAt($open.Count - 1) } }
+        }
+        elseif ($n.LocalName -eq 'instrText') { if ($open.Count -gt 0) { $open[$open.Count - 1].Code += $n.InnerText } }
+        else {
+            $codes = New-Object System.Collections.Generic.List[string]
+            for ($i = $open.Count - 1; $i -ge 0; $i--) { if ($open[$i].Result) { $codes.Add($open[$i].Code.Trim()) } }
+            foreach ($f in $n.SelectNodes('ancestor::w:fldSimple', $Nsm)) { $codes.Add($f.GetAttribute('instr', $wordNs).Trim()) }
+            if ($codes.Count -gt 0) { $map[$n] = $codes.ToArray() }
+        }
+    }
+    return $map
+}
+
+# 文書のプロパティ → @(パーツ, 要素の名前, 画面での名前)
+$wordProperties = @{
+    title = @('docProps/core.xml', 'title', 'タイトル'); subject = @('docProps/core.xml', 'subject', '件名'); keywords = @('docProps/core.xml', 'keywords', 'キーワード')
+    comments = @('docProps/core.xml', 'description', 'コメント'); category = @('docProps/core.xml', 'category', '分類')
+    company = @('docProps/app.xml', 'Company', '会社名'); manager = @('docProps/app.xml', 'Manager', '管理者')
+}
+
+function Update-WordSources {
+    #     置換した文字のうち、別のところから表示しているものは、開いたとき・更新したときに元の文字に戻るので、元のほうも置換する:
+    #     文書のプロパティ・カスタム XML とつながった内容コントロール（w:dataBinding。表紙のタイトルなど）と、プロパティを表示するフィールド（TITLE・DOCPROPERTY など）。
+    #     ほかの文書やファイル名などから表示しているフィールドは直せないので、名前を Unfixed に足す。返り値: 置換したプロパティの記録
+    param($Package, $Doc, $Nsm, $Nodes, [hashtable] $Sources, [hashtable] $Unfixed)
+
+    $wanted = New-Object System.Collections.Generic.List[object]    # @{ Part; Find（要素を探す処理）; Label }
+    $fields = $null
+    foreach ($t in $Nodes) {
+        if ($null -eq $t.ParentNode) { continue }
+        foreach ($sdt in $t.SelectNodes('ancestor::w:sdt', $Nsm)) {
+            $binding = $sdt.SelectSingleNode('w:sdtPr/w:dataBinding', $Nsm)
+            if ($null -eq $binding) { continue }
+            $id = $binding.GetAttribute('storeItemID', $wordNs)
+            $part = $null
+            if ($id -eq '{6C3C8BC8-F283-45AE-878A-BAB7291924A1}') { $part = 'docProps/core.xml' }
+            elseif ($id -eq '{6668398D-A668-4E3E-A5EB-62B293D839F1}') { $part = 'docProps/app.xml' }
+            else {
+                foreach ($name in @($Package.Entries.Keys | Where-Object { $_ -match '^customxml/itemprops\d+\.xml$' })) {
+                    if ((Read-PartXml -Package $Package -PartName $name).DocumentElement.GetAttribute('itemID', 'http://schemas.openxmlformats.org/officeDocument/2006/customXml') -eq $id) { $part = $name -replace 'itemprops(\d+)\.xml$', 'item$1.xml' }
+                }
+            }
+            if ($part) { $wanted.Add([pscustomobject]@{ Part = $part; XPath = $binding.GetAttribute('xpath', $wordNs); Prefixes = $binding.GetAttribute('prefixMappings', $wordNs); Label = $null }) }
+        }
+        if ($null -eq $fields) { $fields = Get-WordFieldCodes $Doc $Nsm }
+        foreach ($code in @($fields[$t])) {
+            if (-not $code) { continue }
+            $words = @([regex]::Matches($code, '"([^"]*)"|(\S+)') | ForEach-Object { $_.Groups[1].Value + $_.Groups[2].Value })
+            $kind = $words[0].ToUpperInvariant()
+            $key = $kind.ToLowerInvariant()
+            if ($kind -eq 'DOCPROPERTY' -and $words.Count -gt 1) { $key = $words[1].ToLowerInvariant() }
+            if (@('TITLE', 'SUBJECT', 'KEYWORDS', 'COMMENTS', 'DOCPROPERTY') -contains $kind) {
+                if ($wordProperties.ContainsKey($key)) { $wanted.Add([pscustomobject]@{ Part = $wordProperties[$key][0]; XPath = ("//*[local-name()='{0}']" -f $wordProperties[$key][1]); Prefixes = ''; Label = $wordProperties[$key][2] }) }
+                elseif ($words.Count -gt 1) { $wanted.Add([pscustomobject]@{ Part = 'docProps/custom.xml'; XPath = ("//*[local-name()='property'][translate(@name,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='{0}']/*" -f $key.Replace("'", '')); Prefixes = ''; Label = $words[1] }) }
+            }
+            elseif (@('FILENAME', 'AUTHOR', 'LASTSAVEDBY', 'USERNAME', 'USERINITIALS', 'USERADDRESS', 'TEMPLATE', 'INFO', 'DOCVARIABLE', 'MERGEFIELD', 'LINK', 'INCLUDETEXT', 'DATABASE') -contains $kind) { $Unfixed[$kind] = $true }
+        }
+    }
+
+    foreach ($w in $wanted) {
+        $key = $w.Part.ToLowerInvariant()
+        if (-not $Sources.ContainsKey($key)) { $Sources[$key] = [pscustomobject]@{ Doc = (Read-PartXmlForEdit -Package $Package -PartName $w.Part); Changed = $false; Done = @{} } }
+        $source = $Sources[$key]
+        if ($null -eq $source.Doc) { continue }
+        $names = New-Object System.Xml.XmlNamespaceManager($source.Doc.NameTable)
+        foreach ($m in [regex]::Matches($w.Prefixes, "xmlns:([\w.-]+)\s*=\s*(?:'([^']*)'|""([^""]*)"")")) { $names.AddNamespace($m.Groups[1].Value, $m.Groups[2].Value + $m.Groups[3].Value) }
+        # 書き方のおかしい XPath は、Word も読めない（つながっていないのと同じ）
+        try { $node = $source.Doc.SelectSingleNode($w.XPath, $names) } catch { $node = $null }
+        if ($null -eq $node -or $node.SelectNodes('*').Count -gt 0) { continue }
+        # カスタムのプロパティのうち、数値や日付は変えない
+        if ($key -eq 'docprops/custom.xml' -and @('lpwstr', 'lpstr', 'bstr') -notcontains $node.LocalName) { continue }
+        # いくつものところに表示していても、置換するのは 1 回だけ
+        if ($source.Done.ContainsKey($node)) { continue }
+        $source.Done[$node] = $true
+        $res = Invoke-StringReplace ([string]$node.InnerText)
+        if (-not $res) { continue }
+        $node.InnerText = $res[1]
+        $source.Changed = $true
+        $label = $w.Label
+        if (-not $label) { foreach ($p in $wordProperties.Values) { if ($p[0] -eq $w.Part -and $p[1] -eq $node.LocalName) { $label = $p[2] } } }
+        if ($label) { New-ReplaceItem '文書のプロパティ' $label 'プロパティ' $res[0] $res[1] }
+    }
+}
+
+function Test-WordPartIncluded {
+    #     -SheetNamePattern・-SheetNameExclude は、Word では部分の名前（本文・ヘッダーなど）で見る（Search-Excel と同じ）
+    param([string] $Name)
+    if ($SheetNamePattern -and $Name -notmatch $SheetNamePattern) { return $false }
+    if ($SheetNameExclude -and $Name -match $SheetNameExclude) { return $false }
+    return $true
+}
+
+function Get-WordReplacePlan {
+    #     Word の文書を読み、置換する箇所と、書き換えたパーツの内容を求める（ファイルはまだ書き換えない）。
+    #     置換する文字の選び方と場所の書き方は Search-Excel -IncludeWord と同じ
+    param([string] $FilePath)
+
+    $items = New-Object System.Collections.Generic.List[object]
+    $changes = @{}
+    $sources = @{}
+    $unfixed = @{}
+    $pkg = Open-ZipPackage -FilePath $FilePath
+    try {
+        $commentAt = @{}   # コメントの番号 → 本文の場所
+        foreach ($part in (Get-WordParts $pkg -ForEdit)) {
+            if (-not (Test-WordPartIncluded $part.Name)) { continue }
+            $nsm = New-WordNamespaceManager $part.Doc
+            $written = New-Object System.Collections.Generic.List[object]
+            $edited = $false
+            $kind = '段落'; $want = $wantValue
+            if ($part.Name -eq 'ヘッダー' -or $part.Name -eq 'フッター') { $kind = 'ヘッダー・フッター'; $want = $wantHeaderFooter }
+
+            foreach ($b in @(Get-WordBlocks $part.Doc $nsm)) {
+                if ($wantComment -and $part.Name -eq '本文') {
+                    foreach ($c in $b.Node.SelectNodes('.//w:commentRangeStart | .//w:commentReference', $nsm)) { $id = $c.GetAttribute('id', $wordNs); if (-not $commentAt.ContainsKey($id)) { $commentAt[$id] = $b.Cell } }
+                }
+                if (-not $want) { continue }
+                if ($b.Kind -eq '表') { $itemKind = '表' } else { $itemKind = $kind }
+                foreach ($cell in $b.Paragraphs) {
+                    foreach ($p in $cell) {
+                        $pieces = Get-WordPieces $p $nsm
+                        $res = Invoke-TextReplace $pieces
+                        if (-not $res) { continue }
+                        $edited = $true
+                        foreach ($t in @(Write-WordPieces $pieces $nsm)) { $written.Add($t) }
+                        $items.Add((New-ReplaceItem $part.Name $b.Cell $itemKind $res[0].Trim() $res[1].Trim()))
+                    }
+                }
+            }
+
+            if ($wantShape -and ($part.Name -eq '本文' -or $want)) {
+                # 互換用の写し（mc:Fallback）も同じように置換する（記録は 1 回だけ）
+                $boxes = @(Get-WordTextBoxes $part.Doc $nsm) + @($part.Doc.SelectNodes('//w:txbxContent[ancestor::mc:Fallback]', $nsm) | ForEach-Object { [pscustomobject]@{ Name = $null; Node = $_ } })
+                foreach ($box in $boxes) {
+                    $lines = Get-WordTextLines (Get-WordTextBoxParagraphs $box.Node $nsm) $nsm
+                    $pieces = @($lines | ForEach-Object { $_.Nodes })
+                    $res = Invoke-LinesReplace $lines 'Remove-WordLine'
+                    if (-not $res) { continue }
+                    $edited = $true
+                    foreach ($t in @(Write-WordPieces $pieces $nsm)) { $written.Add($t) }
+                    if ($box.Name) { $items.Add((New-ReplaceItem $part.Name $box.Name '図形' $res[0] $res[1] $box.Name)) }
+                }
+            }
+
+            if (-not $edited) { continue }
+            foreach ($it in @(Update-WordSources $pkg $part.Doc $nsm $written $sources $unfixed)) { $items.Add($it) }
+            $changes[$part.Part.ToLowerInvariant()] = ConvertTo-XmlString $part.Doc
+        }
+
+        if ($wantComment -and (Test-WordPartIncluded '本文')) {
+            $doc = Read-PartXmlForEdit -Package $pkg -PartName 'word/comments.xml'
+            if ($null -ne $doc) {
+                $nsm = New-WordNamespaceManager $doc
+                $edited = $false
+                foreach ($cm in $doc.SelectNodes('//w:comment', $nsm)) {
+                    foreach ($p in $cm.SelectNodes('.//w:p', $nsm)) {
+                        $pieces = Get-WordPieces $p $nsm
+                        $res = Invoke-TextReplace $pieces
+                        if (-not $res) { continue }
+                        $null = @(Write-WordPieces $pieces $nsm)
+                        $edited = $true
+                        $items.Add((New-ReplaceItem '本文' ([string]$commentAt[$cm.GetAttribute('id', $wordNs)]) 'コメント' $res[0].Trim() $res[1].Trim() $cm.GetAttribute('author', $wordNs)))
+                    }
+                }
+                if ($edited) { $changes['word/comments.xml'] = ConvertTo-XmlString $doc }
+            }
+        }
+        foreach ($name in @($sources.Keys)) { if ($sources[$name].Changed) { $changes[$name] = ConvertTo-XmlString $sources[$name].Doc } }
+    }
+    finally { $pkg.Zip.Dispose() }
+
+    if ($unfixed.Count -gt 0) {
+        Write-Warning ('{0}: ファイル名や、ほかの文書などから表示している文字（フィールド {1}）も置換しますが、Word で更新すると元の文字に戻ります' -f [System.IO.Path]::GetFileName($FilePath), ((@($unfixed.Keys) | Sort-Object) -join '・'))
+    }
+    return [pscustomobject]@{ Items = $items; Changes = $changes }
+}
+
 function Get-FileStamp {
     #     ファイルの更新日時と大きさ。置換する箇所を調べた後に、ファイルが保存し直されていないかを確かめるのに使う
     param([string] $FilePath)
@@ -1087,7 +1376,7 @@ if ($BackupDir) { $backupPrefix = $BackupDir.TrimEnd('\', '/') + [System.IO.Path
 $markerOf = @{}
 $keptFolders = @{}   # 前に書き換える前のファイルを残したフォルダ（中は書き換えない）
 $oldFormat = @{}     # 古い形式のため扱わないファイル
-$wordFiles = @{}     # Word の文書（扱わない）
+$wordFiles = @{}     # Word の文書（-IncludeWord が無いので扱わない）
 foreach ($p in $Path) {
     $found = @(Get-PathItem $p)
     if ($found.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
@@ -1102,9 +1391,9 @@ foreach ($p in $Path) {
         }
         foreach ($f in $list) {
             if (@('.xls', '.xlsb') -contains $f.Extension -and -not $f.Name.StartsWith('~$')) { $oldFormat[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
-            if (@('.docx', '.docm') -contains $f.Extension -and -not $f.Name.StartsWith('~$')) { $wordFiles[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
-            if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains $f.Extension.ToLowerInvariant()) { continue }
             if ($f.Name.StartsWith('~$')) { continue }
+            $isWord = Test-WordPath $f.FullName
+            if (-not $isWord -and @('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains $f.Extension) { continue }
             if ($backupPrefix -and $f.FullName.StartsWith($backupPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($seen.ContainsKey($f.FullName)) { continue }
@@ -1112,15 +1401,16 @@ foreach ($p in $Path) {
                 $kept = Get-BackupFolderOf $f.FullName $root $markerOf
                 if ($kept) { $keptFolders[$kept] = $true; continue }
             }
+            if ($isWord -and -not $IncludeWord) { $wordFiles[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/'); continue }
             $seen[$f.FullName] = $true
-            $files.Add([pscustomobject]@{ Info = $f; Root = $root; Relative = $f.FullName.Substring($root.Length).TrimStart('\', '/') })
+            $files.Add([pscustomobject]@{ Info = $f; Root = $root; Relative = $f.FullName.Substring($root.Length).TrimStart('\', '/'); IsWord = $isWord })
         }
     }
 }
 if ($keptFolders.Count -gt 0) { Write-Host ('前に残した「書き換える前のファイル」のフォルダの中は、書き換えません: {0}' -f ((@($keptFolders.Keys) | Sort-Object) -join '、')) }
 Write-OldFormatNotice $oldFormat '置換していない'
-if ($wordFiles.Count -gt 0) { Write-Warning ('Word の文書は置換しません。置換していない文書が {0} 件あります: {1}。Word の置換（Ctrl+H）で直してください' -f $wordFiles.Count, (Join-FileName $wordFiles.Values)) }
-if ($files.Count -eq 0) { Write-Warning '対象の Excel ファイル（.xlsx / .xlsm）がありません。'; return }
+if ($wordFiles.Count -gt 0) { Write-Warning ('Word の文書は置換していません（{0} 件）: {1}。Word も置換するときは、-IncludeWord（画面では「Word の文書も置き換える」）を付けてください' -f $wordFiles.Count, (Join-FileName $wordFiles.Values)) }
+if ($files.Count -eq 0) { Write-Warning ('対象の Excel ファイル（.xlsx / .xlsm）{0}がありません。' -f $(if ($IncludeWord) { 'と Word の文書（.docx / .docm）' })); return }
 $backupFolders = Get-BackupFolderNames $files.ToArray()
 $renamed = New-Object System.Collections.Generic.List[string]   # 前に残したファイルと名前が同じため、番号を付けて残したもの
 
@@ -1150,10 +1440,10 @@ foreach ($entry in $files) {
         $progressWatch.Restart()
     }
     try {
-        if ((Get-FileSignature $entry.Info.FullName) -ne 'Zip') { $results.Add((& $newResult $entry $null 'スキップ' 'パスワードで保護されているか、Excel ブックではないため読めません')); continue }
+        if ((Get-FileSignature $entry.Info.FullName) -ne 'Zip') { $results.Add((& $newResult $entry $null 'スキップ' 'パスワードで保護されているか、Excel・Word のファイルではないため読めません')); continue }
         # 読む前の更新日時と大きさ（書き換える直前に、変わっていないかを確かめる）
         $stamp = Get-FileStamp $entry.Info.FullName
-        $plan = Get-ReplacePlan $entry.Info.FullName
+        if ($entry.IsWord) { $plan = Get-WordReplacePlan $entry.Info.FullName } else { $plan = Get-ReplacePlan $entry.Info.FullName }
         if ($plan.Items.Count -eq 0) { continue }
         if ($entry.Info.IsReadOnly) {
             # 確定版などで意図的に読み取り専用にしていることが多いので、書き換えない
@@ -1166,7 +1456,7 @@ foreach ($entry in $files) {
         $ex = $_.Exception
         while ($ex -is [System.Management.Automation.MethodInvocationException] -and $null -ne $ex.InnerException) { $ex = $ex.InnerException }
         $msg = $ex.Message
-        if ($ex -is [System.IO.InvalidDataException]) { $msg = "ファイルが壊れているか Excel 形式ではありません（$msg）" }
+        if ($ex -is [System.IO.InvalidDataException]) { $msg = "ファイルが壊れているか、Excel・Word の形式ではありません（$msg）" }
         $results.Add((& $newResult $entry $null '失敗' $msg))
         Write-Warning ("{0}: {1}" -f $entry.Relative, $msg)
     }
@@ -1207,7 +1497,7 @@ foreach ($p in $plans) {
     if (-not $go) { $result = '中止' }
     elseif ($PSCmdlet.ShouldProcess($entry.Relative, ('{0} か所を置換' -f $p.Plan.Items.Count))) {
         try {
-            if (Test-FileLocked $entry.Info.FullName) { throw 'ファイルを開いているため書き換えられません（Excel で閉じてから実行してください）' }
+            if (Test-FileLocked $entry.Info.FullName) { throw 'ファイルを開いているため書き換えられません（Excel や Word で閉じてから実行してください）' }
             Assert-FileUnchanged $entry.Info.FullName $p.Stamp
             if ($BackupDir) {
                 $numbered = Save-BackupFile $entry $BackupDir $backupFolders 'Replace-Excel.ps1'
@@ -1241,7 +1531,7 @@ if ($OutXlsx) {
         $row = @{ Values = @($r.File, $r.Location, $r.Kind, $r.Result, $r.Before, $r.After, $r.Detail) }
         if ($r.Sheet) {
             $loc = ''
-            if ($r.Cell) { $loc = "'{0}'!{1}" -f $r.Sheet.Replace("'", "''"), $r.Cell }
+            if ($r.Cell -and -not (Test-WordPath $r.Path)) { $loc = "'{0}'!{1}" -f $r.Sheet.Replace("'", "''"), $r.Cell }
             $row.Link = @{ Column = 1; Path = $r.Path; Location = $loc }
         }
         $rows.Add($row)
@@ -1268,7 +1558,7 @@ if ($renamed.Count -gt 0) { Write-Host ('  前に残したファイルと名前�
 if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 
 # .SYNOPSIS
-#     複数の Excel ファイルの文字を一括で置換します（Excel 不要）。
+#     複数の Excel ファイル（-IncludeWord で Word の文書も）の文字を一括で置換します（Excel・Word 不要）。
 #
 # .DESCRIPTION
 #     Search-Excel.ps1 と同じ指定で、セルの値・コメント・図形（グラフ・SmartArt も）の文字・ヘッダー／フッター・入力規則のリスト
@@ -1315,6 +1605,11 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #     Formula を指定したときに置換します。ヘッダー・フッターの書式（フォントなど）とページ番号などの項目はそのままです。
 #     図形・グラフ・SmartArt は、改行をまたぐ文字も置換します（「受注↵管理」の「受注管理」を「販売管理」にすると「販売↵管理」）。
 #
+# .PARAMETER IncludeWord
+#     Word の文書（.docx / .docm）も置換します。Target の Value は本文・表・脚注、HeaderFooter はヘッダー・フッター、
+#     Comment はコメント、Shape はテキストボックスです。-SheetNamePattern と -SheetNameExclude は、本文・ヘッダーなどの部分の名前で見ます。
+#     付けないときは、置換していない Word の文書の名前を知らせます。
+#
 # .PARAMETER NoRecurse
 #     フォルダを指定したとき、サブフォルダを見ません。
 #
@@ -1338,6 +1633,10 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #
 # .PARAMETER OutXlsx
 #     置換した（する）箇所の一覧を、該当セルへのリンク付きで xlsx に保存します。
+#
+# .EXAMPLE
+#     # Word の文書も一緒に置換する
+#     .\Replace-Excel.ps1 '受注管理システム' '販売管理システム' D:\設計書 -SimpleMatch -IncludeWord -BackupDir D:\置換前
 #
 # .EXAMPLE
 #     # まず -WhatIf で置換する箇所を確かめる

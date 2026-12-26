@@ -106,7 +106,7 @@ Test-Case 'Test-ExcelTerms: -IncludeWord で Word の文書の揺れも数え、
     $out = Join-Path (New-TestDir) 'terms.xlsx'
     $text = Get-HostText { $script:r = @(& $TermsTool -Path $dir -IncludeWord -OutXlsx $out 3>$null) }
     Assert-Equal '1|2|2' ('{0}|{1}|{2}' -f @($script:r | Where-Object Variant -eq 'サーバ')[0].Count, @($script:r | Where-Object Variant -eq 'サーバ')[0].PreferredCount, @($script:r | Where-Object Variant -ceq 'ＩＤ')[0].Count) 'Word の本文の「サーバー」と表の「ＩＤ」も数える'
-    Assert-Match $text 'Word の文書の揺れ（基本設計書\.docx）は Replace-Excel\.ps1 では直せません'
+    Assert-Match $text 'Word の文書の揺れ（基本設計書\.docx）は、Replace-Excel\.ps1 に -IncludeWord を付けると一緒に直せます'
     $detail = Read-XlsxSheet -Path $out -Index 2
     $wordLinks = @($detail.Links | Where-Object { $_.Target -like '*基本設計書.docx' })
     Assert-Equal 1 $wordLinks.Count '揺れ（ＩＤ）の出現箇所'

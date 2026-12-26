@@ -94,23 +94,24 @@
         }
         @{
             Id = 'Replace'; Label = '文字を置き換える（置換）'; Group = '設計書を作る・直す'; Tool = 'Replace-Excel.ps1'
-            Summary = '複数の Excel の文字を、まとめて置き換えます。最初は「試しに実行」で、変わる箇所を確かめてください。'
+            Summary = '複数の Excel と Word の文字を、まとめて置き換えます。最初は「試しに実行」で、変わる箇所を確かめてください。'
             Image = 'replace-excel.png'
-            Main = @('Pattern', 'Replacement', 'Path', 'SimpleMatch', 'ListPath', 'BackupDir', 'OutXlsx')
-            Labels = @{ Pattern = '置き換える文字'; Replacement = '置き換えた後の文字'; Path = '対象のファイル・フォルダ'; SimpleMatch = '入れた文字をそのまま置き換える'; ListPath = '置換リスト（CSV）'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '置き換えた箇所の一覧の保存先' }
+            Main = @('Pattern', 'Replacement', 'Path', 'SimpleMatch', 'IncludeWord', 'ListPath', 'BackupDir', 'OutXlsx')
+            Labels = @{ Pattern = '置き換える文字'; Replacement = '置き換えた後の文字'; Path = '対象のファイル・フォルダ'; SimpleMatch = '入れた文字をそのまま置き換える'; IncludeWord = 'Word の文書も置き換える'; ListPath = '置換リスト（CSV）'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '置き換えた箇所の一覧の保存先' }
             Notes = @{
                 Pattern = '大文字と小文字は区別しません。置換リストを使うときは、空欄にします。'; Replacement = '空欄にすると、文字を消します。'
                 Path = 'フォルダを入れると、中のフォルダも全部置き換えます。いくつでも入れられます。'
                 SimpleMatch = 'ふだんはチェックを入れたままにします。外すと、正規表現で置き換えます（置き換えた後の文字を \L$0 にすると小文字、\U$0 にすると大文字になります）。'
+                IncludeWord = 'チェックを外すと、Excel だけを置き換えます。'
                 ListPath = 'いくつもの言葉を一度に置き換えるときに使います。「置換前」「置換後」の列がある CSV です。'
                 BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'; OutXlsx = ''
             }
-            Required = @('Path'); Hide = @('Force'); Defaults = @{ SimpleMatch = $true }; Verbatim = @('Pattern', 'Replacement'); AllowEmpty = @('Replacement')
+            Required = @('Path'); Hide = @('Force'); Defaults = @{ SimpleMatch = $true; IncludeWord = $true }; Verbatim = @('Pattern', 'Replacement'); AllowEmpty = @('Replacement')
             Output = @('OutXlsx'); OutputName = '置換'
             WhatIf = $true; Confirm = 'ファイルの文字を置き換えます。よろしいですか？'; ConfirmArguments = @{ Force = $true }
-            Keywords = '置換 一括 小文字 大文字 グラフ 図形 SmartArt コメント ヘッダー フッター 正規表現'
+            Keywords = '置換 一括 Word ワード docx 小文字 大文字 グラフ 図形 SmartArt コメント ヘッダー フッター 正規表現'
             Details = @{
-                Target = '置き換えるところ', '選ばなければ、数式のほかを全部置き換えます。Value はセルの文字、Formula は数式、Comment はコメント、Shape は図形やグラフの文字、HeaderFooter はヘッダーとフッター、Validation は入力規則です。'
+                Target = '置き換えるところ', '選ばなければ、数式のほかを全部置き換えます。Value はセルの文字、Formula は数式、Comment はコメント、Shape は図形やグラフの文字、HeaderFooter はヘッダーとフッター、Validation は入力規則です。Word では、Value が本文と表、Shape がテキストボックスです。'
             }
         }
         @{
@@ -137,7 +138,7 @@
             Labels = @{ Path = '調べるファイル・フォルダ'; Glossary = '用語集（CSV）'; IncludeWord = 'Word の文書も調べる'; OutXlsx = '結果の保存先'; OutCsv = '置換リストの保存先（CSV）' }
             Notes = @{
                 Path = 'フォルダを入れると、中のフォルダも全部調べます。いくつでも入れられます。'; Glossary = '無くてもかまいません。「正しい表記」「揺れ」の列がある CSV を入れると、その言葉も調べます。'
-                IncludeWord = 'Word で見つかったものは、Word の置換（Ctrl+H）で直してください。'; OutXlsx = ''
+                IncludeWord = 'チェックを外すと、Excel だけを調べます。'; OutXlsx = ''
                 OutCsv = '入れると、置換リストを作ります。「文字を置き換える」の「置換リスト」に入れて使います。'
             }
             Required = @('Path'); Defaults = @{ IncludeWord = $true }

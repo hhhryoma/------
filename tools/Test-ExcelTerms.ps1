@@ -77,11 +77,6 @@ if ($IncludeWord) { $searchArgs['IncludeWord'] = $true }
 $hits = @(& $searchScript @searchArgs 6>$null | Where-Object { -not ($OutXlsx -and [string]::Equals($_.Path, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) })
 $fileCount = @($hits | ForEach-Object { $_.Path } | Sort-Object -Unique).Count
 
-function Test-WordPath {
-    param([string] $FilePath)
-    return @('.docx', '.docm') -contains [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
-}
-
 # 表記 → 出現箇所の一覧（用語集と自動の検出で別々に数える）。表記は大文字・小文字を区別する
 function New-OrdinalTable { return , (New-Object System.Collections.Hashtable([System.StringComparer]::Ordinal)) }
 $glossaryOcc = New-OrdinalTable
@@ -254,7 +249,7 @@ foreach ($r in $sorted) { $total += $r.Count }
 Write-Host ("{0} ファイルを調べました: 表記ゆれ {1} 種類（{2} か所）" -f $fileCount, $sorted.Count, $total)
 if ($OutCsv) { Write-Host "置換リストを保存しました: $OutCsv （確認・修正してから Replace-Excel.ps1 -ListPath で使えます）" }
 $wordFiles = @($sorted | ForEach-Object { $_.Occurrences } | Where-Object { Test-WordPath $_.Path } | ForEach-Object { $_.File } | Sort-Object -Unique)
-if ($wordFiles.Count -gt 0) { Write-Host ("Word の文書の揺れ（{0}）は Replace-Excel.ps1 では直せません。Word の置換（Ctrl+H）で直してください" -f ($wordFiles -join '、')) }
+if ($wordFiles.Count -gt 0) { Write-Host ("Word の文書の揺れ（{0}）は、Replace-Excel.ps1 に -IncludeWord を付けると一緒に直せます" -f ($wordFiles -join '、')) }
 if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 
 # .SYNOPSIS
@@ -288,7 +283,7 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #
 # .PARAMETER IncludeWord
 #     Word の文書（.docx / .docm）の本文・表・脚注・コメント・テキストボックスも調べます（「送る」の表記ゆれはこれを付けて実行します）。
-#     Word の揺れは Replace-Excel.ps1 では直せないので、Word の置換（Ctrl+H）で直してください。
+#     Word の揺れは、Replace-Excel.ps1 に -IncludeWord を付けると一緒に直せます。
 #
 # .PARAMETER NoExcel
 #     Excel を起動しません（.xls / .xlsb は調べられなくなります）。

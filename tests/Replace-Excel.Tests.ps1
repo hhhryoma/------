@@ -584,12 +584,161 @@ Test-Case 'Replace-Excel: Word の文書は置換していないことを、名�
     $warn = { param($p) @(& $tool 'どこにも無い文字' 'x' $p -WhatIf 6>$null 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { ConvertTo-Slash ([string]$_) } | Where-Object { $_ -match 'Word' }) }
     $said = @(& $warn $dir)
     Assert-Equal 1 $said.Count
-    Assert-Match $said[0] '2 件あります: 運用手順\.docx、下/マクロ付き\.docm。|2 件あります: 下/マクロ付き\.docm、運用手順\.docx。'
-    Assert-Match (@(& $warn (Join-Path $dir '運用手順.docx')) -join '') '1 件あります: 運用手順\.docx。' 'Word だけを指定したとき'
+    Assert-Match $said[0] '（2 件）: (運用手順\.docx、下/マクロ付き\.docm|下/マクロ付き\.docm、運用手順\.docx)。.*-IncludeWord'
+    Assert-Match (@(& $warn (Join-Path $dir '運用手順.docx')) -join '') '（1 件）: 運用手順\.docx。' 'Word だけを指定したとき'
     Assert-Equal 0 @(& $warn (Join-Path $dir '設計書.xlsx')).Count '無ければ何も言わない'
 
     # 多いときは 10 件と残りの件数
     $many = New-TestDir
     foreach ($i in 1..12) { New-WordDoc (Join-Path $many ('手順{0:00}.docx' -f $i)) @('x') }
-    Assert-Match (@(& $warn $many) -join '') '12 件あります: 手順01\.docx、.*手順10\.docx ほか 2 件。'
+    Assert-Match (@(& $warn $many) -join '') '（12 件）: 手順01\.docx、.*手順10\.docx ほか 2 件。'
+}
+
+function New-ReplaceDocx {
+    #     Word の置換のテスト用の文書。Body は w:body の中の XML（@P{文字} は段落、@R{文字} は文字の部分に置き換える）
+    param([string] $Path, [string] $Body, $Parts = [ordered]@{})
+    $x = {
+        param($t)
+        $t = [regex]::Replace($t, '@P\{([^}]*)\}', '<w:p>@R{$1}</w:p>')
+        [regex]::Replace($t, '@R\{([^}]*)\}', '<w:r><w:t xml:space="preserve">$1</w:t></w:r>')
+    }
+    $ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:v="urn:schemas-microsoft-com:vml"'
+    $all = [ordered]@{ 'word/document.xml' = '<w:document ' + $ns + '><w:body>' + $Body + '</w:body></w:document>' }
+    foreach ($k in $Parts.Keys) { $all[$k] = $Parts[$k].Replace('@NS', $ns) }
+    $fs = [System.IO.File]::Create($Path)
+    try {
+        $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
+        foreach ($k in $all.Keys) {
+            $sw = New-Object System.IO.StreamWriter($zip.CreateEntry($k).Open(), (New-Object System.Text.UTF8Encoding($false)))
+            $sw.Write('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + (& $x $all[$k])); $sw.Dispose()
+        }
+        $zip.Dispose()
+    }
+    finally { $fs.Dispose() }
+}
+
+function Invoke-WordReplace {
+    #     Word も置換し、「場所|種類|置換前|置換後」の並びを返す
+    param([string] $From, [string] $To, [string] $Path, [hashtable] $More = @{})
+    @(& (Join-Path $script:ToolsDir 'Replace-Excel.ps1') $From $To $Path -IncludeWord -Force @More 6>$null 3>$null | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Location, $_.Kind, $_.Before, $_.After })
+}
+
+$wordBox = '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:wsp><wps:txbx><w:txbxContent>@BOX</w:txbxContent></wps:txbx></wps:wsp></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>@BOX</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>'
+
+Test-Case 'Replace-Excel: -IncludeWord で、Word の段落・表・テキストボックス・脚注・ヘッダー・コメントを、書式を変えずに置換する（場所は Search-Excel と同じ）' {
+    $dir = New-TestDir
+    $path = Join-Path $dir '基本設計書.docx'
+    $body = '<w:p><w:commentRangeStart w:id="0"/>@R{受注}<w:r><w:rPr><w:b/></w:rPr><w:t>管理システム</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>' +
+        '<w:p>@R{残す }<w:del w:id="5" w:author="山田"><w:r><w:delText>受注管理（旧）</w:delText></w:r></w:del><w:ins w:id="6" w:author="山田">@R{受注管理（新）}</w:ins></w:p>' +
+        '<w:tbl><w:tr><w:tc>@P{名称}</w:tc><w:tc>@P{受注管理}@P{（受注管理の略称）}</w:tc></w:tr></w:tbl>' +
+        '<w:p>@R{図}' + $wordBox.Replace('@BOX', '@P{受注}@P{管理の画面}') + '</w:p>@P{変わらない}'
+    $note = '<w:footnotes @NS><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="1">@P{受注管理の注}</w:footnote></w:footnotes>'
+    New-ReplaceDocx $path $body ([ordered]@{ 'word/header1.xml' = '<w:hdr @NS>@P{受注管理 設計書}</w:hdr>'; 'word/footnotes.xml' = $note; 'word/comments.xml' = '<w:comments @NS><w:comment w:id="0" w:author="佐藤">@P{受注管理の名前を確認}</w:comment></w:comments>'; 'word/styles.xml' = '<w:styles @NS/>' })
+    $before = Read-PartText $path 'word/styles.xml'
+    $kept = Join-Path $dir '控え'
+
+    # -WhatIf では書き換えない
+    $hash = (Get-FileHash -LiteralPath $path).Hash
+    $plan = @(& (Join-Path $script:ToolsDir 'Replace-Excel.ps1') '受注管理' '販売管理' $path -IncludeWord -WhatIf 6>$null)
+    Assert-Equal 8 $plan.Count
+    Assert-Equal '置換予定' $plan[0].Result
+    Assert-Equal $hash (Get-FileHash -LiteralPath $path).Hash '試しに実行'
+
+    $found = @(& (Join-Path $script:ToolsDir 'Search-Excel.ps1') '受注管理' $path -IncludeWord 6>$null | ForEach-Object { $_.Location } | Sort-Object -Unique)
+    $done = Invoke-WordReplace '受注管理' '販売管理' $path @{ BackupDir = $kept }
+    Assert-Equal @(
+        '本文!段落 1|段落|受注管理システム|販売管理システム',
+        '本文!段落 2|段落|残す 受注管理（新）|残す 販売管理（新）',
+        '本文!表 1 の 1 行目|表|受注管理|販売管理',
+        '本文!表 1 の 1 行目|表|（受注管理の略称）|（販売管理の略称）',
+        '本文!テキストボックス 1|図形|受注↵管理の画面|販売↵管理の画面',
+        '脚注!段落 1|段落|受注管理の注|販売管理の注',
+        'ヘッダー!段落 1|ヘッダー・フッター|受注管理 設計書|販売管理 設計書',
+        '本文!段落 1|コメント|受注管理の名前を確認|販売管理の名前を確認') $done
+    Assert-Equal $found @($done | ForEach-Object { $_.Split('|')[0] } | Sort-Object -Unique) '検索で見つかる場所と同じ'
+    Assert-Equal 0 @(& (Join-Path $script:ToolsDir 'Search-Excel.ps1') '受注' $path -IncludeWord 6>$null).Count '残りなし'
+
+    Assert-WellFormed $path
+    $xml = Read-PartText $path 'word/document.xml'
+    Assert-Match $xml '<w:t xml:space="preserve">販売管理</w:t></w:r><w:r><w:rPr><w:b ?/></w:rPr><w:t[^>]*>システム</w:t>' '太字は「システム」に残る'
+    Assert-Match $xml '<w:delText>受注管理（旧）</w:delText>' '削除した変更履歴は変えない'
+    Assert-Equal 2 ([regex]::Matches($xml, '販売</w:t></w:r></w:p><w:p><w:r><w:t[^>]*>管理の画面').Count) 'テキストボックスは互換用の写しも同じにする'
+    Assert-Equal $before (Read-PartText $path 'word/styles.xml') 'ほかのパーツはそのまま'
+
+    # 元に戻せる
+    $null = & (Join-Path $script:ToolsDir 'Restore-ExcelBackup.ps1') $kept -Force 6>$null
+    Assert-Equal $hash (Get-FileHash -LiteralPath $path).Hash '元に戻す'
+}
+
+Test-Case 'Replace-Excel: Word のタブ・改行・ルビ・空になった行も、文書を壊さずに置換する' {
+    $dir = New-TestDir
+    $path = Join-Path $dir 'a.docx'
+    $ruby = '<w:r><w:ruby><w:rubyPr/><w:rt>@R{じゅちゅう}</w:rt><w:rubyBase>@R{受注}</w:rubyBase></w:ruby></w:r>'
+    New-ReplaceDocx $path ('<w:p>@R{項目}<w:r><w:tab/></w:r>@R{名前}<w:r><w:br/></w:r>@R{次の行}</w:p><w:p>' + $ruby + '@R{の説明}</w:p><w:p>' + $ruby + '@R{と出荷}</w:p>')
+    Assert-Equal @("本文!段落 1|段落|項目`t名前↵次の行|項目 名前`t次の行") (Invoke-WordReplace '項目\t名前\n' "項目 名前`t" $path)
+    Assert-Match (Read-PartText $path 'word/document.xml') '<w:p><w:r><w:t[^>]*>項目 名前</w:t><w:tab ?/></w:r>' 'タブは文字でなく w:tab にする'
+    Assert-Equal @('本文!段落 2|段落|受注の説明|販売の説明') (Invoke-WordReplace '受注の' '販売の' $path)
+    $xml = Read-PartText $path 'word/document.xml'
+    Assert-Equal 1 ([regex]::Matches($xml, '<w:ruby>').Count) '変えた文字のルビだけを外す'
+    Assert-Match $xml '<w:p><w:r><w:t[^>]*>販売の</w:t></w:r><w:r><w:t[^>]*>説明</w:t>'
+    Assert-Equal @("本文!段落 3|段落|受注と出荷|受注↵と出荷") (Invoke-WordReplace 'と出荷' "`nと出荷" $path) '改行も入れられる'
+    Assert-Match (Read-PartText $path 'word/document.xml') '<w:br ?/><w:t[^>]*>と出荷</w:t>'
+    Assert-WellFormed $path
+
+    # テキストボックスで文字が無くなった段落は消す。セルの最後の段落と、ブックマークのある段落は残す
+    $box = Join-Path $dir 'b.docx'
+    New-ReplaceDocx $box ('<w:p>' + $wordBox.Replace('@BOX', '@P{受注}@P{管理}@P{の画面}') + '</w:p><w:p>' + $wordBox.Replace('@BOX', '<w:tbl><w:tr><w:tc>@P{受注}</w:tc><w:tc>@P{管理}</w:tc></w:tr></w:tbl><w:p><w:bookmarkStart w:id="1" w:name="x"/>@R{受注}<w:bookmarkEnd w:id="1"/></w:p>@P{管理}') + '</w:p>')
+    $null = Invoke-WordReplace '受注管理' '' $box
+    Assert-WellFormed $box
+    $xml = Read-PartText $box 'word/document.xml'
+    Assert-Equal 2 ([regex]::Matches($xml, '<w:txbxContent><w:p><w:r><w:t[^>]*>の画面</w:t></w:r></w:p></w:txbxContent>').Count) '空の段落は消す'
+    Assert-Equal 4 ([regex]::Matches($xml, '<w:tc><w:p>').Count) 'セルには段落が残る'
+    Assert-Equal 2 ([regex]::Matches($xml, '<w:bookmarkStart').Count)
+}
+
+Test-Case 'Replace-Excel: Word の表紙のタイトルなど、文書のプロパティを表示している文字は、プロパティも一緒に 1 回だけ置換する（元の文字に戻らないように）' {
+    $path = Join-Path (New-TestDir) '基本設計書.docx'
+    $sdt = '<w:sdt><w:sdtPr><w:dataBinding w:prefixMappings="@MAP" w:xpath="@XPATH" w:storeItemID="@ID"/></w:sdtPr><w:sdtContent>@P{@TEXT}</w:sdtContent></w:sdt>'
+    $title = $sdt.Replace('@MAP', "xmlns:ns0='http://purl.org/dc/elements/1.1/' xmlns:ns1='http://schemas.openxmlformats.org/package/2006/metadata/core-properties' ").Replace('@XPATH', '/ns1:coreProperties[1]/ns0:title[1]').Replace('@ID', '{6C3C8BC8-F283-45AE-878A-BAB7291924A1}').Replace('@TEXT', '設計書 第1版')
+    $custom = $sdt.Replace('@MAP', "xmlns:q='urn:cover'").Replace('@XPATH', '/q:cover/q:version').Replace('@ID', '{11111111-2222-3333-4444-555555555555}').Replace('@TEXT', '第1版')
+    $field = { param($code, $text) '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ' + $code + ' </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>@R{' + $text + '}<w:r><w:fldChar w:fldCharType="end"/></w:r>' }
+    $body = $title + $custom + '<w:p>' + (& $field 'TITLE  \* MERGEFORMAT' '設計書 第1版') + (& $field 'DOCPROPERTY "版" \* MERGEFORMAT' '第1版') + (& $field 'FILENAME' '第1版.docx') + (& $field 'PAGE' '第1版') + '</w:p>'
+    New-ReplaceDocx $path $body ([ordered]@{
+            'docProps/core.xml' = '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>設計書 第1版</dc:title><dc:subject>第1版の件名</dc:subject></cp:coreProperties>'
+            'docProps/custom.xml' = '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><property pid="2" name="版"><vt:lpwstr>第1版</vt:lpwstr></property><property pid="3" name="別"><vt:lpwstr>第1版</vt:lpwstr></property></Properties>'
+            'customXml/item1.xml' = '<cover xmlns="urn:cover"><version>第1版</version></cover>'
+            'customXml/itemProps1.xml' = '<ds:datastoreItem ds:itemID="{11111111-2222-3333-4444-555555555555}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"/>'
+        })
+    $all = @(& (Join-Path $script:ToolsDir 'Replace-Excel.ps1') '第(\d)版' '第1$1版' $path -IncludeWord -Force 6>$null 3>&1)
+    $warned = @($all | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+    Assert-Equal 1 $warned.Count
+    Assert-Match ([string]$warned[0]) 'フィールド FILENAME）' '元の文字に戻るもの（ページ番号などは知らせない）'
+    Assert-Equal @('文書のプロパティ!タイトル|設計書 第11版', '文書のプロパティ!版|第11版') @($all | Where-Object { $_.Kind -eq 'プロパティ' } | ForEach-Object { '{0}|{1}' -f $_.Location, $_.After })
+    Assert-Match (Read-PartText $path 'docProps/core.xml') '<dc:title>設計書 第11版</dc:title><dc:subject>第1版の件名</dc:subject>' '表示していないプロパティは変えない。2 か所に表示していても 1 回だけ'
+    Assert-Match (Read-PartText $path 'docProps/custom.xml') 'name="版"><vt:lpwstr>第11版</vt:lpwstr>.*name="別"><vt:lpwstr>第1版<'
+    Assert-Match (Read-PartText $path 'customXml/item1.xml') '<version>第11版</version>'
+}
+
+Test-Case 'Replace-Excel: Word の対象は -Target と部分の名前で絞り込める。読めない文書は書き換えずに知らせる' {
+    $dir = New-TestDir
+    $path = Join-Path $dir 'a.docx'
+    $make = { New-ReplaceDocx $path ('@P{受注}<w:p>' + $wordBox.Replace('@BOX', '@P{受注}') + '</w:p>') ([ordered]@{ 'word/footer1.xml' = '<w:ftr @NS>@P{受注}</w:ftr>' }) }
+    $where = { param($more) @(Invoke-WordReplace '受注' '販売' $path $more | ForEach-Object { $_.Split('|')[0] }) }
+    & $make; Assert-Equal @('本文!段落 1') (& $where @{ Target = 'Value' })
+    & $make; Assert-Equal @('本文!テキストボックス 1') (& $where @{ Target = 'Shape' })
+    & $make; Assert-Equal @('フッター!段落 1') (& $where @{ Target = 'HeaderFooter' })
+    & $make; Assert-Equal @('フッター!段落 1') (& $where @{ SheetNamePattern = 'フッター' })
+    & $make; Assert-Equal @('本文!段落 1', '本文!テキストボックス 1') (& $where @{ SheetNameExclude = 'フッター' })
+
+    # Strict Open XML 形式は、1 つも見つからないように見えてしまうので、失敗として知らせる（検索も）
+    & $make
+    Edit-ZipText $path 'word/document.xml' { param($t) $t.Replace('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main') }
+    $r = @(& (Join-Path $script:ToolsDir 'Replace-Excel.ps1') '受注' '販売' $path -IncludeWord -Force 6>$null 3>$null)
+    Assert-Equal '失敗' $r[0].Result
+    Assert-Match $r[0].Detail 'Strict Open XML 形式'
+    Assert-Match (@(& (Join-Path $script:ToolsDir 'Search-Excel.ps1') '受注' $path -IncludeWord 6>$null 3>&1) -join '') 'Strict Open XML 形式'
+
+    # パスワード付きの文書
+    [System.IO.File]::WriteAllBytes($path, [byte[]](0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1))
+    Assert-Equal 'スキップ' @(& (Join-Path $script:ToolsDir 'Replace-Excel.ps1') '受注' '販売' $path -IncludeWord -Force 6>$null 3>$null)[0].Result
 }
