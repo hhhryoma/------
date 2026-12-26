@@ -313,8 +313,8 @@
             Image = 'compare-excel.png'
             Main = @('Old', 'New', 'OutHtml', 'OutXlsx')
             Labels = @{ Old = '旧（変更前）のファイル・フォルダ'; New = '新（変更後）のファイル・フォルダ'; OutHtml = '差分の画面の保存先'; OutXlsx = '差分の一覧の保存先' }
-            Notes = @{ Old = '前の版を入れます。'; New = '新しい版を入れます。フォルダどうしなら、同じ名前のファイルを比べます（版数だけが違う名前も、同じものとして比べます）。'; OutHtml = 'ブラウザーで開きます。'; OutXlsx = '' }
-            Output = @('OutHtml', 'OutXlsx'); OutputName = '差分'; Keywords = '差分 比較 diff ブック スクリーンショット 図形 ブラウザー HTML 文書 シート 方眼 色付け 画面レイアウト 移動 保存'
+            Notes = @{ Old = '前の版を入れます。'; New = '新しい版を入れます。フォルダどうしなら、同じ名前のファイルを比べます（名前や場所が変わったファイルも、中身が似ていれば組にして比べます）。'; OutHtml = 'ブラウザーで開きます。'; OutXlsx = '' }
+            Output = @('OutHtml', 'OutXlsx'); OutputName = '差分'; Keywords = '差分 比較 diff ブック スクリーンショット 図形 ブラウザー HTML 文書 シート 方眼 色付け 画面レイアウト 移動 保存 名前変更 版数 ファイル名'
         }
         @{
             Id = 'CompareVersions'; Label = '版を続けて比べる'; Group = '変わったところを見る'; Tool = 'Compare-Excel.ps1'; Set = 'Versions'
