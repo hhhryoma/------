@@ -3418,6 +3418,17 @@ function Get-FolderFile {
         $shown++
     }
 }
+
+function Write-OldFormatNotice {
+    #     古い形式（.xls・.xlsb）のために扱わなかったファイルを、1 つの警告で知らせる（検索では見つかるので、黙って飛ばすと直し漏れになる）
+    #     $Files: フルパス → 表示する名前、$Undone: 「置換していない」のように、していないこと
+    param([hashtable] $Files, [string] $Undone)
+    if ($Files.Count -eq 0) { return }
+    $names = @($Files.Values | Sort-Object)
+    $list = @($names | Select-Object -First 10) -join '、'
+    if ($names.Count -gt 10) { $list += ' ほか {0} 件' -f ($names.Count - 10) }
+    Write-Warning ('古い形式（.xls・.xlsb）は扱えないため、{0}ファイルが {1} 件あります: {2}。Excel で .xlsx に保存し直すと扱えます' -f $Undone, $names.Count, $list)
+}
 function Get-PathItem {
     #     引数のパスのファイル・フォルダ。その名前のものがあればそれ（「設計書[旧].xlsx」のように [ ] を含む名前のため）、
     #     無ければワイルドカード（*.xlsx など）として探す。見つからなければ空
