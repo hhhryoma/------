@@ -1,5 +1,6 @@
 ﻿#     Export-ExcelToPdf.ps1 のテスト。PDF 出力は Excel が必要なため、Excel を使わないところ（-CountOnly・-WhatIf、
-#     -SkipExisting ですべてスキップするとき）だけを確かめる
+#     -SkipExisting ですべてスキップするとき）だけを確かめる。Word は、代わりの部品（New-FakeWord）を使って
+#     呼び出し方と後始末を確かめる（実際の Word での出力は確かめていない）
 
 $ExportPdf = Join-Path $script:ToolsDir 'Export-ExcelToPdf.ps1'
 $pdfDir = Join-Path $script:Fixtures 'pdf'
@@ -45,6 +46,102 @@ function New-UpdatedPdf {
     [void]$sb.Append($xref.ToString())
     [void]$sb.Append(("trailer`n<< /Size {0} /Root 1 0 R /Prev {1} >>`nstartxref`n{2}`n%%EOF`n" -f $size, $prev, $start))
     [System.IO.File]::WriteAllBytes($Path, $latin1.GetBytes($sb.ToString()))
+}
+
+function New-FakeWord {
+    #     Word の代わり。呼ばれたことを Calls に記録し、PDF は 3 ページの見本を写して作る。
+    #     「保護」を名前に含む文書は、パスワードの違いで開けないものとする。$LeftOpen: 使う人が開いたままの文書の数
+    #     （別のスクリプトの中から呼ばれるので、使う変数は GetNewClosure で持たせる）
+    param([int] $LeftOpen)
+    $calls = New-Object System.Collections.Generic.List[string]
+    $sample = Join-Path $pdfDir 'a4x3.pdf'
+    $export = {
+        $calls.Add('Export ' + (@($args | ForEach-Object { [System.IO.Path]::GetFileName([string]$_) }) -join ','))
+        Copy-Item -LiteralPath $sample -Destination $args[0] -Force
+    }.GetNewClosure()
+    $close = { $calls.Add("Close $($args[0])") }.GetNewClosure()
+    $open = {
+        $calls.Add('Open ' + (@($args | ForEach-Object { [System.IO.Path]::GetFileName([string]$_) }) -join ','))
+        if ([string]$args[0] -like '*保護*') { throw 'パスワードが正しくありません' }
+        $doc = [pscustomobject]@{ Revisions = [pscustomobject]@{ Count = 3 }; Comments = [pscustomobject]@{ Count = 0 } }
+        $doc | Add-Member -MemberType ScriptMethod -Name ExportAsFixedFormat -Value $export
+        $doc | Add-Member -MemberType ScriptMethod -Name Close -Value $close
+        return $doc
+    }.GetNewClosure()
+    $quit = { $calls.Add("Quit $($args[0]) 表示 $($this.Visible) 警告 $($this.DisplayAlerts) マクロ $($this.AutomationSecurity)") }.GetNewClosure()
+    $documents = [pscustomobject]@{ Count = $LeftOpen }
+    $documents | Add-Member -MemberType ScriptMethod -Name Open -Value $open
+    $word = [pscustomobject]@{ Visible = $true; DisplayAlerts = -1; AutomationSecurity = 1; Documents = $documents; Calls = $calls }
+    $word | Add-Member -MemberType ScriptMethod -Name Quit -Value $quit
+    return $word
+}
+
+function Invoke-WithFakeWord {
+    #     New-Object -ComObject だけを代わりの部品に差し替えて、$Script を実行する。$Word が $null なら、Word が入っていないものとする
+    param($Word, [scriptblock] $Script)
+    $replaced = {
+        if ($args[0] -eq '-ComObject') {
+            if ($args[1] -ne 'Word.Application' -or $null -eq $Word) { throw 'クラスが登録されていません' }
+            $Word.Calls.Add('Start')
+            return $Word
+        }
+        Microsoft.PowerShell.Utility\New-Object @args
+    }.GetNewClosure()
+    Set-Item -Path 'function:global:New-Object' -Value $replaced
+    try { & $Script } finally { Remove-Item -Path 'function:global:New-Object' }
+}
+
+Test-Case 'Export-ExcelToPdf: -IncludeWord で Word の文書も PDF にする。読み取り専用で開き、保存せずに閉じ、最後に Word を終わらせる' {
+    $src = New-TestDir
+    foreach ($n in '資料/手順書.docx', '資料/古い手順.doc', '議事録.docm', '保護された文書.docx') { New-WordDoc (Join-Path $src $n) @('本文') }
+    $out = Join-Path (New-TestDir) 'pdf'
+    $word = New-FakeWord
+    $r = Invoke-WithFakeWord $word { Invoke-PdfExport @{ Path = $src; OutputRoot = $out; IncludeWord = $true } }
+    foreach ($n in '手順書.docx', '古い手順.doc', '議事録.docm') {
+        Assert-Equal '成功|3|変更履歴 3 件は PDF に出していない' ('{0}|{1}|{2}' -f $r[$n].結果, $r[$n].ページ数, $r[$n].詳細) $n
+        Assert-True (Test-Path -LiteralPath $r[$n].出力先) $n
+    }
+    Assert-Equal (Join-Path $out (Join-Path '資料' '手順書.pdf')) $r['手順書.docx'].出力先 'フォルダ構成のまま'
+    Assert-Equal '失敗' $r['保護された文書.docx'].結果
+    Assert-Match $r['保護された文書.docx'].詳細 'パスワードが正しくありません'
+    $calls = $word.Calls.ToArray()
+    Assert-Equal 1 @($calls -eq 'Start').Count 'Word は 1 回だけ起動する'
+    # 変換の確認なし・読み取り専用・最近使ったファイルに足さない・ダミーのパスワード
+    Assert-True ($calls -contains 'Open 手順書.docx,False,True,False,x,x,False,x') ($calls -join ' / ')
+    Assert-True ($calls -contains 'Export 手順書.pdf,17,False,0,0,1,1,0,True') ($calls -join ' / ')
+    Assert-Equal 3 @($calls -eq 'Close 0').Count '開いた文書は、保存せずに閉じる'
+    Assert-Equal 'Quit 0 表示 False 警告 0 マクロ 3' $calls[-1]
+}
+
+Test-Case 'Export-ExcelToPdf: 実行中に使う人が Word で開いた文書があれば、Word を終わらせずに表示する' {
+    $src = New-TestDir
+    New-WordDoc (Join-Path $src '手順書.docx') @('本文')
+    $word = New-FakeWord -LeftOpen 1
+    # Word の文書を 1 つだけ指定したときは、-IncludeWord が無くても PDF にする
+    $r = Invoke-WithFakeWord $word { Invoke-PdfExport @{ Path = (Join-Path $src '手順書.docx'); WarningAction = 'SilentlyContinue' } }
+    Assert-Equal '成功' $r['手順書.docx'].結果
+    Assert-Equal 0 @($word.Calls | Where-Object { $_ -like 'Quit*' }).Count
+    Assert-True $word.Visible
+}
+
+Test-Case 'Export-ExcelToPdf: Word を起動できないときは、Word の文書だけを失敗にする。Excel と同じ名前の文書は、PDF の名前に拡張子も含める' {
+    $src = New-TestDir
+    Copy-Item -LiteralPath $pdfBook -Destination (Join-Path $src '設計書.xlsx')
+    foreach ($n in '設計書.docx', '手順書.docx') { New-WordDoc (Join-Path $src $n) @('本文') }
+    (Get-Item -LiteralPath (Join-Path $src '設計書.xlsx')).LastWriteTime = (Get-Date).AddMinutes(-10)
+    Copy-Item -LiteralPath (Join-Path $pdfDir 'a4x3.pdf') -Destination (Join-Path $src '設計書.xlsx.pdf')
+    (Get-Item -LiteralPath (Join-Path $src '設計書.xlsx.pdf')).LastWriteTime = Get-Date
+    $r = Invoke-WithFakeWord $null { Invoke-PdfExport @{ Path = $src; IncludeWord = $true; SkipExisting = $true; WarningAction = 'SilentlyContinue' } }
+    Assert-Equal 'スキップ|失敗|失敗' (@('設計書.xlsx', '設計書.docx', '手順書.docx' | ForEach-Object { $r[$_].結果 }) -join '|')
+    Assert-Match $r['手順書.docx'].詳細 'Word を起動できません'
+    # シートごとに出力するときも、Word の文書は 1 つの PDF にする
+    $text = Get-HostText { & $ExportPdf -Path $src -IncludeWord -PerSheet -WhatIf }
+    Assert-Match $text '(?m)^設計書\.docx\s+設計書\.docx\.pdf\s'
+    Assert-Match $text '(?m)^手順書\.docx\s+手順書\.pdf\s'
+    # -IncludeWord を付けないと Word は PDF にせず、そのことを知らせる
+    $text = Get-HostText { & $ExportPdf -Path $src -WhatIf }
+    Assert-NotMatch $text '(?m)^手順書\.docx\s'
+    Assert-Match $text 'PDF にしていないファイル 2 件（Word 2 件）: .*-IncludeWord'
 }
 
 Test-Case 'Export-ExcelToPdf: -CountOnly で PDF のページ数を数える' {

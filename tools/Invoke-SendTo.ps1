@@ -39,7 +39,7 @@ $actions = [ordered]@{
     Actions     = @{ Label = '議事録の宿題'; File = '議事録の宿題'; Tool = 'Export-ActionItems.ps1'; Detail = '議事録（Word・Excel・テキスト）かそのフォルダを選ぶと、宿題（担当・期限付き）と決定事項を抜き出し、課題管理表の形の Excel を開きます' }
     Merge       = @{ Label = '1 つにまとめる'; File = 'まとめ'; Tool = 'Merge-Excel.ps1'; Detail = '選んだ Excel（またはフォルダの中の Excel）のシートを、元のファイルとシートが分かる目次を付けて 1 つのブックにまとめ、開きます' }
     JoinTable   = @{ Label = '一覧を 1 つの表につなげる'; File = '一覧のまとめ'; Tool = 'Join-ExcelTable.ps1'; Detail = '選んだ Excel（またはフォルダの中の Excel）にある同じ形の一覧の行を、元のファイル・シート・行の列を付けて 1 つの表につなげ、開きます' }
-    Pdf         = @{ Label = 'PDF にする'; Tool = 'Export-ExcelToPdf.ps1'; Literal = $true; Detail = 'Excel を PDF にして、元のファイルと同じフォルダに保存します（Excel が必要）' }
+    Pdf         = @{ Label = 'PDF にする'; Tool = 'Export-ExcelToPdf.ps1'; Literal = $true; Detail = 'Excel・Word を PDF にして、元のファイルと同じフォルダに保存します（Excel・Word が必要）' }
 }
 
 if ($Action -eq 'List') {
@@ -171,7 +171,7 @@ try {
             if ($changed.Count -gt 0) { $changed | Format-Table File, Result, Detail -AutoSize -Wrap | Out-Host }
         }
         'Pdf' {
-            foreach ($t in $toolPaths) { & $tool -Path $t | Out-Host }
+            foreach ($t in $toolPaths) { & $tool -Path $t -IncludeWord | Out-Host }
         }
         'Quality' {
             if ($targets.Count -ne 1) { throw "案件のフォルダ（品質評価の設定.csv を置いたフォルダ）か、設定ファイルを 1 つ選んでください（$($targets.Count) 件選ばれています）" }
@@ -313,4 +313,4 @@ if ($failure) { throw $failure }
 #     .\Invoke-SendTo.ps1 -Action List
 #
 # .NOTES
-#     要件: PowerShell 5.1 以降。PDF にする（Pdf）だけは Excel が必要です。同じフォルダに各ツールと ExcelTools.psm1 が必要です。
+#     要件: PowerShell 5.1 以降。PDF にする（Pdf）だけは Excel（Word の文書は Word）が必要です。同じフォルダに各ツールと ExcelTools.psm1 が必要です。
