@@ -730,6 +730,71 @@ Test-Case 'Replace-Excel: -IncludeName は、ほかのブックのシートへ�
     Assert-Match (Read-PartText (Join-Path $dir '目次.xlsx') 'xl/worksheets/sheet1.xml') 'location="受注一覧!B5"'
 }
 
+Test-Case 'Replace-Excel: -IncludeName は、Word からのリンク・フィールド・貼り付けた表とグラフにあるシート名と名前の定義も直す。ファイル名と一緒に変えても、後から変えても同じ' {
+    $make = {
+        $dir = New-TestDir
+        $book = Join-Path $dir '受注設計.xlsx'
+        New-SheetsBook $book ([ordered]@{ '受注一覧' = @(@('a'), @('1')); '受注 詳細' = @(@('b'), @('2')); '概要' = @(@('c'), @('3')) })
+        Edit-ZipText $book 'xl/workbook.xml' { param($x) $x -replace '</sheets>', '</sheets><definedNames><definedName name="受注範囲">受注一覧!$A$1:$B$2</definedName></definedNames>' }
+        $full = $book.Replace('\', '/').TrimStart('/')
+        $word = Join-Path $dir '説明.docx'
+        New-WordDoc $word @('説明')
+        $targets = @('受注設計.xlsx', '受注設計.xlsx#受注一覧!C3', "file:///$full!受注一覧!R1C1:R5C3", 'https://example.com/受注設計.xlsx', '無い.xlsx')
+        $links = @(@(1, "w:anchor=""受注一覧!A1"""), @(1, "w:anchor=""'受注 詳細'!B2"""), @(1, 'w:anchor="受注範囲"'), @(1, 'w:docLocation="概要!A1"'), @(4, 'w:anchor="受注一覧!A1"'), @(5, 'w:anchor="受注一覧!A1"'))
+        $body = -join @($links | ForEach-Object { '<w:p><w:hyperlink xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId{0}" {1}><w:r><w:t>x</w:t></w:r></w:hyperlink></w:p>' -f ($_[0] + 70), $_[1] })
+        $body += '<w:p><w:hyperlink w:anchor="受注一覧"><w:r><w:t>しおり</w:t></w:r></w:hyperlink></w:p>'
+        $fields = @(@(' HYPERLINK "受注設計.xlsx" \l "受注', '一覧!A1" \o "受注の一覧" '), @(' HYPERLINK \l "受注一覧" '), @(' LINK Excel.Sheet.12 ".\\受注設計.xlsx" "受注 詳細!R1C1:R2C2" \a \f 5 '), @(' LINK Excel.Sheet.12 .\\受注設計.xlsx 受注範囲 \a '), @(' LINK Excel.Chart.8 "受注設計.xlsx" "受注一覧![受注設計.xlsx]受注一覧 グラフ 1" \a '))
+        foreach ($f in $fields) { $body += '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>' + (-join @($f | ForEach-Object { '<w:r><w:instrText xml:space="preserve">' + $_ + '</w:instrText></w:r>' })) + '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>' }
+        Edit-ZipText $word 'word/document.xml' { param($x) $x.Replace('</w:body>', $body + '</w:body>') }
+        $rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{0}</Relationships>'
+        $rel = '<Relationship Id="rId{0}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{1}" Target="{2}" TargetMode="External"/>'
+        Set-TestZipParts $word @{
+            'word/_rels/document.xml.rels' = ($rels -f (-join @(for ($i = 0; $i -lt $targets.Count; $i++) { $rel -f ($i + 71), 'hyperlink', $targets[$i] })))
+            'word/charts/chart1.xml' = '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:f>[受注設計.xlsx]受注一覧!$A$1</c:f><c:f>''[受注設計.xlsx]受注 詳細''!$A$1:$A$3</c:f><c:f>(概要!$A$1,受注一覧!$C$1)</c:f><c:f>[受注設計.xlsx]!受注範囲</c:f><c:externalData r:id="rId1"/></c:chartSpace>'
+            'word/charts/_rels/chart1.xml.rels' = ($rels -f ($rel -f 1, 'oleObject', '受注設計.xlsx'))
+        }
+        $dir
+    }
+    $check = {
+        param($Dir, [string] $Book)
+        $word = Join-Path $Dir '説明.docx'
+        $doc = (Read-PartText $word 'word/document.xml').Replace('&apos;', "'")
+        Assert-Equal @('販売一覧!A1', "'販売 詳細'!B2", '販売範囲', '受注一覧!A1', '受注一覧!A1', '受注一覧') @([regex]::Matches($doc, 'w:anchor="([^"]*)"') | ForEach-Object { $_.Groups[1].Value }) 'URL・無いブック・Word の中へのリンクは変えない'
+        Assert-Equal @("HYPERLINK ""$Book"" \l ""販売一覧!A1"" \o ""受注の一覧""", 'HYPERLINK \l "受注一覧"', "LINK Excel.Sheet.12 "".\\$Book"" ""販売 詳細!R1C1:R2C2"" \a \f 5", "LINK Excel.Sheet.12 .\\$Book 販売範囲 \a", "LINK Excel.Chart.8 ""$Book"" ""販売一覧![$Book]販売一覧 グラフ 1"" \a") `
+            @([regex]::Matches($doc, '<w:instrText[^>]*>([^<]+)</w:instrText>') | ForEach-Object { $_.Groups[1].Value.Trim() })
+        $rels = Read-PartText $word 'word/_rels/document.xml.rels'
+        Assert-Match $rels ('Target="' + [regex]::Escape($Book) + '#販売一覧!C3"')
+        Assert-Match $rels ('Target="file:///[^"]*/' + [regex]::Escape($Book) + '!販売一覧!R1C1:R5C3"')
+        Assert-Equal @("[$Book]販売一覧!`$A`$1", "'[$Book]販売 詳細'!`$A`$1:`$A`$3", '(概要!$A$1,販売一覧!$C$1)', "[$Book]!販売範囲") @([regex]::Matches((Read-PartText $word 'word/charts/chart1.xml').Replace('&apos;', "'"), '<c:f>([^<]*)</c:f>') | ForEach-Object { $_.Groups[1].Value })
+        Assert-WellFormed $word
+    }
+    $options = @{ Pattern = '受注'; Replacement = '販売'; SimpleMatch = $true; IncludeName = $true; IncludeWord = $true; Force = $true }
+
+    # シート名だけ → 後からファイル名も
+    $dir = & $make
+    $r = Invoke-Replace ($options + @{ Path = $dir })
+    & $check $dir '受注設計.xlsx'
+    $links = @($r | Where-Object { $_.Kind -eq 'リンク' } | ForEach-Object { '{0}|{1} → {2}' -f $_.Location, $_.Before, $_.After })
+    Assert-Equal 10 $links.Count
+    Assert-True ($links -contains "本文|受注設計.xlsx#'受注 詳細'!B2 → 受注設計.xlsx#'販売 詳細'!B2") ($links -join "`n")
+    Assert-Equal 0 (Invoke-Replace ($options + @{ Path = $dir })).Count '2 回目は何も変わらない'
+    $null = Invoke-Replace ($options + @{ Path = $dir; IncludeFileName = $true })
+    & $check $dir '販売設計.xlsx'
+
+    # 一緒に変えたときは、同じリンクの記録は 1 件
+    $dir = & $make
+    $r = Invoke-Replace ($options + @{ Path = $dir; IncludeFileName = $true })
+    & $check $dir '販売設計.xlsx'
+    Assert-Equal 1 @($r | Where-Object { $_.Before -ceq '受注設計.xlsx#受注一覧!C3' -and $_.After -ceq '販売設計.xlsx#販売一覧!C3' }).Count
+    Assert-Equal 0 @($r | Where-Object { $_.Kind -eq 'リンク' -and $_.Before -like '*販売*' }).Count
+
+    # Word だけ後から置換しても、ブックの今のシート名と名前に合わせる
+    $dir = & $make
+    $null = Invoke-Replace ($options + @{ Path = (Join-Path $dir '受注設計.xlsx') })
+    $null = Invoke-Replace ($options + @{ Path = (Join-Path $dir '説明.docx') })
+    & $check $dir '受注設計.xlsx'
+}
+
 Test-Case 'Replace-Excel: 付けないときはシート名を変えず、置換していないシート名・名前の定義を知らせる。結果の一覧のリンクは新しいシート名になる' {
     $dir = New-TestDir
     $file = Join-Path $dir 'a.xlsx'

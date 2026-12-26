@@ -876,7 +876,7 @@ function Update-SheetShapes {
 $script:FormulaRx = Get-FormulaTokenRx
 $script:LinkTextRx = New-Object System.Text.RegularExpressions.Regex('\b(?:INDIRECT|HYPERLINK)\(', 'IgnoreCase')
 $script:Renames = @{}      # ブックのパス → Get-NameChange の結果（-IncludeName のとき、全部のブックを先に調べておく）
-$script:LinkedBooks = @{}  # リンク先のブックのパス → シート名（無い・読めないブックなら $null）
+$script:LinkedBooks = @{}  # リンク先のブックのパス → シート名（Sheets）と名前の定義（Names）（無い・読めないブックなら $null）
 $script:RuledNames = New-Object 'System.Collections.Generic.Dictionary[string,string]'
 $script:Masks = New-Object System.Collections.Generic.List[object]
 $script:LinkChanged = $false
@@ -922,7 +922,7 @@ function Get-DefinedNameProblem {
 
 function Get-NameChange {
     #     ブックのシート名・名前の定義を置換すると、どう変わるかを求める。
-    #     戻り値: Sheets・Names（変わるものだけの 元の名前 → 新しい名前）・All（元のシート名）・Final（置換した後のシート名）・
+    #     戻り値: Sheets・Names（変わるものだけの 元の名前 → 新しい名前）・All（元のシート名）・Final・FinalNames（置換した後のシート名・名前の定義）・
     #     Notes（置換できないものの知らせ）・Protected（ブックの構成が保護されているか）
     param($Package, [System.Xml.XmlDocument] $Workbook)
 
@@ -932,6 +932,7 @@ function Get-NameChange {
         Names = New-Object 'System.Collections.Generic.Dictionary[string,string]' $ignoreCase
         All = New-Object 'System.Collections.Generic.HashSet[string]' $ignoreCase
         Final = New-Object 'System.Collections.Generic.HashSet[string]' $ignoreCase
+        FinalNames = New-Object 'System.Collections.Generic.HashSet[string]' $ignoreCase
         Notes = New-Object System.Collections.Generic.List[string]
         ReadOnly = $false
     }
@@ -1000,6 +1001,10 @@ function Get-NameChange {
         $used[(& $fold $new)] = $true
         $result.Names[$name] = $new
     }
+    foreach ($n in $Workbook.SelectNodes("//*[local-name()='definedNames']/*[local-name()='definedName']")) {
+        $name = $n.GetAttribute('name')
+        [void]$result.FinalNames.Add($(if ($result.Names.ContainsKey($name)) { $result.Names[$name] } else { $name }))
+    }
     return $result
 }
 
@@ -1045,17 +1050,18 @@ function Get-LinkedBook {
 }
 
 function Convert-LinkedSheet {
-    #     ほかのブックのシート名を、そのブックで変えた後の名前にする（変わらなければ空）。
-    #     今回いっしょに変えるシートのほか、前に変えてリンクだけが古い名前で残っているもの（そのブックに今の名前のシートが無く、置換した名前のシートがある）も直す
-    param([string] $Target, [string] $Name, [string] $Dir)
+    #     ほかのブックのシート名（-DefinedName なら名前の定義）を、そのブックで変えた後の名前にする（変わらなければ空）。
+    #     今回いっしょに変えるもののほか、前に変えてリンクだけが古い名前で残っているもの（そのブックに今の名前が無く、置換した名前がある）も直す
+    param([string] $Target, [string] $Name, [string] $Dir, [switch] $DefinedName)
     $new = Get-RuledName $Name
     if ($new -ceq $Name) { return '' }
     $path = Get-LinkedBook $Target $Dir
     if (-not $path) { return '' }
     $change = $script:Renames[$path]
     if ($change -and -not $change.ReadOnly) {
-        if ($change.Sheets.ContainsKey($Name)) { return $change.Sheets[$Name] }
-        $final = $change.Final
+        $renamed = $change.Sheets; $final = $change.Final
+        if ($DefinedName) { $renamed = $change.Names; $final = $change.FinalNames }
+        if ($renamed.ContainsKey($Name)) { return $renamed[$Name] }
     }
     else {
         if (-not $script:LinkedBooks.ContainsKey($path)) {
@@ -1065,18 +1071,21 @@ function Convert-LinkedSheet {
                     $package = Open-ZipPackage -FilePath $path
                     try {
                         $doc = Read-PartXml -Package $package -PartName (Get-WorkbookPart $package)
-                        $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-                        foreach ($s in $doc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) { [void]$set.Add($s.GetAttribute('name')) }
-                        $script:LinkedBooks[$path] = $set
+                        $found = [pscustomobject]@{ Sheets = (New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)); Names = (New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)) }
+                        foreach ($s in $doc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) { [void]$found.Sheets.Add($s.GetAttribute('name')) }
+                        foreach ($n in $doc.SelectNodes("//*[local-name()='definedNames']/*[local-name()='definedName']")) { [void]$found.Names.Add($n.GetAttribute('name')) }
+                        $script:LinkedBooks[$path] = $found
                     }
                     finally { $package.Zip.Dispose() }
                 }
             }
             catch { $script:LinkedBooks[$path] = $null }
         }
-        $final = $script:LinkedBooks[$path]
+        if ($null -eq $script:LinkedBooks[$path]) { return '' }
+        $final = $script:LinkedBooks[$path].Sheets
+        if ($DefinedName) { $final = $script:LinkedBooks[$path].Names }
     }
-    if ($null -eq $final -or $final.Contains($Name) -or -not $final.Contains($new)) { return '' }
+    if ($final.Contains($Name) -or -not $final.Contains($new)) { return '' }
     return $new
 }
 
@@ -1224,24 +1233,28 @@ function Convert-Reference {
 function Convert-LinkLocation {
     #     ハイパーリンクの場所（「一覧!A1」「'一覧 2'!A1」、または名前の定義）。Target があれば、ほかのブックの場所
     param([string] $Location, $Map, [string] $Target)
-    $m = [regex]::Match($Location, '^(#?)(?:''((?:[^'']|'''')+)''|([^''!]+))!')
-    if (-not $m.Success) {
-        if (-not $Target -and $Map.Names.ContainsKey($Location)) { return $Map.Names[$Location] }
-        return $Location
+    $convertName = {
+        param([string] $Name)
+        if (-not $Target) { if ($Map.Names.ContainsKey($Name)) { return $Map.Names[$Name] }; return $Name }
+        # A1・A1:B5・R1C1 のようなセルの番地は、名前の定義ではない
+        if ($Name -match '^(?:\$?[A-Za-z]{1,3}\$?\d+(?::.*)?|[Rr]\d+[Cc]\d+(?::.*)?)$') { return $Name }
+        $new = Convert-LinkedSheet $Target $Name $Map.Dir -DefinedName
+        if ($new) { return $new }
+        return $Name
     }
+    $m = [regex]::Match($Location, '^(#?)(?:''((?:[^'']|'''')+)''|([^''!]+))!')
+    if (-not $m.Success) { return (& $convertName $Location) }
     $quoted = $m.Groups[2].Success
     $name = $m.Groups[3].Value
     if ($quoted) { $name = $m.Groups[2].Value.Replace("''", "'") }
+    $qualifier = ''
     if ($Target) {
         $new = Convert-LinkedSheet $Target $name $Map.Dir
-        if (-not $new) { return $Location }
-        $qualifier = ConvertTo-SheetQualifier $new $quoted
+        if ($new) { $qualifier = ConvertTo-SheetQualifier $new $quoted }
     }
-    else {
-        $qualifier = Convert-SheetQualifier $name $quoted $Map
-        if (-not $qualifier) { return $Location }
-    }
-    return $m.Groups[1].Value + $qualifier + $Location.Substring($m.Length)
+    else { $qualifier = Convert-SheetQualifier $name $quoted $Map }
+    if (-not $qualifier) { $qualifier = $m.Value.Substring($m.Groups[1].Length) }
+    return $m.Groups[1].Value + $qualifier + (& $convertName $Location.Substring($m.Length))
 }
 
 function Get-ExternalTarget {
@@ -1344,7 +1357,8 @@ function Convert-LinkedFile {
     # 元の書き方（%E5%8F%97 のような書き方・空白だけを %20 にした書き方・そのままの文字）に合わせる
     if ($leaf -match '%[89A-Fa-f][0-9A-Fa-f]') { $new = [uri]::EscapeDataString($new) }
     elseif ($leaf -match '%[0-9A-Fa-f]{2}' -or $m.Groups['dir'].Value -match '%20') { $new = $new.Replace('%', '%25').Replace(' ', '%20').Replace('#', '%23') }
-    return $m.Groups['dir'].Value + $new + $m.Groups['rest'].Value
+    # 「…一覧.xlsx!一覧![一覧.xlsx]一覧 グラフ 1」（Word に貼ったグラフ）のように、後ろにもファイル名がある
+    return $m.Groups['dir'].Value + $new + $m.Groups['rest'].Value.Replace('[' + $leaf + ']', '[' + $new + ']')
 }
 
 function Convert-FileLinkText {
@@ -1403,7 +1417,14 @@ function Update-FileLinks {
                 foreach ($h in $source) { if ($h.Value -match ('\sr:id="{0}"' -f [regex]::Escape($r.GetAttribute('Id'))) -and $h.Value -match '\sref="([A-Z]+\d+)') { $cell = $Matches[1]; break } }
             }
             $place = [string]$owner[$part]
-            if ($part -like 'word/*') { $place = $(if ($part -like 'word/header*') { 'ヘッダー' } elseif ($part -like 'word/footer*') { 'フッター' } else { '本文' }) }
+            if ($part -like 'word/*') { $place = Get-WordPlace $part }
+            if ($part -like 'word/charts/*') {
+                # リンク貼り付けしたグラフの系列（「[一覧.xlsx]一覧!$A$1」）
+                $chart = & $readPart $part
+                $name = { param([string] $s) '[' + (ConvertTo-XmlText ([uri]::UnescapeDataString(($s -replace '^.*[\\/]', '')))) + ']' }
+                $renamed = $chart.Replace((& $name $old), (& $name $new))
+                if ($renamed -cne $chart) { $Changes[$part] = $renamed }
+            }
             $item = New-ReplaceItem $place $cell 'リンク' ([uri]::UnescapeDataString($old)) ([uri]::UnescapeDataString($new))
             # Excel 2019 以降は、ほかのブックへの参照を 2 通り（相対パスとフルパス）で持つ。記録は 1 回だけにする
             if ($part -notlike 'xl/externallinks/*' -or @($result.Items | Where-Object { $_.Name -eq $part }).Count -eq 0) { if ($part -like 'xl/externallinks/*') { $item.Name = $part }; $result.Items.Add($item) }
@@ -1447,7 +1468,7 @@ function Update-FileLinks {
             $doc = ConvertFrom-XmlStringForEdit $text
             $found = @(Update-WordFieldLinks $doc $dir)
             if ($found.Count -eq 0) { continue }
-            foreach ($f in $found) { $result.Items.Add((New-ReplaceItem '本文' $null 'リンク' $f[0] $f[1])) }
+            foreach ($f in $found) { $result.Items.Add((New-ReplaceItem (Get-WordPlace $key) $null 'リンク' $f[0] $f[1])) }
             $Changes[$key] = ConvertTo-XmlString $doc
         }
         if ($Package.Entries.ContainsKey('word/vbaproject.bin')) { $script:CodeFiles.Add([System.IO.Path]::GetFileName($FilePath)) }
@@ -1455,20 +1476,99 @@ function Update-FileLinks {
     return $result
 }
 
-function Update-WordFieldLinks {
-    #     Word のフィールド（HYPERLINK "一覧.xlsx" \l "…"・LINK・INCLUDETEXT など）にあるファイルの名前を直す。戻り値: @(前, 後) の並び
-    param([System.Xml.XmlDocument] $Doc, [string] $Dir)
-    $convert = {
-        param([string] $Code)
-        [regex]::Replace($Code, '"([^"]+)"', {
-                param($m)
-                # フィールドの中では \ を \\ と書く
-                $new = Convert-LinkedFile $m.Groups[1].Value.Replace('\\', '\') $Dir
-                if (-not $new) { return $m.Value }
-                if ($m.Groups[1].Value.Contains('\\')) { $new = $new.Replace('\', '\\') }
-                '"' + $new + '"'
-            })
+function Convert-WordFieldCode {
+    #     Word のフィールド（HYPERLINK "一覧.xlsx" \l "一覧!A1"・LINK Excel.Sheet.12 "C:\\設計書\\一覧.xlsx" "一覧!R1C1" など）にあるファイルの名前（-Sheet ならブックのシート名と名前の定義）を直す
+    param([string] $Code, [string] $Dir, [switch] $Sheet)
+    # フィールドの中では \ を \\ と書く。空白が無ければ " で囲まないこともある
+    $tokens = @([regex]::Matches($Code, '"(?<q>(?:[^"\\]|\\.)*)"|(?<s>[^\s"]+)'))
+    if ($tokens.Count -lt 2) { return $Code }
+    $text = @($tokens | ForEach-Object { ($_.Groups['q'].Value + $_.Groups['s'].Value).Replace('\\', '\') })
+    $new = @($text)
+    $kind = $text[0].ToUpperInvariant()
+    # スイッチ（\l など）でも、その値でもない引数
+    $plain = New-Object System.Collections.Generic.List[int]
+    $anchor = -1
+    for ($i = 1; $i -lt $text.Count; $i++) {
+        if ($tokens[$i].Value -notmatch '^\\[^\\]') { $plain.Add($i); continue }
+        if ($tokens[$i].Value -notmatch '^\\[lotcf*#@]$') { continue }
+        if ($kind -eq 'HYPERLINK' -and $tokens[$i].Value -eq '\l') { $anchor = $i + 1 }
+        $i++
     }
+    $book = -1; $item = -1
+    if ($kind -eq 'HYPERLINK' -and $plain.Count -gt 0) { $book = $plain[0] }
+    elseif ($kind -eq 'LINK' -and $plain.Count -gt 1) { $book = $plain[1]; if ($plain.Count -gt 2) { $item = $plain[2] } }
+    elseif ($kind -eq 'INCLUDETEXT' -and $plain.Count -gt 0) { $book = $plain[0]; if ($plain.Count -gt 1) { $item = $plain[1] } }
+
+    if ($Sheet) {
+        if ($book -lt 0) { return $Code }
+        $new[$book] = Convert-LinkedPlace $text[$book] $Dir
+        if ($anchor -gt 0 -and $anchor -lt $text.Count) { $new[$anchor] = Convert-LinkLocation $text[$anchor] ([pscustomobject]@{ Names = @{}; Dir = $Dir }) $text[$book] }
+        if ($item -gt 0) { $new[$item] = Convert-LinkItem $text[$item] $text[$book] $Dir }
+    }
+    else {
+        for ($i = 1; $i -lt $text.Count; $i++) {
+            $file = Convert-LinkedFile $text[$i] $Dir
+            if (-not $file) { continue }
+            $new[$i] = $file
+            if ($i -eq $book -and $item -gt 0) { $new[$item] = $text[$item].Replace('[' + ($text[$i] -replace '^.*[\\/]') + ']', '[' + ($file -replace '^.*[\\/]') + ']') }
+        }
+    }
+    $result = $Code
+    for ($i = $tokens.Count - 1; $i -ge 1; $i--) {
+        if ($new[$i] -ceq $text[$i]) { continue }
+        $value = $new[$i]
+        if ($tokens[$i].Value.Contains('\\')) { $value = $value.Replace('\', '\\') }
+        if ($tokens[$i].Groups['q'].Success -or $value -match '\s') { $value = '"' + $value + '"' }
+        $result = $result.Substring(0, $tokens[$i].Index) + $value + $result.Substring($tokens[$i].Index + $tokens[$i].Length)
+    }
+    return $result
+}
+
+function Convert-LinkItem {
+    #     Word に貼った Excel の表・グラフの場所（「一覧!R1C1:R5C3」「一覧![一覧.xlsx]一覧 グラフ 1」、または名前の定義）のシート名と名前を直す。
+    #     ここでは、空白のある名前でも ' で囲まない
+    param([string] $Item, [string] $Book, [string] $Dir)
+    $mark = $Item.IndexOf('!')
+    if ($mark -lt 0) {
+        $new = Convert-LinkedSheet $Book $Item $Dir -DefinedName
+        if ($new) { return $new }
+        return $Item
+    }
+    $name = $Item.Substring(0, $mark); $rest = $Item.Substring($mark + 1)
+    $quote = $name -match "^'.+'$"
+    if ($quote) { $name = $name.Substring(1, $name.Length - 2).Replace("''", "'") }
+    $sheet = Convert-LinkedSheet $Book $name $Dir
+    if (-not $sheet) { $sheet = $name }
+    $m = [regex]::Match($rest, '^\[[^\]]*\]')
+    if ($m.Success) {
+        if ($rest.Substring($m.Length).StartsWith($name, [System.StringComparison]::OrdinalIgnoreCase)) { $rest = $m.Value + $sheet + $rest.Substring($m.Length + $name.Length) }
+    }
+    elseif ($rest -notmatch '^[Rr]\d+[Cc]\d+') {
+        $new = Convert-LinkedSheet $Book $rest $Dir -DefinedName
+        if ($new) { $rest = $new }
+    }
+    if ($quote) { $sheet = "'" + $sheet.Replace("'", "''") + "'" }
+    return $sheet + '!' + $rest
+}
+
+function Convert-LinkedPlace {
+    #     リンク先（「一覧.xlsx#一覧!A1」「file:///C:\設計書\一覧.xlsx!一覧!R1C1:R5C3」）の、ブックの後ろに付いたシート名と名前を直す
+    param([string] $Target, [string] $Dir)
+    $m = [regex]::Match($Target, '^(?<book>[^#]*?\.xl[st][xm])(?<mark>[#!])(?<place>.+)$', 'IgnoreCase, Singleline')
+    if (-not $m.Success) { return $Target }
+    $book = $m.Groups['book'].Value
+    $place = $m.Groups['place'].Value
+    $escaped = $place -match '%[0-9A-Fa-f]{2}'
+    if ($escaped) { $place = [uri]::UnescapeDataString($place) }
+    if ($m.Groups['mark'].Value -eq '#') { $new = Convert-LinkLocation $place ([pscustomobject]@{ Names = @{}; Dir = $Dir }) $book } else { $new = Convert-LinkItem $place $book $Dir }
+    if ($new -ceq $place) { return $Target }
+    if ($escaped) { $new = $new.Replace('%', '%25').Replace(' ', '%20') }
+    return $book + $m.Groups['mark'].Value + $new
+}
+
+function Update-WordFieldLinks {
+    #     Word のフィールド（HYPERLINK・LINK・INCLUDETEXT など）にあるファイルの名前（-Sheet ならシート名と名前の定義）を直す。戻り値: @(前, 後) の並び
+    param([System.Xml.XmlDocument] $Doc, [string] $Dir, [switch] $Sheet)
     $open = New-Object System.Collections.Generic.List[object]
     $fields = New-Object System.Collections.Generic.List[object]
     foreach ($n in $Doc.SelectNodes("//*[local-name()='fldChar' or local-name()='instrText']")) {
@@ -1479,18 +1579,122 @@ function Update-WordFieldLinks {
     }
     foreach ($nodes in $fields) {
         $old = -join @($nodes | ForEach-Object { $_.InnerText })
-        $new = & $convert $old
+        $new = Convert-WordFieldCode $old $Dir -Sheet:$Sheet
         if ($new -ceq $old) { continue }
         # いくつもの部分に分かれているときは、先頭にまとめる
         for ($i = 0; $i -lt $nodes.Count; $i++) { $nodes[$i].InnerText = $(if ($i -eq 0) { $new } else { '' }) }
         , @($old.Trim(), $new.Trim())
     }
     foreach ($a in @($Doc.SelectNodes("//*[local-name()='fldSimple']/@*[local-name()='instr']"))) {
-        $new = & $convert $a.Value
+        $new = Convert-WordFieldCode $a.Value $Dir -Sheet:$Sheet
         if ($new -ceq $a.Value) { continue }
         , @($a.Value.Trim(), $new.Trim())
         $a.Value = $new
     }
+}
+
+function Get-WordPlace {
+    #     パーツの、画面での名前
+    param([string] $Part)
+    if ($Part -like 'word/header*') { return 'ヘッダー' }
+    if ($Part -like 'word/footer*') { return 'フッター' }
+    if ($Part -like 'word/footnotes*') { return '脚注' }
+    if ($Part -like 'word/endnotes*') { return '文末脚注' }
+    return '本文'
+}
+
+function Update-WordSheetLinks {
+    #     Word の文書にある、Excel のシートや名前の定義へのリンクを、そのブックで変えた後の名前にする:
+    #     文字や図形のリンク・フィールド（HYPERLINK・LINK など）・貼り付けた表やグラフ（リンク貼り付け）。戻り値: 直した箇所
+    param($Package, [string] $FilePath, [hashtable] $Changes)
+    $dir = [System.IO.Path]::GetDirectoryName($FilePath)
+    $map = [pscustomobject]@{ Names = @{}; Dir = $dir }
+    foreach ($key in @($Package.Entries.Keys)) {
+        if ($key -notmatch '^word/(?:(?:charts/)?_rels/[^/]+\.rels|(?:charts/)?[^/]+\.xml)$' -or $key -match '^word/(?:styles|settings|fonttable|numbering|websettings)\.xml$') { continue }
+        $text = $Changes[$key]
+        if ($null -eq $text) {
+            $reader = New-Object System.IO.StreamReader($Package.Entries[$key].Open())
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        }
+        $part = $key -replace '_rels/|\.rels$', ''
+        $place = Get-WordPlace $part
+        $edited = $false
+        if ($key.EndsWith('.rels')) {
+            if ($text -notmatch '\.xl[st][xm][#!]') { continue }
+            $doc = ConvertFrom-XmlStringForEdit $text
+            foreach ($r in @($doc.SelectNodes("//*[local-name()='Relationship'][@TargetMode='External']"))) {
+                $old = $r.GetAttribute('Target')
+                $new = Convert-LinkedPlace $old $dir
+                if ($new -ceq $old) { continue }
+                $r.SetAttribute('Target', $new)
+                $edited = $true
+                New-ReplaceItem $place $null 'リンク' ([uri]::UnescapeDataString($old)) ([uri]::UnescapeDataString($new))
+            }
+        }
+        else {
+            $isChart = $key -like 'word/charts/*'
+            if ($(if ($isChart) { $text -notmatch 'externalData' } else { $text -notmatch 'instrText|fldSimple|:hyperlink ' })) { continue }
+            $targets = Get-ExternalTarget $Package $part
+            $doc = ConvertFrom-XmlStringForEdit $text
+            if ($isChart) {
+                # リンク貼り付けしたグラフの系列（「[一覧.xlsx]一覧!$A$1」「一覧!$A$1」）
+                $data = $doc.SelectSingleNode("//*[local-name()='externalData']")
+                $book = ''
+                $id = ''
+                if ($data) { $id = Get-RelationshipIdAttribute $data }
+                if ($id) { $book = [string]$targets[$id] }
+                if (-not $book) { continue }
+                foreach ($f in @($doc.SelectNodes("//*[local-name()='f'][not(*)]"))) {
+                    $new = Convert-ChartFormula $f.InnerText $book $dir
+                    if ($new -ceq $f.InnerText) { continue }
+                    if (-not $edited) { New-ReplaceItem $place $null 'リンク' ('グラフ: ' + $f.InnerText) ('グラフ: ' + $new) }
+                    $f.InnerText = $new
+                    $edited = $true
+                }
+            }
+            else {
+                foreach ($h in @($doc.SelectNodes("//*[local-name()='hyperlink']"))) {
+                    # r:id が無ければ、文書の中のしおりへのリンク
+                    $id = Get-RelationshipIdAttribute $h
+                    if (-not $id) { continue }
+                    $book = [string]$targets[$id]
+                    if (-not $book) { continue }
+                    foreach ($a in @($h.SelectNodes("@*[local-name()='anchor' or local-name()='docLocation']"))) {
+                        $old = $a.Value
+                        $new = Convert-LinkLocation $old $map $book
+                        if ($new -ceq $old) { continue }
+                        $a.Value = $new
+                        $edited = $true
+                        $file = [uri]::UnescapeDataString($book)
+                        New-ReplaceItem $place $null 'リンク' ($file + '#' + $old) ($file + '#' + $new)
+                    }
+                }
+                foreach ($f in @(Update-WordFieldLinks $doc $dir -Sheet)) { $edited = $true; New-ReplaceItem $place $null 'リンク' $f[0] $f[1] }
+            }
+        }
+        if ($edited) { $Changes[$key] = ConvertTo-XmlString $doc }
+    }
+}
+
+function Convert-ChartFormula {
+    #     Word にリンク貼り付けしたグラフの系列の数式にある、シート名と名前の定義を直す
+    param([string] $Formula, [string] $Book, [string] $Dir)
+    return [regex]::Replace($Formula, "(?:'(?<b>\[[^\]]*\])?(?<q>(?:[^']|'')+)'|(?<b>\[[^\]]*\])?(?<s>[^\s'""!\[\](),:]*))!(?<n>[^\s'""!\[\](),:$]+(?![!\w]))?", {
+            param($m)
+            $name = $m.Groups['s'].Value + $m.Groups['q'].Value.Replace("''", "'")
+            $sheet = ''
+            if ($name) { $sheet = Convert-LinkedSheet $Book $name $Dir }
+            $place = $m.Groups['n'].Value
+            if ($place) { $new = Convert-LinkedSheet $Book $place $Dir -DefinedName; if ($new) { $place = $new } }
+            $head = $m.Value.Substring(0, $m.Length - $m.Groups['n'].Length)
+            if ($sheet) {
+                $q = ConvertTo-SheetQualifier $sheet $m.Groups['q'].Success
+                if (-not $m.Groups['b'].Success) { $head = $q }
+                elseif ($q.StartsWith("'")) { $head = "'" + $m.Groups['b'].Value + $q.Substring(1) }
+                else { $head = $m.Groups['b'].Value + $q }
+            }
+            $head + $place
+        })
 }
 
 function New-ReferenceMap {
@@ -2237,8 +2441,22 @@ function Get-WordReplacePlan {
             }
         }
         foreach ($name in @($sources.Keys)) { if ($sources[$name].Changed) { $changes[$name] = ConvertTo-XmlString $sources[$name].Doc } }
+        $sheetLinks = @()
+        if ($IncludeName) { $sheetLinks = @(Update-WordSheetLinks $pkg $FilePath $changes); foreach ($it in $sheetLinks) { $items.Add($it) } }
         if ($IncludeFileName) {
-            foreach ($it in (Update-FileLinks $pkg $FilePath $changes @() '').Items) { $items.Add($it) }
+            # 同じリンクのシート名とファイル名を両方変えたときは、記録を 1 件にまとめる。リンク先の書き方が同じもの（1 件ずつ）から先に組にし、
+            # 残りは、リンク先（ファイル）と場所（w:anchor）を別々に持つリンク（1 つのリンク先をいくつものリンクで使う）として組にする
+            $waiting = New-Object System.Collections.Generic.List[object]
+            foreach ($it in $sheetLinks) { $waiting.Add($it) }
+            $rest = @(foreach ($it in (Update-FileLinks $pkg $FilePath $changes @() '').Items) {
+                    $same = $waiting | Where-Object { $_.Location -eq $it.Location -and $_.After -ceq $it.Before } | Select-Object -First 1
+                    if ($same) { $same.After = $it.After; [void]$waiting.Remove($same) } else { $it }
+                })
+            foreach ($it in $rest) {
+                $same = @($waiting | Where-Object { $_.Location -eq $it.Location -and $_.After.StartsWith($it.Before + '#', [System.StringComparison]::Ordinal) })
+                foreach ($s in $same) { $s.After = $it.After + $s.After.Substring($it.Before.Length); [void]$waiting.Remove($s) }
+                if ($same.Count -eq 0) { $items.Add($it) }
+            }
             # ファイルの名前も同じように変わるので、更新しても元の文字に戻らない
             if ($script:FileNames.ContainsKey($FilePath)) { $unfixed.Remove('FILENAME') }
         }
@@ -2617,7 +2835,7 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #
 # .PARAMETER IncludeName
 #     シート名と名前の定義も置換します。変えた名前を参照している数式・リンク・グラフ・入力規則・条件付き書式・印刷範囲・図形・フォーム・
-#     ピボットテーブルの元の表も直します（置換の対象にしないシートの中も）。一緒に指定したブックや、すでにシート名を変えたブックへのリンクと参照も直します。
+#     ピボットテーブルの元の表も直します（置換の対象にしないシートの中も）。一緒に指定したブックや、すでにシート名を変えたブックへのリンクと参照も直します（Word からのリンクは、-IncludeWord を付けたとき）。
 #     シート名にできない名前（31 文字を超える・使えない文字が入る・ほかのシートと同じになる）と、構成を保護したブックのシート名は変えずに知らせます。
 #     INDIRECT などでシート名を文字から組み立てる数式と、マクロの中の名前は直せないので、あれば知らせます。
 #     付けないときは、置換する文字のあるシート名・名前の定義を知らせます。
