@@ -411,3 +411,31 @@ Test-Case 'ExcelTools: Select-DesignHits は、ID の欄が差し込み欄のま
     Assert-Match $text 'テーブル定義書\.xlsx 雛形（テーブルID が \{\{テーブルID\}\}）'
     Assert-Match $text 'sub[\\/]画面設計書_雛形\.xlsx（ブックのすべてのシート。画面ID が \{\{画面ID\}\}）' 'ファイルの名前は指定したフォルダからの相対パス'
 }
+
+Test-Case 'ExcelTools: 置換・表示を整える・版を上げる・見積書の検算は、古い形式（.xls・.xlsb）のために扱わなかったファイルを知らせる' {
+    $dir = New-TestDir
+    New-Item -ItemType Directory -Path (Join-Path $dir '下') | Out-Null
+    Copy-Item -LiteralPath (Join-Path $script:Fixtures 'deliverable/bad.xlsx') -Destination (Join-Path $dir '新しい.xlsx')
+    foreach ($n in '古い.xls', '下/大きい.XLSB', '~$古い.xls', '資料.txt') { [System.IO.File]::WriteAllText((Join-Path $dir $n), 'x') }
+    $runs = [ordered]@{
+        'Replace-Excel.ps1'      = @{ Pattern = 'どこにも無い文字'; Replacement = 'x'; Path = $dir; WhatIf = $true }
+        'Reset-ExcelView.ps1'    = @{ Path = $dir; WhatIf = $true }
+        'New-DesignDocument.ps1' = @{ Bump = $true; Path = $dir; Description = 'x'; WhatIf = $true }
+        'Test-ExcelEstimate.ps1' = @{ Path = $dir }
+    }
+    foreach ($tool in $runs.Keys) {
+        $options = $runs[$tool]
+        $said = @(& (Join-Path $script:ToolsDir $tool) @options 6>$null 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { ConvertTo-Slash ([string]$_) } | Where-Object { $_ -match '古い形式' })
+        Assert-Equal 1 $said.Count $tool
+        Assert-Match $said[0] '2 件あります: ' $tool
+        Assert-Match $said[0] '古い\.xls' $tool
+        Assert-Match $said[0] '下/大きい\.XLSB' $tool
+        Assert-NotMatch $said[0] '~\$|資料' $tool
+
+        # 古い形式のファイルだけを指定したときも、同じように知らせる。無ければ何も言わない
+        $options.Path = Join-Path $dir '古い.xls'
+        Assert-Match ((@(& (Join-Path $script:ToolsDir $tool) @options 6>$null 3>&1) | ForEach-Object { [string]$_ }) -join "`n") '1 件あります: 古い\.xls。' $tool
+        $options.Path = Join-Path $dir '新しい.xlsx'
+        Assert-NotMatch ((@(& (Join-Path $script:ToolsDir $tool) @options 6>$null 3>&1) | ForEach-Object { [string]$_ }) -join "`n") '古い形式' $tool
+    }
+}

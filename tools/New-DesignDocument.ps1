@@ -545,6 +545,7 @@ $files = New-Object System.Collections.Generic.List[object]
 $entryOf = [ordered]@{}   # ファイルのフルパス → 書き換える前のファイルを残すときの対象のフォルダと相対パス
 $markerOf = @{}
 $keptFolders = @{}     # 前に書き換える前のファイルを残したフォルダ（中の設計書は版を上げない）
+$oldFormat = @{}       # 古い形式のため扱わないファイル
 foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
     if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
@@ -552,6 +553,7 @@ foreach ($p in $Path) {
         $root = $item.FullName.TrimEnd('\', '/')
         if ($item.PSIsContainer) { $found = @(Get-FolderFile $item.FullName -NoRecurse:$NoRecurse) } else { $found = @($item); $root = $item.DirectoryName }
         foreach ($f in $found) {
+            if (@('.xls', '.xlsb') -contains $f.Extension -and -not $f.Name.StartsWith('~$')) { $oldFormat[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
             if (@('.xlsx', '.xlsm') -notcontains $f.Extension.ToLowerInvariant() -or $f.Name.StartsWith('~$')) { continue }
             if ($item.PSIsContainer) {
                 $inBackup = Get-BackupFolderOf $f.FullName $root $markerOf
@@ -563,6 +565,7 @@ foreach ($p in $Path) {
     }
 }
 if ($keptFolders.Count -gt 0) { Write-Host ('前に残した「書き換える前のファイル」のフォルダの中は、書き換えません: {0}' -f ((@($keptFolders.Keys) | Sort-Object) -join '、')) }
+Write-OldFormatNotice $oldFormat '版を上げていない'
 $backupFolders = Get-BackupFolderNames @($entryOf.Values)
 $backedUp = 0
 

@@ -204,6 +204,7 @@ $backupPrefix = $null
 if ($BackupDir) { $backupPrefix = $BackupDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar }
 $markerOf = @{}
 $keptFolders = @{}   # 前に書き換える前のファイルを残したフォルダ（中は書き換えない）
+$oldFormat = @{}     # 古い形式のため扱わないファイル
 foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
     if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
@@ -217,6 +218,7 @@ foreach ($p in $Path) {
             $found = @($item)
         }
         foreach ($f in $found) {
+            if (@('.xls', '.xlsb') -contains $f.Extension -and -not $f.Name.StartsWith('~$')) { $oldFormat[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
             if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains $f.Extension.ToLowerInvariant()) { continue }
             if ($f.Name.StartsWith('~$')) { continue }
             if ($backupPrefix -and $f.FullName.StartsWith($backupPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
@@ -231,6 +233,7 @@ foreach ($p in $Path) {
     }
 }
 if ($keptFolders.Count -gt 0) { Write-Host ('前に残した「書き換える前のファイル」のフォルダの中は、書き換えません: {0}' -f ((@($keptFolders.Keys) | Sort-Object) -join '、')) }
+Write-OldFormatNotice $oldFormat '直していない'
 if ($files.Count -eq 0) { Write-Warning '対象の Excel ファイル（.xlsx / .xlsm）がありません。'; return }
 
 $backupFolders = Get-BackupFolderNames $files.ToArray()

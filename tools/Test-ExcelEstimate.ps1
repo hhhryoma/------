@@ -457,6 +457,7 @@ function Test-Book {
 
 $files = New-Object System.Collections.Generic.List[object]
 $seen = @{}
+$oldFormat = @{}   # 古い形式のため扱わないファイル
 foreach ($p in $Path) {
     $found = @(Get-PathItem $p)
     if ($found.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
@@ -470,6 +471,7 @@ foreach ($p in $Path) {
             $list = @($item)
         }
         foreach ($f in $list) {
+            if (@('.xls', '.xlsb') -contains $f.Extension -and -not $f.Name.StartsWith('~$')) { $oldFormat[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
             if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains $f.Extension.ToLowerInvariant()) { continue }
             if ($f.Name.StartsWith('~$')) { continue }
             if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
@@ -479,6 +481,7 @@ foreach ($p in $Path) {
         }
     }
 }
+Write-OldFormatNotice $oldFormat '検算していない'
 if ($files.Count -eq 0) { Write-Warning 'チェックする Excel ファイル（.xlsx / .xlsm）がありません。'; return }
 
 $index = 0
