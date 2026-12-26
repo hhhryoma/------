@@ -1124,6 +1124,7 @@ if (Test-ToolWorker $toolPath) { Invoke-ToolWorker $checkItem; return }
 
 $files = New-Object System.Collections.Generic.List[object]
 $seen = @{}
+$oldWord = @{}   # 古い形式（.doc）のためチェックしない文書
 # -BackupDir の中（前に残したファイル）はチェックしない。名前の先頭が同じだけのフォルダ（「旧版」に対する「旧版_資料」など）はチェックする
 $backupPrefix = $null
 if ($BackupDir) { $backupPrefix = $BackupDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar }
@@ -1141,10 +1142,11 @@ foreach ($p in $Path) {
             $found = @($item)
         }
         foreach ($f in $found) {
-            if (@('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx', '.docm') -notcontains $f.Extension.ToLowerInvariant()) { continue }
+            if (@('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx', '.docm', '.doc') -notcontains $f.Extension.ToLowerInvariant()) { continue }
             if ($f.Name.StartsWith('~$')) { continue }
             if ($backupPrefix -and $f.FullName.StartsWith($backupPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($f.Extension -eq '.doc') { $oldWord[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/'); continue }
             if ($seen.ContainsKey($f.FullName)) { continue }
             $seen[$f.FullName] = $true
             # 前に書き換える前のファイルを残したフォルダの中は、チェックはするが直さない
@@ -1154,6 +1156,7 @@ foreach ($p in $Path) {
         }
     }
 }
+Write-OldFormatNotice $oldWord 'チェックしていない' -Word
 if ($files.Count -eq 0) { Write-Warning 'チェックする Excel・Word ファイルがありません。'; return }
 $backupFolders = Get-BackupFolderNames $files.ToArray()
 $renamed = New-Object System.Collections.Generic.List[string]   # 前に残したファイルと名前が同じため、番号を付けて残したもの

@@ -36,6 +36,7 @@ $extensions = @('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb') + $wordExte
 
 $files = New-Object System.Collections.Generic.List[object]
 $seen = @{}
+$oldWord = @{}   # 古い形式（.doc）のため変換しない文書
 foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
     if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
@@ -49,6 +50,7 @@ foreach ($p in $Path) {
             $found = @($item)
         }
         foreach ($f in $found) {
+            if ($f.Extension -eq '.doc' -and -not $f.Name.StartsWith('~$')) { $oldWord[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
             if ($extensions -notcontains $f.Extension.ToLowerInvariant() -or $f.Name.StartsWith('~$') -or $seen.ContainsKey($f.FullName)) { continue }
             $seen[$f.FullName] = $true
             $rel = $f.FullName.Substring($root.Length).TrimStart('\', '/')
@@ -57,6 +59,7 @@ foreach ($p in $Path) {
     }
 }
 if ($TextConv -and $files.Count -ne 1) { throw '-TextConv には Excel か Word のファイルを 1 つ指定してください' }
+Write-OldFormatNotice $oldWord '変換していない' -Word
 
 # -OutDir: 元のフォルダ構成のまま .md を作る。元のファイルより新しい .md があるファイルは変換しない（-Force で変換する）。
 # 同じ .md になるファイル（同じフォルダの 設計書.xlsx と 設計書.docx など）は、重ならないよう名前に拡張子も含める（設計書.xlsx.md）

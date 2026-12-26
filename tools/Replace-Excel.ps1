@@ -717,13 +717,24 @@ function Get-BodyParagraphs {
 function Update-ChartText {
     #     グラフの部品（chartN.xml・chartExN.xml）に書き込んだ文字（タイトル・軸ラベル・データラベル・セルを参照しない系列名）と、
     #     グラフの中に置いた図形（userShapes）の文字を置換する。セルを参照する文字はセルの置換で変わるので、ここでは変えない。
+    #     Shown: 表を参照して表示している系列名・項目名も置換し、置換したときはグラフの部品の名前を足す（Word のグラフ。元の表は文書の中に隠れている）。
     #     返り値: 置換した箇所ごとの @(置換前, 置換後)
-    param($Package, [string] $PartName, [hashtable] $Changes)
+    param($Package, [string] $PartName, [hashtable] $Changes, [hashtable] $Shown)
 
     $result = New-Object System.Collections.Generic.List[object]
     $doc = Read-PartXmlForEdit -Package $Package -PartName $PartName
     if ($null -eq $doc) { return , $result }
     $edited = $false
+    if ($null -ne $Shown) {
+        $said = @{}    # 項目名は系列ごとに同じものがあるので、記録は 1 回だけ
+        foreach ($n in @($doc.SelectNodes("//*[local-name()='strCache' or local-name()='multiLvlStrCache']//*[local-name()='v'] | //*[local-name()='txData'][*[local-name()='f']]/*[local-name()='v'] | //*[local-name()='strDim']//*[local-name()='pt']"))) {
+            $res = Invoke-TextReplace @($n)
+            if (-not $res) { continue }
+            $edited = $true
+            $Shown[$PartName] = $true
+            if (-not $said.ContainsKey($res[0])) { $said[$res[0]] = $true; $result.Add($res) }
+        }
+    }
     # どの文字かの決め方は Search-Excel と同じ
     foreach ($n in @($doc.SelectNodes("//*[local-name()='rich'] | //*[local-name()='ser']/*[local-name()='tx']/*[local-name()='v'] | //*[local-name()='txData'][not(*[local-name()='f'])]/*[local-name()='v']"))) {
         if ($n.LocalName -eq 'rich') { $res = Invoke-ShapeTextReplace (Get-BodyParagraphs $n) } else { $res = Invoke-TextReplace @($n) }
@@ -793,6 +804,24 @@ function Update-SmartArtText {
     return , $result
 }
 
+function Update-GraphicText {
+    #     グラフ・SmartArt（a:graphic か、それを持つ要素）の文字を置換する。返り値: 置換した箇所ごとの @(置換前, 置換後)
+    param($Package, $Node, $Rels, [hashtable] $Changes, [hashtable] $Shown)
+    $none = New-Object System.Collections.Generic.List[object]
+    $data = $Node.SelectSingleNode(".//*[local-name()='graphicData']")
+    if ($null -eq $data) { return , $none }
+    $chart = $data.SelectSingleNode("*[local-name()='chart']")
+    $smartArt = $data.SelectSingleNode("*[local-name()='relIds']")
+    $id = $null
+    if ($chart) { $id = Get-RelationshipIdAttribute $chart }
+    elseif ($smartArt) { foreach ($a in $smartArt.Attributes) { if ($a.LocalName -eq 'dm') { $id = $a.Value } } }
+    if (-not $id) { return , $none }
+    $target = @($Rels | Where-Object { $_.Id -eq $id })[0]
+    if ($null -eq $target) { return , $none }
+    if ($chart) { return , (Update-ChartText $Package $target.Target $Changes $Shown) }
+    return , (Update-SmartArtText $Package $target.Target $Rels $Changes)
+}
+
 function Update-SheetShapes {
     #     シートの描画（drawingN.xml）の図形・テキストボックスと、グラフ・SmartArt の文字を置換する。返り値: 置換した箇所の記録（グラフ・SmartArt は、タイトルやノードごと）
     param($Package, $Rels, [string] $SheetName, [hashtable] $Changes)
@@ -814,18 +843,8 @@ function Update-SheetShapes {
                 $found = @(, $res)
             }
             else {
-                $data = $node.SelectSingleNode(".//*[local-name()='graphicData']")
-                if ($null -eq $data) { continue }
-                $chart = $data.SelectSingleNode("*[local-name()='chart']")
-                $smartArt = $data.SelectSingleNode("*[local-name()='relIds']")
-                $id = $null
-                if ($chart) { $id = Get-RelationshipIdAttribute $chart }
-                elseif ($smartArt) { foreach ($a in $smartArt.Attributes) { if ($a.LocalName -eq 'dm') { $id = $a.Value } } }
-                if (-not $id) { continue }
                 if ($null -eq $drawingRels) { $drawingRels = Get-PartRelationships -Package $Package -PartName $rel.Target }
-                $target = @($drawingRels | Where-Object { $_.Id -eq $id })[0]
-                if ($null -eq $target) { continue }
-                if ($chart) { $found = Update-ChartText $Package $target.Target $Changes } else { $found = Update-SmartArtText $Package $target.Target $drawingRels $Changes }
+                $found = Update-GraphicText $Package $node $drawingRels $Changes
                 if ($found.Count -eq 0) { continue }
             }
             # 互換用の代替表示（mc:Fallback）は同じ図形の写しなので、置換はするが記録はしない
@@ -1259,6 +1278,7 @@ function Get-WordReplacePlan {
     $changes = @{}
     $sources = @{}
     $unfixed = @{}
+    $charts = New-Object System.Collections.Generic.List[string]    # 元の表に置換前の文字が残るグラフ
     $pkg = Open-ZipPackage -FilePath $FilePath
     try {
         $commentAt = @{}   # コメントの番号 → 本文の場所
@@ -1300,6 +1320,13 @@ function Get-WordReplacePlan {
                     foreach ($t in @(Write-WordPieces $pieces $nsm)) { $written.Add($t) }
                     if ($box.Name) { $items.Add((New-ReplaceItem $part.Name $box.Name '図形' $res[0] $res[1] $box.Name)) }
                 }
+                $rels = $null
+                foreach ($g in @(Get-WordGraphics $part.Doc)) {
+                    if ($null -eq $rels) { $rels = Get-PartRelationships -Package $pkg -PartName $part.Part }
+                    $shown = @{}
+                    foreach ($res in (Update-GraphicText $pkg $g.Node $rels $changes $shown)) { $items.Add((New-ReplaceItem $part.Name $g.Name '図形' $res[0] $res[1] $g.Name)) }
+                    if ($shown.Count -gt 0) { $charts.Add($g.Name) }
+                }
             }
 
             if (-not $edited) { continue }
@@ -1331,6 +1358,9 @@ function Get-WordReplacePlan {
 
     if ($unfixed.Count -gt 0) {
         Write-Warning ('{0}: ファイル名や、ほかの文書などから表示している文字（フィールド {1}）も置換しますが、Word で更新すると元の文字に戻ります' -f [System.IO.Path]::GetFileName($FilePath), ((@($unfixed.Keys) | Sort-Object) -join '・'))
+    }
+    if ($charts.Count -gt 0) {
+        Write-Warning ('{0}: グラフの系列名・項目名（{1}）も置換しますが、グラフの元の表は変えません。Word でグラフの「データの編集」をすると元の文字に戻るので、元の表も直してください' -f [System.IO.Path]::GetFileName($FilePath), ($charts -join '、'))
     }
     return [pscustomobject]@{ Items = $items; Changes = $changes }
 }
@@ -1376,6 +1406,7 @@ if ($BackupDir) { $backupPrefix = $BackupDir.TrimEnd('\', '/') + [System.IO.Path
 $markerOf = @{}
 $keptFolders = @{}   # 前に書き換える前のファイルを残したフォルダ（中は書き換えない）
 $oldFormat = @{}     # 古い形式のため扱わないファイル
+$oldWord = @{}       # 古い形式（.doc）のため扱わない Word の文書
 $wordFiles = @{}     # Word の文書（-IncludeWord が無いので扱わない）
 foreach ($p in $Path) {
     $found = @(Get-PathItem $p)
@@ -1390,6 +1421,7 @@ foreach ($p in $Path) {
             $list = @($item)
         }
         foreach ($f in $list) {
+            if ($f.Extension -eq '.doc' -and -not $f.Name.StartsWith('~$')) { $oldWord[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
             if (@('.xls', '.xlsb') -contains $f.Extension -and -not $f.Name.StartsWith('~$')) { $oldFormat[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
             if ($f.Name.StartsWith('~$')) { continue }
             $isWord = Test-WordPath $f.FullName
@@ -1409,6 +1441,7 @@ foreach ($p in $Path) {
 }
 if ($keptFolders.Count -gt 0) { Write-Host ('前に残した「書き換える前のファイル」のフォルダの中は、書き換えません: {0}' -f ((@($keptFolders.Keys) | Sort-Object) -join '、')) }
 Write-OldFormatNotice $oldFormat '置換していない'
+Write-OldFormatNotice $oldWord '置換していない' -Word
 if ($wordFiles.Count -gt 0) { Write-Warning ('Word の文書は置換していません（{0} 件）: {1}。Word も置換するときは、-IncludeWord（画面では「Word の文書も置き換える」）を付けてください' -f $wordFiles.Count, (Join-FileName $wordFiles.Values)) }
 if ($files.Count -eq 0) { Write-Warning ('対象の Excel ファイル（.xlsx / .xlsm）{0}がありません。' -f $(if ($IncludeWord) { 'と Word の文書（.docx / .docm）' })); return }
 $backupFolders = Get-BackupFolderNames $files.ToArray()
@@ -1607,8 +1640,8 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #
 # .PARAMETER IncludeWord
 #     Word の文書（.docx / .docm）も置換します。Target の Value は本文・表・脚注、HeaderFooter はヘッダー・フッター、
-#     Comment はコメント、Shape はテキストボックスです。-SheetNamePattern と -SheetNameExclude は、本文・ヘッダーなどの部分の名前で見ます。
-#     付けないときは、置換していない Word の文書の名前を知らせます。
+#     Comment はコメント、Shape はテキストボックス・グラフ・SmartArt です。-SheetNamePattern と -SheetNameExclude は、本文・ヘッダーなどの部分の名前で見ます。
+#     付けないときは、置換していない Word の文書の名前を知らせます。古い形式（.doc）は置換できないので、あれば名前を知らせます。
 #
 # .PARAMETER NoRecurse
 #     フォルダを指定したとき、サブフォルダを見ません。

@@ -822,12 +822,14 @@ function Get-GraphicFrameTexts {
     #       グラフ    タイトル・軸ラベル・データラベルなどに書き込んだ文字（セルを参照する文字はセルで見つかるので除く）、
     #                 セルを参照しない系列名、グラフの中に置いたテキストボックス・図形（userShapes）。新しい種類のグラフ（chartEx）も同じ
     #       SmartArt  図形（ノード）ごとの文字
-    param($Package, $Frame, $DrawingRels)
+    #     Shown: グラフに表示している系列名・項目名も返す（Word のグラフ。元の表は文書の中に隠れていて、ほかでは見つからない）
+    param($Package, $Frame, $DrawingRels, [switch] $Shown)
 
     $texts = New-Object System.Collections.Generic.List[string]
     $data = $Frame.SelectSingleNode(".//*[local-name()='graphicData']")
     if ($null -eq $data) { return ,$texts }
-    $add = { param([string] $Text) if (-not [string]::IsNullOrWhiteSpace($Text)) { $texts.Add($Text) } }
+    # 項目名は系列ごとに同じものがあるので、1 回だけ返す
+    $add = { param([string] $Text) if (-not [string]::IsNullOrWhiteSpace($Text) -and -not ($Shown -and $texts.Contains($Text))) { $texts.Add($Text) } }
 
     $chartRef = $data.SelectSingleNode("*[local-name()='chart']")
     if ($null -ne $chartRef) {
@@ -837,7 +839,9 @@ function Get-GraphicFrameTexts {
         $doc = Read-PartXml -Package $Package -PartName $rel.Target -KeepSpace
         if ($null -eq $doc) { return ,$texts }
         # c:rich は書き込んだ文字（c:txPr は書式だけ）。系列名は c:tx の直下の c:v、chartEx は cx:f の無い cx:txData の cx:v が書き込んだ文字
-        foreach ($n in $doc.SelectNodes("//*[local-name()='rich'] | //*[local-name()='ser']/*[local-name()='tx']/*[local-name()='v'] | //*[local-name()='txData'][not(*[local-name()='f'])]/*[local-name()='v']")) {
+        $xpath = "//*[local-name()='rich'] | //*[local-name()='ser']/*[local-name()='tx']/*[local-name()='v'] | //*[local-name()='txData'][not(*[local-name()='f'])]/*[local-name()='v']"
+        if ($Shown) { $xpath += " | //*[local-name()='strCache' or local-name()='multiLvlStrCache']//*[local-name()='v'] | //*[local-name()='txData'][*[local-name()='f']]/*[local-name()='v'] | //*[local-name()='strDim']//*[local-name()='pt']" }
+        foreach ($n in $doc.SelectNodes($xpath)) {
             if ($n.LocalName -eq 'rich') { & $add (Get-TextBodyText $n) } else { & $add $n.InnerText }
         }
         foreach ($u in @((Get-PartRelationships -Package $Package -PartName $rel.Target) | Where-Object { $_.Kind -eq 'chartUserShapes' })) {
@@ -1031,7 +1035,7 @@ function Search-OpenXmlWorkbook {
 # ---------------------------------------------------------------- Word（.docx / .docm）の読み取り
 
 function Search-WordDocument {
-    #     Word の本文の段落と表の行・テキストボックス・ヘッダー・フッター・脚注・コメントを検索する（読み方は ExcelTools.psm1 の Get-WordBlocks）。
+    #     Word の本文の段落と表の行・テキストボックス・グラフ・SmartArt・ヘッダー・フッター・脚注・コメントを検索する（読み方は ExcelTools.psm1 の Get-WordBlocks）。
     #     シートの列は部分（本文・ヘッダー・フッター・脚注・文末脚注）、セルの列は「段落 n」「表 n の m 行目」。
     #     表は行ごとに 1 件にし、内容はセルを「 | 」でつなぐ（セルをまたいで一致させない）
     param([string] $FilePath)
@@ -1060,6 +1064,12 @@ function Search-WordDocument {
             if ($wantShape -and ($part.Name -eq '本文' -or $want)) {
                 foreach ($box in (Get-WordTextBoxes $part.Doc $nsm)) {
                     if (Test-ShapeTextMatch $box.Text) { New-Hit -Kind '図形' -Sheet $part.Name -Cell $box.Name -Text $box.Text -Name $box.Name }
+                }
+                $rels = $null
+                foreach ($g in (Get-WordGraphics $part.Doc)) {
+                    if ($null -eq $rels) { $rels = Get-PartRelationships -Package $pkg -PartName $part.Part }
+                    $texts = Get-GraphicFrameTexts -Package $pkg -Frame $g.Node -DrawingRels $rels -Shown
+                    if (@($texts | Where-Object { Test-ShapeTextMatch $_ }).Count -gt 0) { New-Hit -Kind '図形' -Sheet $part.Name -Cell $g.Name -Text ($texts -join "`n") -Name $g.Name }
                 }
             }
         }
@@ -1549,6 +1559,7 @@ foreach ($e in $Extensions) {
 
 $files = New-Object System.Collections.Generic.List[object]
 $seen  = @{}
+$oldWord = @{}   # 古い形式（.doc）のため探さない文書
 
 foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
@@ -1568,6 +1579,7 @@ foreach ($p in $Path) {
         }
 
         foreach ($f in $found) {
+            if ($IncludeWord -and $f.Extension -eq '.doc' -and -not $f.Name.StartsWith('~$')) { $oldWord[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
             if (-not $extSet.ContainsKey($f.Extension.ToLowerInvariant())) { continue }
             if ($f.Name.StartsWith('~$')) { continue }   # Excel・Word の一時ファイル
             if ($seen.ContainsKey($f.FullName)) { continue }
@@ -1584,6 +1596,7 @@ foreach ($p in $Path) {
     }
 }
 
+Write-OldFormatNotice $oldWord '探していない' -Word
 if ($files.Count -eq 0) {
     Write-Warning '検索対象の Excel ファイルがありません。'
     return
@@ -1766,8 +1779,9 @@ if ($Open -and $allHits.Count -gt 0) { Show-HitPicker -Hits $allHits }
 #
 # .PARAMETER IncludeWord
 #     Word の文書（.docx / .docm）も検索します。Target の Value は本文・表・脚注、HeaderFooter はヘッダー・フッター、
-#     Comment はコメント、Shape はテキストボックスです。「送る」の検索はこれを付けて実行します。
+#     Comment はコメント、Shape はテキストボックス・グラフ・SmartArt です。「送る」の検索はこれを付けて実行します。
 #     -Open で選んだ Word の行は、文書を Word で開くだけです（場所は Ctrl+F で探してください）。
+#     古い形式（.doc）は検索できないので、あれば名前を知らせます。
 #
 # .PARAMETER SheetNamePattern
 #     検索対象とするシート名の正規表現（大文字小文字は区別しません）。

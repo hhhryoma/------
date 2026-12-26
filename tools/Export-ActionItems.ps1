@@ -147,6 +147,7 @@ function Test-OwnOutputSheet {
 # 対象のファイル（Excel・Word・テキスト）
 $excelPaths = New-Object System.Collections.Generic.List[string]
 $otherFiles = New-Object System.Collections.Generic.List[string]
+$oldWord = @{}   # 古い形式（.doc）のため読まない議事録
 foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
     if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
@@ -159,9 +160,11 @@ foreach ($p in $Path) {
             if ($OutCsv -and [string]::Equals($f.FullName, $OutCsv, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($f.Extension -match '^\.xls[xmb]?$') { $excelPaths.Add([System.Management.Automation.WildcardPattern]::Escape($f.FullName)) }
             elseif ($f.Extension -match '^\.(docx|txt|md)$') { $otherFiles.Add($f.FullName) }
+            elseif ($f.Extension -eq '.doc') { $oldWord[$f.FullName] = $f.Name }
         }
     }
 }
+Write-OldFormatNotice $oldWord '読んでいない' -Word
 
 # ファイル → 行の一覧（Excel はシートの行ごとに、セルを左から並べる）
 $documents = New-Object System.Collections.Generic.List[object]
