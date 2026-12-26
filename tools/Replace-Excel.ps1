@@ -2027,6 +2027,7 @@ $keptFolders = @{}   # 前に書き換える前のファイルを残したフォ
 $oldFormat = @{}     # 古い形式のため扱わないファイル
 $oldWord = @{}       # 古い形式（.doc）のため扱わない Word の文書
 $wordFiles = @{}     # Word の文書（-IncludeWord が無いので扱わない）
+$unread = @{}        # 中の文字を読めない文書（PowerPoint・PDF など）
 foreach ($p in $Path) {
     $found = @(Get-PathItem $p)
     if ($found.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
@@ -2044,7 +2045,11 @@ foreach ($p in $Path) {
             if (@('.xls', '.xlsb') -contains $f.Extension -and -not $f.Name.StartsWith('~$')) { $oldFormat[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
             if ($f.Name.StartsWith('~$')) { continue }
             $isWord = Test-WordPath $f.FullName
-            if (-not $isWord -and @('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains $f.Extension) { continue }
+            if (-not $isWord -and @('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains $f.Extension) {
+                $kind = Get-UnreadKind $f.Extension
+                if ($kind) { $unread[$f.FullName] = @{ Kind = $kind; Name = $f.FullName.Substring($root.Length).TrimStart('\', '/') } }
+                continue
+            }
             if ($backupPrefix -and $f.FullName.StartsWith($backupPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($seen.ContainsKey($f.FullName)) { continue }
@@ -2062,6 +2067,7 @@ if ($keptFolders.Count -gt 0) { Write-Host ('前に残した「書き換える�
 Write-OldFormatNotice $oldFormat '置換していない'
 Write-OldFormatNotice $oldWord '置換していない' -Word
 if ($wordFiles.Count -gt 0) { Write-Warning ('Word の文書は置換していません（{0} 件）: {1}。Word も置換するときは、-IncludeWord（画面では「Word の文書も置き換える」）を付けてください' -f $wordFiles.Count, (Join-FileName $wordFiles.Values)) }
+if ($unread.Count -gt 0) { Write-Host ('中の文字を読めないため、置換していないファイル {0}' -f (Format-UnreadFile $unread)) }
 if ($files.Count -eq 0) { Write-Warning ('対象の Excel ファイル（.xlsx / .xlsm）{0}がありません。' -f $(if ($IncludeWord) { 'と Word の文書（.docx / .docm）' })); return }
 $backupFolders = Get-BackupFolderNames $files.ToArray()
 $renamed = New-Object System.Collections.Generic.List[string]   # 前に残したファイルと名前が同じため、番号を付けて残したもの

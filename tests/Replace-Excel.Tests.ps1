@@ -746,6 +746,16 @@ Test-Case 'Replace-Excel: 付けないときはシート名を変えず、置換
     Assert-Equal 0 @($locations | Where-Object { $_ -like '*受注*' }).Count
 }
 
+Test-Case 'Replace-Excel: 置換していないファイル（PowerPoint・PDF など）を、名前と一緒に知らせる' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '一覧' = @(@('受注'), @('1')) })
+    foreach ($n in '説明.pptx', '手順.pdf', '写真.png') { [System.IO.File]::WriteAllText((Join-Path $dir $n), 'x') }
+    $text = Get-HostText { $null = & $ReplaceExcel 受注 販売 $dir -Force }
+    Assert-Match $text '中の文字を読めないため、置換していないファイル 2 件（PDF 1 件・PowerPoint 1 件）: '
+    Assert-Match $text '説明\.pptx'
+    Assert-NotMatch $text '写真'
+}
+
 Test-Case 'Replace-Excel: Get-Help でヘルプが表示される' {
     $h = Get-Help $ReplaceExcel
     Assert-Match $h.Synopsis '置換'

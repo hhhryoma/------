@@ -70,7 +70,7 @@ function Get-WordChildren {
 }
 
 function Read-WordLines {
-    #     Word（.docx）の段落と表の行を、文書の順に行にする（表の行はセルの並びも持つ）。内容コントロールの中も読む。
+    #     Word（.docx / .docm）の段落と表の行を、文書の順に行にする（表の行はセルの並びも持つ）。内容コントロールの中も読む。
     #     ExcelTools.psm1 の Get-WordBlocks は段落の文字の前後の空白を除く（字下げした ※・→ の行を見分けられない）ため使わない
     param([string] $File)
     $lines = New-Object System.Collections.Generic.List[object]
@@ -159,7 +159,7 @@ foreach ($p in $Path) {
             if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($OutCsv -and [string]::Equals($f.FullName, $OutCsv, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($f.Extension -match '^\.xls[xmb]?$') { $excelPaths.Add([System.Management.Automation.WildcardPattern]::Escape($f.FullName)) }
-            elseif ($f.Extension -match '^\.(docx|txt|md)$') { $otherFiles.Add($f.FullName) }
+            elseif ($f.Extension -match '^\.(docx|docm|txt|md)$') { $otherFiles.Add($f.FullName) }
             elseif ($f.Extension -eq '.doc') { $oldWord[$f.FullName] = $f.Name }
         }
     }
@@ -204,7 +204,7 @@ if ($excelPaths.Count -gt 0) {
 }
 foreach ($f in $otherFiles) {
     try {
-        if ($f -match '\.docx$') { $lines = Read-WordLines $f } else { $lines = Read-TextLines $f }
+        if (Test-WordPath $f) { $lines = Read-WordLines $f } else { $lines = Read-TextLines $f }
         $documents.Add([pscustomobject]@{ File = (Split-Path -Leaf $f); Path = $f; Lines = $lines })
     }
     catch { Write-Warning ('読めませんでした: {0} : {1}' -f $f, $_.Exception.Message) }
@@ -621,7 +621,7 @@ if ($OutCsv) { Write-Host "宿題を CSV に保存しました（課題管理表
 #     New-WeeklyReport.ps1 の -IssueList に渡して、週次報告で期限切れと今週の完了を追えます（状態が「完了」などの宿題は、終わったものとして数えます）。
 #
 # .PARAMETER Path
-#     議事録のファイルまたはフォルダ（.docx・.xlsx・.xlsm・.txt・.md。複数可）。
+#     議事録のファイルまたはフォルダ（.docx・.docm・.xlsx・.xlsm・.txt・.md。複数可）。
 #
 # .PARAMETER OutXlsx
 #     結果を xlsx に保存します（宿題・決定事項。期限・起票日・完了日は日付のセル。Excel の議事録は該当セルへのリンク付き）。
