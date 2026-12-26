@@ -396,6 +396,7 @@ if ($PSCmdlet.ParameterSetName -eq 'AddSheet') {
             if ($problem) { New-Result $p.Name '失敗' ('雛形のシート「{0}」から作りましたが、差し込み欄を置き換えられませんでした（{1}）' -f $TemplateSheet, $problem) $Book; continue }
             New-Result $p.Name '作成' ('雛形のシート「{0}」から作りました' -f $TemplateSheet) $Book
         }
+        if ($BackupDir) { Complete-BackupRecord $BackupDir $info.FullName }
         Write-Host ''
         Write-Host ('{0} シートを足しました: {1}' -f $planned.Count, $Book)
         if ($BackupDir) { Write-Host "シートを足す前のファイル: $BackupDir" }
@@ -782,6 +783,7 @@ foreach ($f in $files) {
             catch { New-Result $f.Name '失敗' $_.Exception.Message $f.FullName; continue }
         }
         Save-ZipPackage -FilePath $f.FullName -Changes $changes
+        if ($BackupDir) { Complete-BackupRecord $BackupDir $f.FullName }
         $resultPath = $f.FullName
     }
     New-Result ([System.IO.Path]::GetFileName($resultPath)) '版上げ' $detail $resultPath

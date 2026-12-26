@@ -310,10 +310,27 @@ Test-Case 'Start-ExcelTools: 書き換える前のファイルの保存先が空
     Assert-Equal '' (& $get 'Search' @{ Pattern = 'a'; Path = @('D:') }) '欄の無い処理'
     New-Item -ItemType Directory -Path $expected | Out-Null
     Assert-Equal ($expected + '(2)') (& $get 'ResetView' @{ Path = @('D:') }) '同じ名前があれば連番'
+    Assert-Equal (Join-Path $dir '元に戻す前_20261023_101500') (& $get 'Restore' @{ Path = 'D:\控え' }) '元に戻す処理は、名前を分ける'
     # 書き換える前のファイルを残せるツールは、どれも実行の前に確認を出す（確認のときに保存先を決めて見せるため）
     foreach ($t in (Get-GuiCatalog).Tools) {
         if (@(Get-GuiFields $t | Where-Object Name -eq 'BackupDir').Count -gt 0) { Assert-True ([bool]$t.Confirm) "$($t.Id): 確認の文が無い" }
     }
+}
+
+Test-Case 'Start-ExcelTools: 元に戻す処理には、最後に書き換えたときのフォルダ、無ければいちばん新しい「書き換える前_日時」を最初から入れる' {
+    $dir = New-TestDir
+    Assert-Equal '' (Get-GuiLatestBackup '' (Join-Path $dir '無い')) '保存先がまだ無い'
+    Assert-Equal '' (Get-GuiLatestBackup '' $dir) '残したものが無い'
+    foreach ($name in @('書き換える前_20261023_101500', '書き換える前_20261024_090000', '書き換える前_20261025_090000', '元に戻す前_20261026_090000', '別の控え')) {
+        New-Item -ItemType Directory -Path (Join-Path $dir $name) | Out-Null
+        # 25 日のものは、記録を付けるようになる前のツールが残した（どこに戻すか分からない）
+        if ($name -notlike '*20261025*') { [System.IO.File]::WriteAllText((Join-Path (Join-Path $dir $name) '元の場所.csv'), 'x') }
+    }
+    Assert-Equal (Join-Path $dir '書き換える前_20261024_090000') (Get-GuiLatestBackup '' $dir) '記録のある、いちばん新しいもの。「元に戻す前」は選ばない'
+    Assert-Equal (Join-Path $dir '別の控え') (Get-GuiLatestBackup (Join-Path $dir '別の控え') $dir) '最後に書き換えたときのフォルダ'
+    Assert-Equal (Join-Path $dir '書き換える前_20261024_090000') (Get-GuiLatestBackup (Join-Path $dir '消した控え') $dir) '最後のフォルダを消したとき'
+    $entry = @((Get-GuiCatalog).Tools | Where-Object { $_.LatestBackup })
+    Assert-Equal @('Restore|Path') @($entry | ForEach-Object { '{0}|{1}' -f $_.Id, $_.LatestBackup })
 }
 
 Test-Case 'Start-ExcelTools: 書き換える処理を実行すると、保存先が空欄でも書き換える前のファイルを残し、確認で場所を見せる' -WindowsOnly {
@@ -366,6 +383,29 @@ Test-Case 'Start-ExcelTools: 書き換える処理を実行すると、保存先
         Wait-GuiRun -TimeoutSeconds 120
         Assert-Match $s.LastMessage ([regex]::Escape($own))
         Assert-True (Test-Path -LiteralPath (Join-Path $own '仕様書.xlsx')) '入れた保存先'
+        $restoreLabel = (Get-TestEntry 'Restore').Label
+        Assert-Match $s.Log.Text ('間違えたときは、「' + [regex]::Escape($restoreLabel) + '」で、書き換える前に戻せます')
+
+        # 元に戻す: 最後に書き換えたときのフォルダが最初から入っている
+        $changed = (Get-FileHash -LiteralPath $book).Hash
+        Select-GuiTool 'Restore'
+        Assert-Equal $own ([string](Get-GuiValues)['Path']) '最初から入っているフォルダ'
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.Log.Text '戻す予定'
+        Assert-Equal $changed (Get-FileHash -LiteralPath $book).Hash '試しに実行'
+        $s.WhatIf.Checked = $false
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.LastMessage ('元に戻す前のものを、次のフォルダに残します。\s+' + [regex]::Escape((Join-Path $results '元に戻す前_')))
+        Assert-Equal (Get-FileHash -LiteralPath (Join-Path $own '仕様書.xlsx')).Hash (Get-FileHash -LiteralPath $book).Hash '1 つ前の中身に戻った'
+        Assert-Equal $own $s.LastBackupDir '元に戻した記録では、覚えたフォルダを変えない'
+
+        # その前の置換も、残したフォルダを選べば戻せる
+        Set-GuiValue 'Path' $backup
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Equal $before (Get-FileHash -LiteralPath $book).Hash '最初の中身に戻った'
     }
     finally {
         $form.Dispose()

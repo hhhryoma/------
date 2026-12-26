@@ -1046,17 +1046,6 @@ function Get-ReplacePlan {
     return [pscustomobject]@{ Items = $items; Changes = $changes }
 }
 
-function Test-FileLocked {
-    # Excel で開いているファイルは書き換えられないので、先に確かめる
-    param([string] $FilePath)
-    try {
-        $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-        $fs.Dispose()
-        return $false
-    }
-    catch { return $true }
-}
-
 function Get-FileStamp {
     #     ファイルの更新日時と大きさ。置換する箇所を調べた後に、ファイルが保存し直されていないかを確かめるのに使う
     param([string] $FilePath)
@@ -1224,6 +1213,7 @@ foreach ($p in $plans) {
                 Assert-FileUnchanged $entry.Info.FullName $p.Stamp
             }
             Save-ZipPackage -FilePath $entry.Info.FullName -Changes $p.Plan.Changes
+            if ($BackupDir) { Complete-BackupRecord $BackupDir $entry.Info.FullName }
             $result = '置換'
         }
         catch {

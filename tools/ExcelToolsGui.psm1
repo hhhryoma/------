@@ -39,6 +39,7 @@ function Get-GuiCatalog {
             Output = $output; OutputName = [string](& $get 'OutputName' $t.Label); Open = $open
             WhatIf = [bool](& $get 'WhatIf' $false); Confirm = [string](& $get 'Confirm' ''); ConfirmWhen = [string](& $get 'ConfirmWhen' '')
             ConfirmArguments = (& $get 'ConfirmArguments' @{}); Console = [bool](& $get 'Console' $false)
+            BackupName = [string](& $get 'BackupName' '書き換える前'); LatestBackup = [string](& $get 'LatestBackup' '')
             ImagePath = (Get-GuiImagePath ([string](& $get 'Image' '')))
         }
     }
@@ -326,15 +327,30 @@ function Get-GuiDefaultOutputs {
 }
 
 function Get-GuiDefaultBackupDir {
-    #     書き換える前のファイルの保存先（BackupDir の欄）が空のときに使うフォルダ（結果の保存先の中の「書き換える前_日時」。同じ名前があれば連番）。
+    #     書き換える前のファイルの保存先（BackupDir の欄）が空のときに使うフォルダ（結果の保存先の中の「書き換える前_日時」。同じ名前があれば連番。
+    #     元に戻す処理では「元に戻す前_日時」。Get-GuiLatestBackup が、次に戻すフォルダとして選ばないように名前を分ける）。
     #     使わないとき（欄の無い処理・保存先を入れてあるとき・チェックだけで直さないとき）は空
     param($Entry, $Fields, $Arguments, [string] $Dir = (Get-GuiResultDir), [datetime] $Now = (Get-Date))
     if (@($Fields | Where-Object Name -eq 'BackupDir').Count -eq 0 -or $Arguments.Contains('BackupDir')) { return '' }
     if ($Entry.ConfirmWhen -and -not $Arguments.Contains($Entry.ConfirmWhen)) { return '' }
-    $base = Join-Path $Dir ('書き換える前_' + $Now.ToString('yyyyMMdd_HHmmss', [System.Globalization.CultureInfo]::InvariantCulture))
+    $base = Join-Path $Dir ($Entry.BackupName + '_' + $Now.ToString('yyyyMMdd_HHmmss', [System.Globalization.CultureInfo]::InvariantCulture))
     $candidate = $base
     for ($n = 2; Test-Path -LiteralPath $candidate; $n++) { $candidate = '{0}({1})' -f $base, $n }
     return $candidate
+}
+
+function Get-GuiLatestBackup {
+    #     元に戻す処理に最初から入れておくフォルダ。この画面で最後に書き換えたときに残したフォルダ（Last）、無ければ、結果の保存先の中の
+    #     いちばん新しい「書き換える前_日時」（元の場所の記録のあるもの）。無ければ空
+    param([string] $Last, [string] $Dir = (Get-GuiResultDir))
+    $hasRecord = { param($d) Test-Path -LiteralPath (Join-Path $d '元の場所.csv') -PathType Leaf }
+    if ($Last -and (& $hasRecord $Last)) { return $Last }
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return '' }
+    # 名前の日時の順（コピーや開いたことで変わる更新日時は使わない）
+    foreach ($d in @(Get-ChildItem -LiteralPath $Dir -Directory -Filter '書き換える前_*' | Sort-Object Name -Descending)) {
+        if (& $hasRecord $d.FullName) { return $d.FullName }
+    }
+    return ''
 }
 
 function Find-GuiNewResult {
@@ -799,7 +815,7 @@ function New-GuiWindow {
     $s = @{
         Catalog = (Get-GuiCatalog @catalogArgs); SettingsPath = $SettingsPath; Settings = (Read-GuiSettings $SettingsPath)
         InitialPaths = @($Path | Where-Object { $_ }); Bindings = (New-Object System.Collections.Generic.List[object]); WrapLabels = (New-Object System.Collections.Generic.List[object])
-        Entry = $null; Run = $null; RunArguments = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastMessage = ''; LastConsoleScript = $null; AutoOutputs = @{}; LastRun = $null; LastSupport = ''
+        Entry = $null; Run = $null; RunArguments = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastMessage = ''; LastConsoleScript = $null; AutoOutputs = @{}; LastRun = $null; LastSupport = ''; LastBackupDir = ''
         Quiet = [bool]$Quiet; QuietAnswer = $true; CanDrop = ([System.Threading.Thread]::CurrentThread.GetApartmentState() -eq [System.Threading.ApartmentState]::STA)
     }
     $script:Gui = $s
@@ -1187,6 +1203,7 @@ function Select-GuiTool {
         $v = $null
         if ($saved -and $saved.ContainsKey($b.Field.Name)) { $v = $saved[$b.Field.Name] }
         elseif ($null -ne $b.Field.Default) { $v = $b.Field.Default }
+        if ($entry.LatestBackup -eq $b.Field.Name) { $latest = Get-GuiLatestBackup $s.LastBackupDir; if ($latest) { $v = $latest } }
         if ($null -ne $v) { Set-GuiControlValue $b $v }
     }
     if ($s.InitialPaths.Count -gt 0) { Add-GuiPaths $s.InitialPaths -Replace }
@@ -1652,7 +1669,7 @@ function Invoke-GuiRun {
         $backupDir = Get-GuiDefaultBackupDir $entry $s.CurrentFields $arguments
         if ($backupDir) { $arguments['BackupDir'] = $backupDir }
         $question = $entry.Confirm
-        if ($arguments.Contains('BackupDir')) { $question += "`n`n上書きするファイルは、書き換える前のものを、次のフォルダに残します。`n" + $arguments['BackupDir'] }
+        if ($arguments.Contains('BackupDir')) { $question += "`n`n上書きするファイルは、$($entry.BackupName)のものを、次のフォルダに残します。`n" + $arguments['BackupDir'] }
         if (-not (Show-GuiMessage $question -YesNo -Warning)) { Write-GuiLog '取りやめました。' 'Gray'; return }
         foreach ($k in $entry.ConfirmArguments.Keys) { $arguments[$k] = $entry.ConfirmArguments[$k] }
     }
@@ -1757,6 +1774,12 @@ function Update-GuiRun {
         if ($r.Summary.Count -gt 200) { $more = '（最初の 200 件）' }
         Write-GuiLog ('出力 {0} 件{1}:' -f $r.Summary.Count, $more) 'Gray'
         Write-GuiLog $r.Summary.Text
+    }
+    # 書き換えたときは、元に戻す処理を案内し、残したフォルダを覚える（その処理を選ぶと、最初から入る）
+    $restore = @($s.Catalog.Tools | Where-Object { $_.LatestBackup })[0]
+    if ($restore -and $s.Entry.Id -ne $restore.Id -and $s.RunArguments.Contains('BackupDir') -and (Get-GuiLatestBackup $s.RunArguments['BackupDir'] '') -eq $s.RunArguments['BackupDir']) {
+        $s.LastBackupDir = [string]$s.RunArguments['BackupDir']
+        Write-GuiLog ('間違えたときは、「{0}」で、書き換える前に戻せます。' -f $restore.Label) 'Gray'
     }
     if ($r.Succeeded) {
         $s.LastRun.State = '終わりました（{0:N1} 秒）' -f $r.Seconds

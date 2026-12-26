@@ -700,6 +700,17 @@ function Save-ZipPackage {
     Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
 }
 
+function Test-FileLocked {
+    # Excel で開いているファイルは書き換えられないので、先に確かめる
+    param([string] $FilePath)
+    try {
+        $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $fs.Dispose()
+        return $false
+    }
+    catch { return $true }
+}
+
 function Get-BackupFolderNames {
     #     -BackupDir（書き換える前のファイルを残すフォルダ）の中で、対象のフォルダ（ファイルを指定したときはそのフォルダ）ごとに
     #     分けるフォルダの名前（対象のフォルダ → 名前）。Entries は対象のファイルの一覧（Root に対象のフォルダ）。
@@ -2008,6 +2019,8 @@ function Get-IfDirection {
 $script:OutputMarkerName = 'ExcelTools'
 # 書き換える前のファイルを残したフォルダ（-BackupDir）に置く印のファイル
 $script:BackupMarkerName = '書き換える前のファイル.txt'
+# そのフォルダに置く、残したファイルの元の場所の記録（Restore-ExcelBackup.ps1 が読む）
+$script:BackupRecordName = '元の場所.csv'
 # 差し込み欄（{{テーブルID}} など。New-DesignDocument.ps1 の雛形）
 $script:PlaceholderPattern = '\{\{[^{}]*\}\}'
 
@@ -2105,11 +2118,76 @@ function Save-BackupFile {
         $path = Get-BackupPath $dest
         New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) -ErrorAction Stop | Out-Null
         Copy-Item -LiteralPath $Entry.Info.FullName -Destination $path -Force -ErrorAction Stop
+        Add-BackupRecord $BackupDir $path.Substring($BackupDir.Length).TrimStart('\', '/') $Entry.Info.FullName $Tool
     }
     catch { throw ('書き換える前のファイルを残せないため、書き換えていません: {0}（残す場所: {1}）' -f $_.Exception.Message, $dest) }
     # 設計書を読むツールが、残したファイルを設計書として読まないように、印のファイルを置く
     Add-BackupMarker $BackupDir $Tool
     if ($path -ne $dest) { return $path.Substring($BackupDir.Length).TrimStart('\', '/') }
+}
+
+function Add-BackupRecord {
+    #     残したファイル（BackupDir からの相対パス）と元の場所を、記録の CSV に 1 行足す。
+    #     最後の列「書き換えた後の中身」は空けておき、書き換えが終わってから Complete-BackupRecord で足す
+    #     （途中で止まった・失敗したときは空のまま残り、どのファイルがそうなったかが分かる）
+    param([string] $BackupDir, [string] $Relative, [string] $FilePath, [string] $Tool)
+    $record = Join-Path $BackupDir $script:BackupRecordName
+    $values = @($Relative, $FilePath, $Tool, (Get-Date).ToString('yyyy/MM/dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))
+    $line = (@($values | ForEach-Object { '"{0}"' -f $_.Replace('"', '""') }) -join ',') + ','
+    if (-not (Test-Path -LiteralPath $record)) { $line = "残したファイル,元の場所,ツール,残した日時,書き換えた後の中身`r`n" + $line }
+    elseif (-not (Test-EndsWithNewLine $record)) { $line = "`r`n" + $line }
+    [System.IO.File]::AppendAllText($record, $line, (New-Object System.Text.UTF8Encoding($true)))
+}
+
+function Complete-BackupRecord {
+    #     Save-BackupFile で残したファイルを書き換え終わったら呼ぶ。書き換えた後の中身（Get-FileFingerprint）を、記録の最後の行に足す
+    param([string] $BackupDir, [string] $FilePath)
+    $record = Join-Path $BackupDir $script:BackupRecordName
+    try {
+        if (Test-EndsWithNewLine $record) { return }
+        [System.IO.File]::AppendAllText($record, ('"{0}"' -f (Get-FileFingerprint $FilePath)) + "`r`n", (New-Object System.Text.UTF8Encoding($true)))
+    }
+    catch { Write-Verbose ('書き換えた後の中身を記録できませんでした: {0}' -f $_.Exception.Message) }
+}
+
+function Test-EndsWithNewLine {
+    param([string] $FilePath)
+    $fs = New-Object System.IO.FileStream($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+    try {
+        if ($fs.Length -eq 0) { return $true }
+        [void]$fs.Seek(-1, [System.IO.SeekOrigin]::End)
+        return ($fs.ReadByte() -eq 10)
+    }
+    finally { $fs.Dispose() }
+}
+
+function Get-FileFingerprint {
+    #     ファイルの中身を表す文字列（書き換えたあとに、人が直したかを見分けるため）。Office のファイルは、シート・本文などのパーツだけから作る。
+    #     SharePoint は、置かれたファイルのプロパティ（docProps・customXml とその参照）を書き足すことがあるので、そこは入れない。
+    #     Exact を付けると（または Office のファイルでなければ）、ファイル全体のバイト列から作る
+    param([string] $FilePath, [switch] $Exact)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $pkg = $null
+        if (-not $Exact) { try { $pkg = Open-ZipPackage $FilePath } catch { $pkg = $null } }
+        if ($null -eq $pkg) {
+            $fs = New-Object System.IO.FileStream($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+            try { return 'file:' + [System.BitConverter]::ToString($sha.ComputeHash($fs)).Replace('-', '') } finally { $fs.Dispose() }
+        }
+        try {
+            $lines = New-Object System.Collections.Generic.List[string]
+            foreach ($e in $pkg.Zip.Entries) {
+                $name = $e.FullName.Replace('\', '/').ToLowerInvariant()
+                if ($name -match '^(\[content_types\]\.xml|_rels/.*|docprops/.*|customxml/.*|xl/_rels/workbook\.xml\.rels|word/_rels/document\.xml\.rels)$' -or $name.EndsWith('/')) { continue }
+                $stream = $e.Open()
+                try { $lines.Add($name + ':' + [System.BitConverter]::ToString($sha.ComputeHash($stream))) } finally { $stream.Dispose() }
+            }
+            $lines.Sort([System.StringComparer]::Ordinal)
+            return 'parts:' + [System.BitConverter]::ToString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes(($lines -join "`n")))).Replace('-', '')
+        }
+        finally { $pkg.Zip.Dispose() }
+    }
+    finally { $sha.Dispose() }
 }
 
 function Add-BackupMarker {
