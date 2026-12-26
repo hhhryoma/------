@@ -40,7 +40,15 @@ Test-Case 'Test-ExcelDeliverable: 体裁・消し忘れ・情報漏れ・壊れ�
         '情報|非表示の行・列|表紙',
         '情報|表示モード|詳細'
     ) | Sort-Object
-    Assert-Equal $expected (Get-IssueKeys $issues)
+    # リンク切れは、この PC から見える場所かどうかで変わるので分けて見る（C:\Users\yamada\… と \\fileserver\share\…）
+    Assert-Equal $expected (Get-IssueKeys @($issues | Where-Object Item -ne 'リンク切れ'))
+    $broken = @($issues | Where-Object Item -eq 'リンク切れ' | ForEach-Object { '{0}|{1}|{2}' -f $_.Level, $_.Location, $_.Detail })
+    if ([System.IO.Path]::DirectorySeparatorChar -eq '\') {
+        Assert-Equal 2 $broken.Count ($broken -join ', ')
+        Assert-Equal 'エラー|表紙!A10|リンク先のファイルがありません（file:///C:/Users/yamada/Desktop/memo.xlsx）' $broken[0]
+        Assert-Equal '情報||この PC から開けない場所へのリンクが 1 個あり、切れているか確かめていません（\\fileserver\share）' $broken[1]
+    }
+    else { Assert-Equal @('情報||この PC から開けない場所へのリンクが 2 個あり、切れているか確かめていません（file:///C:/Users/yamada/Desktop/memo.xlsx、file:///\\fileserver\share\原価表.xlsx）') $broken }
     $detail = ($issues | ForEach-Object { $_.Detail }) -join "`n"
     Assert-Match $detail '作成者「山田 太郎」'
     Assert-Match $detail '最終更新者「佐藤 花子」'
@@ -285,7 +293,9 @@ Test-Case 'Test-ExcelDeliverable: Word の変更履歴・コメント・隠し�
         '警告|隠し文字|本文',
         '情報|テンプレートの場所|',
         '情報|変更履歴|',
+        '情報|リンク切れ|',
         '情報|蛍光ペン|') | Sort-Object) (Get-IssueKeys $issues) '問題なしの文書は指摘なし'
+    Assert-Match (@($issues | Where-Object Item -eq 'リンク切れ')[0].Detail) 'この PC から開けない場所へのリンクが 1 個あり.*\\\\fs01\\share' '今は無いサーバーへのリンクは、切れているとは言い切らない'
     Assert-True (@($issues | Where-Object { $_.Detail -match '変更履歴が残っています（挿入 1・削除 1）' }).Count -eq 1) '変更履歴の数'
     Assert-True (@($issues | Where-Object { $_.Detail -match 'コメントが残っています（佐藤）: ここは仮です' }).Count -eq 1) 'コメントの作成者と文'
     Assert-True (@($issues | Where-Object { $_.Detail -match '隠し文字が 1 か所あります: 社内メモ' }).Count -eq 1) '隠し文字'
@@ -534,6 +544,143 @@ Test-Case 'Test-ExcelDeliverable: 相対パスで保存された社内のファ�
             '参照!A2|社内のファイルやフォルダへのリンクがあります（../../社内/見積根拠.xlsx）',
             '参照!A3|社内のファイルやフォルダへのリンクがあります（..\..\社内\メモ.xlsx）',
             '本文|社内のファイルやフォルダへのリンクがあります（../../社内/受注）') | Sort-Object) @($issues | ForEach-Object { '{0}|{1}' -f $_.Location, $_.Detail } | Sort-Object) 'チェックするフォルダの中の 02_基本設計・別紙へのリンクは、一緒に提出するファイル'
+}
+
+function Get-BrokenLinks {
+    #     リンク切れの指摘を「区分|ファイル|場所|内容」にして、出てきた順に返す
+    param([hashtable] $Options)
+    return , @((Invoke-Check $Options) | Where-Object Item -eq 'リンク切れ' | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Level, $_.File, $_.Location, $_.Detail })
+}
+
+function Add-TestLinks {
+    #     ブックの 1 枚目のシートの A2 から下に、リンク（Target と Location の組）を、C2 から下に数式を入れる
+    param([string] $Path, [object[]] $Links, [string[]] $Formulas)
+    $esc = { param($t) [System.Security.SecurityElement]::Escape($t) }
+    $rels = ''; $cells = ''; $rows = ''
+    for ($i = 0; $i -lt $Links.Count; $i++) {
+        $id = ''; $location = ''
+        if ($Links[$i][0]) { $id = " r:id=`"rIdL$i`""; $rels += '<Relationship Id="rIdL{0}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{1}" TargetMode="External"/>' -f $i, (& $esc $Links[$i][0]) }
+        if ($Links[$i][1]) { $location = ' location="{0}"' -f (& $esc $Links[$i][1]) }
+        $cells += '<hyperlink ref="A{0}"{1}{2}/>' -f ($i + 2), $location, $id
+    }
+    for ($i = 0; $i -lt $Formulas.Count; $i++) { $rows += '<row r="{0}"><c r="C{0}" t="str"><f>{1}</f><v>開く</v></c></row>' -f ($i + 2), (& $esc $Formulas[$i]) }
+    Set-TestZipParts $Path @{
+        'xl/worksheets/sheet1.xml' = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetData>' + $rows + '</sheetData><hyperlinks>' + $cells + '</hyperlinks></worksheet>'
+        'xl/worksheets/_rels/sheet1.xml.rels' = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + $rels + '</Relationships>'
+    }
+}
+
+Test-Case 'Test-ExcelDeliverable: 無いファイル・シート・名前の定義へのリンクと HYPERLINK の数式を、リンク切れとして場所と一緒に知らせる（開けるリンク・URL・セルの値で組み立てる数式は知らせない）' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '一覧.xlsx') ([ordered]@{ '一覧' = @(, @('項目')); "It's 2" = @(, @('項目')) })
+    Edit-ZipText (Join-Path $dir '一覧.xlsx') 'xl/workbook.xml' { param($t) $t.Replace('</sheets>', '</sheets><definedNames><definedName name="受注範囲">一覧!$A$1</definedName></definedNames>') }
+    New-Item -ItemType Directory -Path (Join-Path $dir '別紙') | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $dir '別紙/図.pdf'), 'pdf')
+    [System.IO.File]::WriteAllText((Join-Path $dir '古い.xls'), 'xls')
+    $book = Join-Path $dir '目次.xlsx'
+    New-SheetsBook $book ([ordered]@{ '目次' = @(, @('項目')); '詳細 1' = @(, @('項目')); 'ABC' = @(, @('項目')) })
+    $good = @(
+        @('', '目次!A1'), @('', "'詳細 1'!B2:C3"), @('', 'A1'), @('', 'ＡＢＣ!A1'), @('', '目次!$A:$C'), @('#目次!A1', ''),
+        @('一覧.xlsx', '一覧!A1'), @('%E4%B8%80%E8%A6%A7.xlsx', "'It''s 2'!A1"), @('一覧.xlsx', '受注範囲'), @('.\一覧.xlsx', ''), @('目次.xlsx', '目次!A1'),
+        @('別紙', ''), @('別紙/図.pdf', 'page=2'), @('古い.xls', '無い!A1'), @('https://example.com/無い.xlsx', '無い!A1'), @('mailto:a@example.com', ''))
+    $bad = @(@('', '前の名前!A1'), @('', "'前の 名前'!A1"), @('', '前の範囲'), @('', '#REF!'), @('一覧.xlsx', '前の名前!A1'), @('一覧.xlsx', '前の範囲'), @('受注.xlsx', '一覧!A1'), @('別紙\%E5%8F%97%E6%B3%A8.pdf', ''))
+    $formulas = @(
+        'HYPERLINK("#目次!A1","開く")', 'HYPERLINK("一覧.xlsx","開く")', 'HYPERLINK("[一覧.xlsx]一覧!A1","開く")', 'HYPERLINK("#"&A1,"開く")', 'HYPERLINK(A1)', 'HYPERLINK("https://example.com","開く")', 'A1&"HYPERLINK"',
+        'HYPERLINK("#前の名前!A1","開く")', 'IF(A1="",HYPERLINK("受注.xlsx","開く"),HYPERLINK("[一覧.xlsx]前の名前!A1"))')
+    Add-TestLinks $book ($good + $bad) $formulas
+
+    $first = $good.Count + 2
+    $expected = @(
+        'リンク先のシート「前の名前」がありません', 'リンク先のシート「前の 名前」がありません', 'リンク先の名前「前の範囲」がありません', 'リンク先の参照先が壊れています（#REF!）',
+        'リンク先のファイル（一覧.xlsx）に、シート「前の名前」がありません', 'リンク先のファイル（一覧.xlsx）に、名前「前の範囲」がありません',
+        'リンク先のファイルがありません（受注.xlsx）', 'リンク先のファイルがありません（別紙\受注.pdf）')
+    $expected = @(for ($i = 0; $i -lt $expected.Count; $i++) { 'エラー|目次.xlsx|目次!A{0}|{1}' -f ($first + $i), $expected[$i] }) + @(
+        'エラー|目次.xlsx|目次!C9|HYPERLINK のリンク先のシート「前の名前」がありません',
+        'エラー|目次.xlsx|目次!C10|HYPERLINK のリンク先のファイルがありません（受注.xlsx）',
+        'エラー|目次.xlsx|目次!C10|HYPERLINK のリンク先のファイル（一覧.xlsx）に、シート「前の名前」がありません')
+    Assert-Equal $expected (Get-BrokenLinks @{ Path = $dir; Check = 'Link' })
+    Assert-Equal @() (Get-BrokenLinks @{ Path = $dir; Check = 'Error' }) 'Link を選ばなければ確かめない'
+
+    # 多いときは 20 件までにまとめる
+    Add-TestLinks $book @(1..25 | ForEach-Object { , @('', "無い$_!A1") }) @()
+    $many = Get-BrokenLinks @{ Path = $book }
+    Assert-Equal 21 $many.Count
+    Assert-Equal 'エラー|目次.xlsx|目次|ほかにも切れているリンクが 5 個あります' $many[20]
+
+    # ファイルのプロパティに「ハイパーリンクの基点」があれば、そこから探す
+    Add-TestLinks $book @(, @('図.pdf', '')) @()
+    Assert-Equal @('エラー|目次.xlsx|目次!A2|リンク先のファイルがありません（図.pdf）') (Get-BrokenLinks @{ Path = $book })
+    Set-TestZipParts $book @{ 'docProps/app.xml' = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><HyperlinkBase>別紙</HyperlinkBase></Properties>' }
+    Assert-Equal @() (Get-BrokenLinks @{ Path = $book })
+}
+
+Test-Case 'Test-ExcelDeliverable: 図形のリンクと、数式で参照しているほかのブック・シートが無いことも、リンク切れとして知らせる' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '原価.xlsx') ([ordered]@{ '原価' = @(, @('項目')) })
+    $book = Join-Path $dir '見積.xlsx'
+    New-SheetsBook $book ([ordered]@{ '見積' = @(, @('項目')) })
+    $relNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $relsHead = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    $shape = '<xdr:twoCellAnchor><xdr:from><xdr:col>{0}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{1}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>9</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>9</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp><xdr:nvSpPr><xdr:cNvPr id="{2}" name="{3}"><a:hlinkClick r:id="{4}"/></xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr/></xdr:sp><xdr:clientData/></xdr:twoCellAnchor>'
+    $external = { param($sheets) '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><externalBook xmlns:r="' + $relNs + '" r:id="rId1"><sheetNames>' + $sheets + '</sheetNames></externalBook></externalLink>' }
+    Set-TestZipParts $book @{
+        'xl/worksheets/_rels/sheet1.xml.rels' = $relsHead + '<Relationship Id="rId1" Type="' + $relNs + '/drawing" Target="../drawings/drawing1.xml"/></Relationships>'
+        'xl/drawings/drawing1.xml' = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="' + $relNs + '">' +
+            ($shape -f 1, 2, 2, '戻る', 'rId1') + ($shape -f 3, 4, 3, '原価へ', 'rId2') + ($shape -f 5, 6, 4, '開く', 'rId3') + '</xdr:wsDr>'
+        'xl/drawings/_rels/drawing1.xml.rels' = $relsHead + '<Relationship Id="rId1" Type="' + $relNs + '/hyperlink" Target="#%E8%A1%A8%E7%B4%99!A1"/><Relationship Id="rId2" Type="' + $relNs + '/hyperlink" Target="原価.xlsx#原価!A1" TargetMode="External"/><Relationship Id="rId3" Type="' + $relNs + '/hyperlink" Target="無い.xlsx" TargetMode="External"/></Relationships>'
+        'xl/externalLinks/externalLink1.xml' = (& $external '<sheetName val="原価"/><sheetName val="前の名前"/>')
+        'xl/externalLinks/_rels/externalLink1.xml.rels' = $relsHead + '<Relationship Id="rId1" Type="' + $relNs + '/externalLinkPath" Target="原価.xlsx" TargetMode="External"/></Relationships>'
+        'xl/externalLinks/externalLink2.xml' = (& $external '<sheetName val="一覧"/>')
+        'xl/externalLinks/_rels/externalLink2.xml.rels' = $relsHead + '<Relationship Id="rId1" Type="' + $relNs + '/externalLinkPath" Target="前の原価.xlsx" TargetMode="External"/></Relationships>'
+    }
+    Edit-ZipText $book 'xl/_rels/workbook.xml.rels' { param($t) $t.Replace('</Relationships>', '<Relationship Id="rIdE1" Type="' + $relNs + '/externalLink" Target="externalLinks/externalLink1.xml"/><Relationship Id="rIdE2" Type="' + $relNs + '/externalLink" Target="externalLinks/externalLink2.xml"/></Relationships>') }
+    Assert-Equal @(
+        'エラー|見積.xlsx||数式で参照しているブック（原価.xlsx）に、シート「前の名前」がありません',
+        'エラー|見積.xlsx||数式で参照しているブックがありません（前の原価.xlsx）',
+        'エラー|見積.xlsx|見積!B3|図形「戻る」のリンク先のシート「表紙」がありません',
+        'エラー|見積.xlsx|見積!F7|図形「開く」のリンク先のファイルがありません（無い.xlsx）') (Get-BrokenLinks @{ Path = $dir })
+}
+
+Test-Case 'Test-ExcelDeliverable: Word のリンク・目次・相互参照・貼り付けた表や画像の、リンク切れを知らせる' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '一覧.xlsx') ([ordered]@{ '一覧' = @(, @('項目')) })
+    New-WordDoc (Join-Path $dir '別紙.docx') @('別紙')
+    Edit-ZipText (Join-Path $dir '別紙.docx') 'word/document.xml' { param($t) $t.Replace('<w:body>', '<w:body><w:bookmarkStart w:id="0" w:name="概要"/><w:bookmarkEnd w:id="0"/>') }
+    $field = { param($code, $text) '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ' + [System.Security.SecurityElement]::Escape($code) + ' </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>' + $text + '</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>' }
+    $link = { param($attributes, $text) '<w:hyperlink ' + $attributes + '><w:r><w:t>' + $text + '</w:t></w:r></w:hyperlink>' }
+    $toc = { param($mark, $text) '<w:hyperlink w:anchor="' + $mark + '"><w:r><w:t>' + $text + '</w:t></w:r><w:r><w:tab/></w:r>' + (& $field ('PAGEREF ' + $mark + ' \h') '3') + '</w:hyperlink>' }
+    $paragraphs = @(
+        (& $toc '_Toc1' '1. はじめに'),
+        (& $toc '_Toc2' '2. 消した章'),
+        ('<w:bookmarkStart w:id="1" w:name="_Toc1"/><w:bookmarkStart w:id="2" w:name="_Ref1"/><w:r><w:t>1. はじめに</w:t></w:r><w:bookmarkEnd w:id="2"/><w:bookmarkEnd w:id="1"/>'),
+        ((& $link 'r:id="rId1" w:anchor="一覧!A1"' '一覧') + (& $link 'r:id="rId2" w:anchor="概要"' '別紙') + (& $link 'w:anchor="_top"' '先頭') + (& $link 'r:id="rId3"' 'サイト') + (& $field 'REF _Ref1 \h' '1 章') + (& $field 'PAGE' '1')),
+        (& $link 'r:id="rId1" w:anchor="前の名前!A1"' '一覧のシート'),
+        (& $link 'r:id="rId2" w:anchor="消した章"' '別紙の章'),
+        (& $link 'r:id="rId4"' '無いファイル'),
+        (& $field 'REF _Ref9 \h' '9 章'),
+        (& $field 'LINK Excel.Sheet.12 "一覧.xlsx" "一覧!R1C1:R2C2" \a \f 0' '表'),
+        (& $field 'LINK Excel.Sheet.12 "一覧.xlsx" "前の名前!R1C1:R2C2" \a \f 0' '表'),
+        (& $field 'INCLUDEPICTURE "図\\無い.png" \d' ''))
+    $docx = Join-Path $dir '仕様書.docx'
+    New-WordDoc $docx @('x')
+    $relNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    Set-TestZipParts $docx @{
+        'word/document.xml' = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="' + $relNs + '"><w:body>' + ((@($paragraphs | ForEach-Object { '<w:p>' + $_ + '</w:p>' })) -join '') + '</w:body></w:document>'
+        'word/_rels/document.xml.rels' = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+            ((@('一覧.xlsx', '別紙.docx', 'https://example.com/', '無い.docx') | ForEach-Object { $n = 1 } { '<Relationship Id="rId{0}" Type="{1}/hyperlink" Target="{2}" TargetMode="External"/>' -f $n, $relNs, $_; $n++ }) -join '') +
+            '<Relationship Id="rId8" Type="' + $relNs + '/oleObject" Target="一覧.xlsx!%E4%B8%80%E8%A6%A7!R1C1:R2C2" TargetMode="External"/><Relationship Id="rId9" Type="' + $relNs + '/image" Target="図/前の図.png" TargetMode="External"/></Relationships>'
+        'word/charts/_rels/chart1.xml.rels' = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + $relNs + '/oleObject" Target="前の一覧.xlsx" TargetMode="External"/></Relationships>'
+    }
+    Assert-Equal @(
+        'エラー|仕様書.docx|本文!段落 2|目次の「2. 消した章」の見出しがありません。目次を更新してください',
+        'エラー|仕様書.docx|本文!段落 5|「一覧のシート」のリンク先のファイル（一覧.xlsx）に、シート「前の名前」がありません',
+        'エラー|仕様書.docx|本文!段落 6|「別紙の章」のリンク先のファイル（別紙.docx）に、しおり「消した章」がありません',
+        'エラー|仕様書.docx|本文!段落 7|「無いファイル」のリンク先のファイルがありません（無い.docx）',
+        'エラー|仕様書.docx|本文!段落 8|リンク先のしおり「_Ref9」がありません',
+        'エラー|仕様書.docx|本文!段落 10|リンク先のファイル（一覧.xlsx）に、シート「前の名前」がありません',
+        'エラー|仕様書.docx|本文!段落 11|リンク先のファイルがありません（図\無い.png）',
+        'エラー|仕様書.docx|本文|貼り付けた画像・表・グラフのリンク先のファイルがありません（図/前の図.png）',
+        'エラー|仕様書.docx|本文|貼り付けた画像・表・グラフのリンク先のファイルがありません（前の一覧.xlsx）') (Get-BrokenLinks @{ Path = $dir })
 }
 
 Test-Case 'Test-ExcelDeliverable: 列全体・行全体の印刷範囲（$A:$E・$1:$40）も印刷範囲として確かめる' {
