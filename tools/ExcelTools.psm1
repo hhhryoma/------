@@ -195,6 +195,20 @@ function Write-XmlStream {
     try { $Document.Save($writer) } finally { $writer.Dispose() }
 }
 
+function ConvertFrom-XmlStringForEdit {
+    #     パーツの XML の文字列を、Read-PartXmlForEdit と同じように読む
+    param([string] $Text)
+    $reader = [System.Xml.XmlReader]::Create((New-Object System.IO.StringReader($Text)), $script:XmlEditSettings)
+    try {
+        $doc = [System.Xml.XmlDocument]::new()
+        $doc.XmlResolver = $null
+        $doc.PreserveWhitespace = $true
+        $doc.Load($reader)
+        return $doc
+    }
+    finally { $reader.Dispose() }
+}
+
 function ConvertTo-XmlString {
     #     XmlDocument を、UTF-8 の宣言付きの文字列にする（字下げや改行は足さない）。
     #     属性の中の改行・タブ（入力規則のメッセージなどの &#10;）と文字の中の CR は文字参照で書く（そのまま書くと、読むときに空白・改行に変わる）。
@@ -4560,6 +4574,25 @@ function Set-FullCalcOnLoad {
 # 関数名（LOG10( など）や、シート名（Sheet1! など）の一部には一致させない
 $script:FormulaRefRx = New-Object System.Text.RegularExpressions.Regex(
     '"(?:[^"]|"")*"|''(?:[^'']|'''')*''|\[[^\]]*\]|(?<![A-Za-z0-9_.$])(?:(\$?)([A-Z]{1,3})(\$?)(\d+)|(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})|(\$?)(\d+):(\$?)(\d+))(?![A-Za-z0-9_.(!])')
+
+# 数式を、文字列（t）・エラー値・シート名（q は '…'、s はそのまま、x は外部参照の番号）・テーブルの [ ]・名前（n。z は前に付く [0]!）に分ける
+$script:FormulaTokenRx = & {
+    $c = '[^\s''"!\[\](){},;:=<>+\-*/^&%#$@~|`]'
+    New-Object System.Text.RegularExpressions.Regex((
+            '(?<t>"(?:[^"]|"")*")' +
+            '|#[A-Z0-9/_]+[!?]?' +
+            '|(?<q>''(?:[^'']|'''')+'')!' +
+            '|(?<z>\[0\]!)(?<n>' + $c + '+)' +
+            '|\[(?<x>\d+)\](?<s>' + $c + '+(?::' + $c + '+)?)?!' +
+            '|(?<![$]|' + $c + ')(?<s>' + $c + '+(?::' + $c + '+)?)!' +
+            '|\[(?:''.|[^\[\]'']|(?<o>\[)|(?<-o>\]))*(?(o)(?!))\]' +
+            '|(?<![$!]|' + $c + ')(?<n>' + $c + '+)'))
+}
+
+function Get-FormulaTokenRx {
+    #     数式の中のシート名・名前を書き換えるときに使う正規表現（上の FormulaTokenRx）
+    return $script:FormulaTokenRx
+}
 
 function Move-FormulaReference {
     #     数式の相対参照を RowOffset 行・ColumnOffset 列ずらす（$ の付いた行・列はずらさない）。
