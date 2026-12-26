@@ -856,6 +856,8 @@ function Format-GuiSupportText {
 #     画面の状態は $script:Gui に置く（イベントの処理はこのモジュールの中で動くので、$script: で同じものを見る）
 
 
+$script:GuiLogHeight = 190   # 記録の欄の高さ
+
 function New-GuiWindow {
     #     画面を作る（表示はしない。Start-ExcelTools.ps1 が表示する）。Path は最初のパスの欄に入れるファイル・フォルダ（「送る」から）、
     #     Tool は最初に選ぶ処理の Id。Quiet はテスト用（メッセージの画面を出さず、確認には QuietAnswer で答え、結果を開かない）
@@ -892,9 +894,6 @@ function New-GuiWindow {
     $form.Controls.Add($split)
     $s.Split = $split
     try { $split.SplitterDistance = 300 } catch { }
-    if ($s.News.Count -gt 0) { Add-GuiNewsBar }
-    # 知らせるのは 1 回だけ（閉じるときに設定に残す）。前の版に戻して開いても、番号は小さくしない
-    if ($s.Changes.Count -gt 0) { $s.Settings.SeenChange = [Math]::Max([int]$s.Settings.SeenChange, $s.Changes[0].No) }
 
     # ---- 左: やりたいことの一覧
     $left = New-Object System.Windows.Forms.TableLayoutPanel
@@ -945,10 +944,11 @@ function New-GuiWindow {
     $right.Padding = New-Object System.Windows.Forms.Padding(8, 4, 8, 4)
     foreach ($style in @('AutoSize', 'AutoSize', 'Percent', 'AutoSize', 'AutoSize', 'Absolute', 'AutoSize')) {
         if ($style -eq 'Percent') { [void]$right.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100))) }
-        elseif ($style -eq 'Absolute') { [void]$right.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 190))) }
+        elseif ($style -eq 'Absolute') { [void]$right.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, $script:GuiLogHeight))) }
         else { [void]$right.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize))) }
     }
     $split.Panel2.Controls.Add($right)
+    $s.Right = $right
 
     $title = New-Object System.Windows.Forms.Label
     $title.AutoSize = $true
@@ -1070,6 +1070,10 @@ function New-GuiWindow {
         # ファイル・フォルダを画面のどこに落としても、空いているパスの欄に入れる
         foreach ($c in @($form, $host1, $table, $log, $tree)) { Enable-GuiDrop $c $null }
     }
+
+    if ($s.News.Count -gt 0) { Add-GuiNewsBar }
+    # 知らせるのは 1 回だけ（閉じるときに設定に残す）。前の版に戻して開いても、番号は小さくしない
+    if ($s.Changes.Count -gt 0) { $s.Settings.SeenChange = [Math]::Max([int]$s.Settings.SeenChange, $s.Changes[0].No) }
 
     Write-GuiLog $script:GuiHint 'Gray'
     Update-GuiTree ''
@@ -1726,6 +1730,7 @@ function Get-GuiRunArguments {
 function Invoke-GuiRun {
     #     「実行」: 入力を確かめ、確認してから、ツールを動かし始める
     $s = $script:Gui
+    Close-GuiNewsBar
     if ($s.Run -or -not $s.Entry) { return }
     $entry = $s.Entry
     $arguments = Get-GuiRunArguments
@@ -2066,7 +2071,7 @@ function Show-GuiToolHelp {
 }
 
 function Add-GuiNewsBar {
-    #     画面のいちばん上に、まだ知らせていない変わったことを出す（「閉じる」で消える。閉じずに使ってもよい）
+    #     画面のいちばん上に、まだ知らせていない変わったことを出す（「閉じる」か、ツールを実行すると消える）
     $s = $script:Gui
     $bar = New-Object System.Windows.Forms.TableLayoutPanel
     $bar.Dock = [System.Windows.Forms.DockStyle]::Top
@@ -2092,17 +2097,28 @@ function Add-GuiNewsBar {
     $close = New-GuiButton '閉じる'
     $close.BackColor = [System.Drawing.SystemColors]::Control
     $close.ForeColor = [System.Drawing.SystemColors]::ControlText
-    $close.Add_Click({ $script:Gui.NewsBar.Visible = $false; $script:Gui.NewsShown = $false })
+    $close.Add_Click({ Close-GuiNewsBar })
     $bar.Controls.Add($head, 0, 0)
     $bar.Controls.Add($close, 1, 0)
     $bar.Controls.Add($text, 0, 1)
     $bar.SetColumnSpan($text, 2)
-    # あとから足した部品のほうが先に場所を取るので、残りを一覧と入力欄が使う
-    $s.Form.Controls.Add($bar)
+    # あとから足した部品のほうが先に場所を取るので、残りを一覧と入力欄が使う。
+    # 小さい窓で入力欄が無くならないよう、知らせの分は、まだ空の記録の欄を低くして空ける
+    $bar.Add_SizeChanged({ $script:Gui.Right.RowStyles[5].Height = [Math]::Max(50, $script:GuiLogHeight - $script:Gui.NewsBar.Height) })
     $s.NewsBar = $bar
+    $s.Form.Controls.Add($bar)
     $s.NewsText = $text
     $s.NewsClose = $close
     $s.NewsShown = $true
+}
+
+function Close-GuiNewsBar {
+    #     知らせを消し、記録の欄の高さを元に戻す
+    $s = $script:Gui
+    if (-not $s.NewsShown) { return }
+    $s.NewsShown = $false
+    $s.NewsBar.Visible = $false
+    $s.Right.RowStyles[5].Height = $script:GuiLogHeight
 }
 
 function New-GuiChangesForm {

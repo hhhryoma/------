@@ -9,8 +9,5 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/Invoke-Tests.ps1 -Filter 'Start-ExcelTools. (変わった|新しい版|どの処理でも)'
-        continue-on-error: true
-      - shell: powershell
+      - shell: cmd
         run: powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests/shot.ps1

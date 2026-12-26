@@ -615,6 +615,7 @@ Test-Case 'Start-ExcelTools: 新しい版で開くと、変わったことを画
         $s.NewsClose.PerformClick()
         [System.Windows.Forms.Application]::DoEvents()
         Assert-True (-not $s.NewsBar.Visible -and $s.Split.Top -eq 0) '「閉じる」で消え、場所が戻る'
+        Assert-Equal 190 ([int]$s.Right.RowStyles[5].Height) '記録の欄の高さも戻る'
         Assert-Match (Show-GuiChanges) '^20\d\d/\d\d/\d\d\n・'
         $f = New-GuiChangesForm
         try { Assert-Match $f.Controls[0].Text '変わったこと' } finally { $f.Dispose() }
@@ -623,7 +624,7 @@ Test-Case 'Start-ExcelTools: 新しい版で開くと、変わったことを画
 
     # 最後に見たときより新しいものだけ
     [System.IO.File]::WriteAllText($settings, ('{{ "LastTool": "Search", "SeenChange": {0} }}' -f ($latest - 1)))
-    & $open { param($form, $s) Assert-Equal 1 $s.News.Count; Assert-True $s.NewsShown }
+    & $open { param($form, $s) Assert-Equal 1 $s.News.Count; Assert-True $s.NewsShown; Invoke-GuiRun; Assert-True (-not $s.NewsShown -and -not $s.NewsBar.Visible) '「実行」を押すと消える' }
 }
 
 Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行すると、記録と結果が出る。入力の誤り・試しに実行・ドロップ・PowerShell の画面での実行' -WindowsOnly {

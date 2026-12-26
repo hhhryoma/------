@@ -1,4 +1,5 @@
-﻿Import-Module (Join-Path $PSScriptRoot '../tools/ExcelToolsGui.psm1') -Force -DisableNameChecking
+﻿& (Join-Path $PSScriptRoot 'Invoke-Tests.ps1') -Filter 'Start-ExcelTools: (変わった|新しい版|どの処理でも|画面で処理|書き換える処理)'
+Import-Module (Join-Path $PSScriptRoot '../tools/ExcelToolsGui.psm1') -Force -DisableNameChecking
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 function Save-Shot($c, $name) {
