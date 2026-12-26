@@ -178,6 +178,56 @@ Test-Case 'Merge-Excel: 数式・名前・テーブル・入力規則・グラ�
     Assert-True (@($book.Rels[$drawing.TrimStart('/')].Values) -contains "#'2_マスタ'!A1") '図形のリンク'
 }
 
+Test-Case 'Merge-Excel: Excel 2007 の書き方のグラフは、省略されている設定を書き足して、元の見た目のまま写す' {
+    # 省略した設定の意味は、ブックを作った Excel の版（docProps/app.xml の AppVersion）で変わる。まとめたブックは 2007 のものではない
+    $root = New-TestDir
+    $book = Join-Path $root '元/A.xlsx'
+    New-Item -ItemType Directory -Path (Split-Path $book) | Out-Null
+    Copy-Item -LiteralPath $mergeA -Destination $book
+    $edit = {
+        param($t)
+        # 棒グラフの系列にデータラベル（値だけ。1 つは消してある）と近似曲線、折れ線と円のグラフを足す
+        $labels = '<c:dLbls><c:dLbl><c:idx val="1"/><c:delete val="1"/></c:dLbl><c:dLbl><c:idx val="2"/><c:showCatName val="1"/></c:dLbl><c:showVal val="1"/></c:dLbls><c:trendline><c:trendlineType val="linear"/></c:trendline>'
+        $ser = '<c:ser><c:idx val="{0}"/><c:order val="{0}"/>{1}<c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser>'
+        $more = '<c:lineChart><c:grouping val="standard"/>' + ($ser -f 1, '') + '<c:marker val="1"/><c:axId val="50010001"/><c:axId val="50010002"/></c:lineChart>' +
+            '<c:pieChart>' + ($ser -f 2, '<c:dLbls><c:showPercent val="1"/></c:dLbls>') + '<c:firstSliceAng val="0"/></c:pieChart>'
+        $t.Replace('</c:tx><c:cat>', '</c:tx>' + $labels + '<c:cat>').Replace('</c:barChart>', '</c:barChart>' + $more)
+    }
+    Edit-ZipText $book 'xl/charts/chart1.xml' $edit
+    $chart = {
+        $m = Read-MergedBook (Invoke-Merge @{ Path = $book }).Out
+        $m.Parts['xl/charts/chart1.xml']
+    }
+    $chartNs = New-Object System.Xml.XmlNamespaceManager((New-Object System.Xml.NameTable))
+    $chartNs.AddNamespace('c', 'http://schemas.openxmlformats.org/drawingml/2006/chart')
+    $show = { param($Doc, $XPath) (@($Doc.SelectSingleNode($XPath, $chartNs).ChildNodes | ForEach-Object { $v = $_.GetAttribute('val'); $_.LocalName + $(if ($v) { '=' + $v } else { '' }) }) -join ' ') }
+
+    $doc = & $chart
+    $flags = 'showLegendKey=0 showVal={0} showCatName={1} showSerName=0 showPercent={2} showBubbleSize=0'
+    Assert-Equal 'date1904=0 lang=en-US roundedCorners=0 chart printSettings' (& $show $doc '/c:chartSpace')
+    Assert-Equal 'autoTitleDeleted=0 plotArea legend plotVisOnly=1 dispBlanksAs=gap showDLblsOverMax=0' (& $show $doc '//c:chart') '空のセルは、0 の点にせずに途切れさせる'
+    Assert-Equal 'barDir=col grouping=clustered varyColors=0 ser axId=50010001 axId=50010002' (& $show $doc '//c:barChart')
+    Assert-Equal 'idx=0 order=0 tx invertIfNegative=0 dLbls trendline cat val' (& $show $doc '//c:barChart/c:ser')
+    Assert-Equal ('dLbl dLbl ' + ($flags -f 1, 0, 0)) (& $show $doc '//c:barChart//c:dLbls') 'ラベルは値だけ'
+    Assert-Equal 'idx=1 delete=1' (& $show $doc '//c:dLbl[1]') '消したラベルには足さない'
+    Assert-Equal ('idx=2 ' + ($flags -f 0, 1, 0)) (& $show $doc '//c:dLbl[2]')
+    Assert-Equal 'trendlineType=linear dispRSqr=0 dispEq=0' (& $show $doc '//c:trendline')
+    Assert-Equal 'grouping=standard varyColors=0 ser marker=1 smooth=0 axId=50010001 axId=50010002' (& $show $doc '//c:lineChart')
+    Assert-Equal 'idx=1 order=1 val smooth=0' (& $show $doc '//c:lineChart/c:ser')
+    Assert-Equal 'varyColors=0 ser firstSliceAng=0' (& $show $doc '//c:pieChart')
+    Assert-Equal (($flags -f 0, 0, 1) + ' showLeaderLines=0') (& $show $doc '//c:pieChart//c:dLbls')
+    Assert-Equal 'axId=50010001 scaling delete=0 axPos=b majorTickMark=out minorTickMark=none tickLblPos=nextTo crossAx=50010002 crosses=autoZero auto=1 lblAlgn=ctr lblOffset=100 noMultiLvlLbl=0' (& $show $doc '//c:catAx')
+    Assert-Equal 'legendPos=r layout overlay=0' (& $show $doc '//c:legend')
+
+    # あとの版の Excel やほかのソフトのブックは、書いてあるとおりに写す（どちらでも、足さなければ元と同じ意味になる）
+    foreach ($version in @('<AppVersion>16.0300</AppVersion>', '<AppVersion>3.1</AppVersion>', '')) {
+        Edit-ZipText $book 'docProps/app.xml' { param($t) ($t -replace '<AppVersion>[^<]*</AppVersion>', '').Replace('</Properties>', $version + '</Properties>') }
+        $doc = & $chart
+        Assert-Equal 'plotArea legend plotVisOnly=1' (& $show $doc '//c:chart') $version
+        Assert-Equal 'dLbl dLbl showVal=1' (& $show $doc '//c:barChart//c:dLbls') $version
+    }
+}
+
 Test-Case 'Merge-Excel: 書式・色・ヘッダー・コメントは元の見た目のまま写す' {
     $r = Invoke-Merge @{ Path = @($mergeA, $mergeB) }
     $book = Read-MergedBook $r.Out
