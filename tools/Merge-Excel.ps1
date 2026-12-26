@@ -285,6 +285,7 @@ function Open-SourceBook {
             Date1904 = ($pr -and @('1', 'true') -contains $pr.GetAttribute('date1904'))
             CalcId = $(if ($calc) { $calc.GetAttribute('calcId') } else { '' })
             Iterate = ($calc -and @('1', 'true') -contains $calc.GetAttribute('iterate'))
+            OldChart = (Test-OldChartBook $package)
             HasMacro = (@($rels | Where-Object { $_.Kind -eq 'vbaProject' }).Count -gt 0)
             Sheets = $sheets; SheetIndex = $sheetIndex
             NameMap = (New-NameMap); BrokenNames = (New-NameMap); LambdaNames = (New-NameMap)
@@ -904,8 +905,90 @@ function Convert-DrawingPart {
     Convert-DrawingColors $Doc
 }
 
+# グラフの要素の並び順（ファイル形式の定義のとおり）。「名前=値」は、Excel 2007 の書き方で省略したときの意味。
+# キーは要素の名前。系列（ser）だけは「グラフの種類/ser」
+$script:OldChartDefaults = & {
+    $labels = 'numFmt spPr txPr dLblPos showLegendKey=0 showVal=0 showCatName=0 showSerName=0 showPercent=0 showBubbleSize=0 separator'
+    $axis = 'axId scaling delete=0 axPos majorGridlines minorGridlines title numFmt majorTickMark=out minorTickMark=none tickLblPos spPr txPr crossAx crosses crossesAt'
+    $lineSer = 'idx order tx spPr marker dPt dLbls trendline errBars cat val xVal yVal smooth=0 extLst'
+    $barSer = 'idx order tx spPr invertIfNegative=0 pictureOptions dPt dLbls trendline errBars cat val shape extLst'
+    $area = 'grouping varyColors=0 ser dLbls dropLines gapDepth axId extLst'
+    $bar = 'barDir grouping varyColors=0 ser dLbls gapWidth gapDepth overlap serLines shape axId extLst'
+    $pie = 'ofPieType varyColors=0 ser dLbls gapWidth splitType splitPos custSplit secondPieSize serLines firstSliceAng holeSize extLst'
+    $surface = 'wireframe=0 ser bandFmts axId extLst'
+    $orders = @{
+        chartSpace = 'date1904=0 lang roundedCorners=0 style clrMapOvr pivotSource protection chart spPr txPr externalData printSettings userShapes extLst'
+        chart = 'title autoTitleDeleted=0 pivotFmts view3D floor sideWall backWall plotArea legend plotVisOnly=0 dispBlanksAs=gap showDLblsOverMax=0 extLst'
+        view3D = 'rotX hPercent rotY depthPercent rAngAx=0 perspective extLst'
+        title = 'tx layout overlay=0 spPr txPr extLst'
+        legend = 'legendPos legendEntry layout overlay=0 spPr txPr extLst'
+        dLbls = "dLbl delete $labels showLeaderLines=0 leaderLines extLst"; dLbl = "idx delete layout tx $labels extLst"
+        dPt = 'idx invertIfNegative=0 marker bubble3D=0 explosion spPr pictureOptions extLst'
+        trendline = 'name spPr trendlineType order period forward backward intercept dispRSqr=0 dispEq=0 trendlineLbl extLst'
+        errBars = 'errDir errBarType errValType noEndCap=0 plus minus val spPr extLst'
+        dTable = 'showHorzBorder=0 showVertBorder=0 showOutline=0 showKeys=0 spPr txPr extLst'
+        catAx = "$axis auto=0 lblAlgn lblOffset tickLblSkip tickMarkSkip noMultiLvlLbl=0 extLst"
+        dateAx = "$axis auto=0 lblOffset baseTimeUnit majorUnit majorTimeUnit minorUnit minorTimeUnit extLst"
+        serAx = "$axis tickLblSkip tickMarkSkip extLst"; valAx = "$axis crossBetween majorUnit minorUnit dispUnits extLst"
+        'lineChart/ser' = $lineSer; 'line3DChart/ser' = $lineSer; 'scatterChart/ser' = $lineSer; 'barChart/ser' = $barSer; 'bar3DChart/ser' = $barSer
+        'bubbleChart/ser' = 'idx order tx spPr invertIfNegative=0 dPt dLbls trendline errBars xVal yVal bubbleSize bubble3D=0 extLst'
+        lineChart = 'grouping varyColors=0 ser dLbls dropLines hiLowLines upDownBars marker=0 smooth=0 axId extLst'
+        scatterChart = 'scatterStyle varyColors=0 ser dLbls axId extLst'; radarChart = 'radarStyle varyColors=0 ser dLbls axId extLst'
+        line3DChart = $area; areaChart = $area; area3DChart = $area; barChart = $bar; bar3DChart = $bar
+        pieChart = $pie; pie3DChart = $pie; doughnutChart = $pie; ofPieChart = $pie; surfaceChart = $surface; surface3DChart = $surface
+        bubbleChart = 'varyColors=0 ser dLbls bubble3D=0 bubbleScale showNegBubbles=0 sizeRepresents axId extLst'
+    }
+    $map = @{}
+    foreach ($key in $orders.Keys) {
+        $place = @{}; $values = [ordered]@{}
+        foreach ($word in $orders[$key].Split(' ')) {
+            $name, $value = $word.Split('=')
+            $place[$name] = $place.Count
+            if ($value) { $values[$name] = $value }
+        }
+        $map[$key] = [pscustomobject]@{ Place = $place; Values = $values }
+    }
+    $map
+}
+
+function Test-OldChartBook {
+    #     Excel 2007 の書き方のブックか（docProps/app.xml の AppVersion が 12。同じ書き方をするほかのソフトも、この番号を書く）
+    param($Package)
+    try { $doc = Read-PartXml -Package $Package -PartName 'docProps/app.xml' } catch { return $false }
+    if ($null -eq $doc) { return $false }
+    $version = $doc.DocumentElement.SelectSingleNode("*[local-name()='AppVersion']")
+    return ($null -ne $version -and $version.InnerText.Trim() -match '^12(\.|$)')
+}
+
+function Add-OldChartDefaults {
+    #     Excel 2007 の書き方のグラフで省略されている設定を、書き足す。
+    #     省略したときの意味は、ブックを作った Excel の版で変わる（2007 は「しない」、あとの版は「する」）。まとめたブックは 2007 のものではないので、
+    #     そのまま写すと、ラベルに系列名や凡例の印が付き、空のセルが 0 の点になる
+    param($Doc)
+    foreach ($node in (Select-Nodes $Doc '//c:*')) {
+        $key = $node.LocalName
+        if ($key -eq 'ser') { $key = $node.ParentNode.LocalName + '/ser' }
+        $spec = $script:OldChartDefaults[$key]
+        if ($null -eq $spec) { continue }
+        $children = @($node.ChildNodes | Where-Object { $_.NamespaceURI -eq $ChartNs })
+        $names = @($children | ForEach-Object { $_.LocalName })
+        if ($key -like 'dLbl*' -and $names -contains 'delete') { continue }   # 消したラベルには、ほかの設定を書けない
+        foreach ($name in $spec.Values.Keys) {
+            if ($names -contains $name) { continue }
+            if ($name -eq 'showLeaderLines' -and $null -eq $node.SelectSingleNode('ancestor::c:pieChart | ancestor::c:pie3DChart | ancestor::c:ofPieChart | ancestor::c:doughnutChart', $script:Ns)) { continue }
+            $new = $Doc.CreateElement($node.Prefix, $name, $ChartNs)
+            $new.SetAttribute('val', $spec.Values[$name])
+            $place = $spec.Place[$name]
+            $next = $null
+            foreach ($c in $node.ChildNodes) { if ($c.NamespaceURI -eq $ChartNs -and $spec.Place[$c.LocalName] -gt $place) { $next = $c; break } }
+            [void]$node.InsertBefore($new, $next)
+        }
+    }
+}
+
 function Convert-ChartPart {
     param($Doc)
+    if ($script:Book.OldChart) { Add-OldChartDefaults $Doc }
     foreach ($n in (Select-Nodes $Doc '//c:pivotSource | //c:pivotFmts')) { Remove-Node $n }
     foreach ($n in (Select-Nodes $Doc "//*[local-name()='pivotOptions']")) { Remove-Node $n.ParentNode }
     foreach ($n in (Select-Nodes $Doc "//*[local-name()='f' or local-name()='sqref'][not(*)]")) {
