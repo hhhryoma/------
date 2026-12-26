@@ -3437,6 +3437,26 @@ function Get-FolderFile {
     }
 }
 
+function Get-UnreadKind {
+    #     中の文字を読めない文書の種類（PowerPoint・PDF など）。読める文書や、文書でないファイル（画像・CSV など）なら空
+    param([string] $Extension)
+    switch -Regex ($Extension) {
+        '^\.(?:pp[ts][xm]?|pot[xm]?)$' { return 'PowerPoint' }
+        '^\.pdf$' { return 'PDF' }
+        '^\.vsd[xm]?$' { return 'Visio' }
+        '^\.(?:rtf|od[tsp]|jt[dt]|xps|one)$' { return 'そのほかの文書' }
+    }
+    return ''
+}
+
+function Format-UnreadFile {
+    #     読めない文書の知らせの文。「2 件（PowerPoint 1 件・PDF 1 件）: 説明.pptx、手順.pdf」
+    #     $Files: フルパス → @{ Kind; Name }
+    param([hashtable] $Files)
+    $kinds = @($Files.Values | Group-Object { $_.Kind } | Sort-Object Name | ForEach-Object { '{0} {1} 件' -f $_.Name, $_.Count })
+    return '{0} 件（{1}）: {2}' -f $Files.Count, ($kinds -join '・'), (Join-FileName @($Files.Values | ForEach-Object { $_.Name }))
+}
+
 function Write-OldFormatNotice {
     #     古い形式（.xls・.xlsb。-Word なら .doc）のために扱わなかったファイルを、1 つの警告で知らせる（黙って飛ばすと、探し漏れ・直し漏れになる）
     #     $Files: フルパス → 表示する名前、$Undone: 「置換していない」のように、していないこと
@@ -4495,7 +4515,7 @@ function Get-OldNewOrder {
     }
     elseif ($a.PSIsContainer -and $b.PSIsContainer) {
         # フォルダの中の Excel・Word のファイル（Compare-Excel.ps1 で比べるもの）
-        $extensions = @('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx')
+        $extensions = @('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx', '.docm')
         $sides = @(foreach ($item in @($a, $b)) {
                 $root = $item.FullName.TrimEnd('\', '/')
                 $files = @(Get-ChildItem -LiteralPath $root -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $extensions -contains $_.Extension.ToLowerInvariant() -and -not $_.Name.StartsWith('~$') })

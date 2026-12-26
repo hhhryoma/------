@@ -203,6 +203,8 @@ var DATA = /*DIFF_DATA*/null;
   'use strict';
   // 描く列の上限・1 画面に描くセルの上限・開いたときに「変わった行だけ」にするセルの数・「変わった行だけ」で前後に見せる行数
   var MAX_COLS = 300, MAX_CELLS = 150000, BIG_SHEET = 40000, CONTEXT = 2;
+  // 比べていないファイルに「差分なし」と書かない（変わっていないと読まれないように）
+  var NOT_COMPARED = { '未比較': '中身は比べていません。ファイルを開いて確かめてください', '古い版': '新しい版を比べたので、この版は比べていません', '失敗': '比べられませんでした' };
   var state = { file: -1, sheet: -1, mode: 'new', compact: false, hidden: {}, hiddenTag: {}, items: [], index: -1 };
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
@@ -320,7 +322,7 @@ var DATA = /*DIFF_DATA*/null;
       '<div class="file" title="クリックで畳む・開く">' + (many ? '<span class="tw"></span>' : '') + '<span class="fname">' + esc(f.name) + '</span><small>' + esc(f.state) + (f.count ? '・' + f.count + ' 件' : '') + '</small></div><div class="fbody">';
     var notes = f.diffs.filter(function (d) { return !d.onSheet; }).map(function (d) { return esc(d.d); });
     if (f.sheets.length === 0) {
-      html += '<div class="note">' + (notes.length ? notes.join('<br>') : '差分なし') + '</div></div></div>';
+      html += '<div class="note">' + (notes.length ? notes.join('<br>') : (NOT_COMPARED[f.state] || '差分なし')) + '</div></div></div>';
       return;
     }
     if (notes.length) html += '<div class="note">' + notes.join('<br>') + '</div>';

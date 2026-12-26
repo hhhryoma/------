@@ -685,3 +685,24 @@ Test-Case 'Search-Excel: -IncludeWord のとき、古い形式の Word 文書（
     Assert-Match @(& $warn (Join-Path $dir '下/古い.doc') @{ IncludeWord = $true })[0] '古い\.doc' '.doc だけを指定したとき'
     Assert-Equal 0 @(& $warn $dir @{ NoExcel = $true } | Where-Object { $_ -match '\.doc' }).Count 'Word を探さないときは言わない'
 }
+
+Test-Case 'Search-Excel: 探していないファイル（Word・PowerPoint・PDF など）を、名前と一緒に知らせる。拡張子を選んだときは知らせない' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '一覧' = @(@('受注'), @('1')) })
+    New-WordDoc (Join-Path $dir '手順.docx') @('受注')
+    foreach ($n in '説明.pptx', '~$説明.pptx', '図/構成.vsdx', '手順.PDF', '写真.png', 'メモ.txt') {
+        $f = Join-Path $dir $n
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
+        [System.IO.File]::WriteAllText($f, 'x')
+    }
+    $slash = [System.IO.Path]::DirectorySeparatorChar
+    $text = Get-HostText { & $SearchExcel 受注 $dir }
+    Assert-Match $text 'Word の文書は探していません（1 件）: 手順\.docx。Word も探すときは、-IncludeWord（画面では「Word の文書も探す」）'
+    Assert-Match $text ([regex]::Escape(('中の文字を読めないため、探していないファイル 3 件（PDF 1 件・PowerPoint 1 件・Visio 1 件）: ' )))
+    foreach ($n in '手順.PDF', '説明.pptx', ('図{0}構成.vsdx' -f $slash)) { Assert-Match $text ([regex]::Escape($n)) }
+    Assert-NotMatch $text '写真|メモ|~\$'
+    Assert-NotMatch (Get-HostText { & $SearchExcel 受注 $dir -IncludeWord }) 'Word の文書は探していません'
+    Assert-NotMatch (Get-HostText { & $SearchExcel 受注 $dir -Extensions .xlsx }) '探していない'
+    # 読める文書が 1 つも無いときも、理由が分かるように知らせる
+    Assert-Match (Get-HostText { & $SearchExcel 受注 (Join-Path $dir '説明.pptx') 3>$null }) '探していないファイル 1 件（PowerPoint 1 件）: 説明\.pptx'
+}

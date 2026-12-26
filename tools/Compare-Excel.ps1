@@ -72,7 +72,7 @@ function Read-Book {
     #     Rows のキーは行番号の文字列（[ordered] に整数で引くと位置指定になるため）
     param([string] $FilePath)
 
-    if ([System.IO.Path]::GetExtension($FilePath).ToLowerInvariant() -eq '.docx') { return Read-WordBook $FilePath }
+    if (Test-WordPath $FilePath) { return Read-WordBook $FilePath }
     $searchArgs = @{
         Pattern = '[\s\S]'
         Path    = [System.Management.Automation.WildcardPattern]::Escape($FilePath)
@@ -140,7 +140,7 @@ function Read-Book {
 }
 
 function Read-WordBook {
-    #     Word（.docx）の本文を、段落と表の行を文書の順に並べた 1 つのシート「本文」として読む（読み方は ExcelTools.psm1 の Get-WordBlocks）。
+    #     Word（.docx / .docm）の本文を、段落と表の行を文書の順に並べた 1 つのシート「本文」として読む（読み方は ExcelTools.psm1 の Get-WordBlocks）。
     #     段落は A 列、表の行はセルを A 列から並べる（セルの中の段落は改行でつなぐ）。テキストボックスは、それのある段落・表の行のすぐ下の行。
     #     空の段落は読まない。行の対応付け・文字単位の差分は Excel と同じ方法を使える
     param([string] $FilePath)
@@ -2532,7 +2532,7 @@ function ConvertTo-BookHtmlPart {
     param($Books, $Diffs, [string] $OldPath, [string] $NewPath)
     $json = New-Object System.Text.StringBuilder
     $needs = New-Object System.Collections.Generic.List[object]
-    if ([System.IO.Path]::GetExtension($NewPath).ToLowerInvariant() -eq '.docx') { $oldLayout = Get-WordLayout $Books.Old; $newLayout = Get-WordLayout $Books.New }
+    if (Test-WordPath $NewPath) { $oldLayout = Get-WordLayout $Books.Old; $newLayout = Get-WordLayout $Books.New }
     else { $oldLayout = Read-SheetLayout $OldPath; $newLayout = Read-SheetLayout $NewPath }
     # 名前を変えたシート（新の名前 → 旧の名前）
     $renamed = @{}
@@ -3169,9 +3169,9 @@ function Get-ExcelFiles {
     param([string] $Dir)
     $map = [ordered]@{}
     $root = (Resolve-Path -LiteralPath $Dir).ProviderPath.TrimEnd('\', '/')
-    foreach ($f in (Get-ChildItem -LiteralPath $root -File -Recurse:(-not $NoRecurse) | Sort-Object FullName)) {
+    foreach ($f in (Get-FolderFile $root -NoRecurse:$NoRecurse | Sort-Object FullName)) {
         if ($f.Extension -eq '.doc' -and -not $f.Name.StartsWith('~$')) { $script:OldWord[$f.FullName.Substring($root.Length).TrimStart('\', '/')] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
-        if (@('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx') -notcontains $f.Extension.ToLowerInvariant()) { continue }
+        if (@('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx', '.docm') -notcontains $f.Extension.ToLowerInvariant()) { continue }
         if ($f.Name.StartsWith('~$')) { continue }
         if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
         $rel = $f.FullName.Substring($root.Length).TrimStart('\', '/')
@@ -3180,6 +3180,30 @@ function Get-ExcelFiles {
         $map[$rel.ToLowerInvariant()] = [pscustomobject]@{ Relative = $rel; Path = $f.FullName }
     }
     return $map
+}
+
+function Get-UnreadPair {
+    #     フォルダどうしで、中身を読めない文書（PowerPoint・PDF など）のうち、旧と新で違うもの（バイト単位）と片方にしかないもの。同じものは知らせなくてよい
+    param([string] $OldDir, [string] $NewDir)
+    $sides = @(foreach ($dir in @($OldDir, $NewDir)) {
+            $map = @{}
+            $root = (Resolve-Path -LiteralPath $dir).ProviderPath.TrimEnd('\', '/')
+            foreach ($f in (Get-FolderFile $root -NoRecurse:$NoRecurse)) {
+                if (-not (Get-UnreadKind $f.Extension) -or $f.Name.StartsWith('~$')) { continue }
+                $rel = $f.FullName.Substring($root.Length).TrimStart('\', '/')
+                $map[$rel.ToLowerInvariant()] = [pscustomobject]@{ Relative = $rel; Path = $f.FullName; Length = $f.Length }
+            }
+            $map
+        })
+    foreach ($k in @(@($sides[0].Keys) + @($sides[1].Keys) | Sort-Object -Unique)) {
+        $o = $sides[0][$k]; $n = $sides[1][$k]
+        if ($o -and $n) {
+            if ($o.Length -eq $n.Length -and (Get-FileHash -LiteralPath $o.Path).Hash -eq (Get-FileHash -LiteralPath $n.Path).Hash) { continue }
+            [pscustomobject]@{ Relative = $n.Relative; Old = $o.Path; New = $n.Path; Change = '変更' }
+        }
+        elseif ($n) { [pscustomobject]@{ Relative = $n.Relative; Old = $null; New = $n.Path; Change = '追加' } }
+        else { [pscustomobject]@{ Relative = $o.Relative; Old = $o.Path; New = $null; Change = '削除' } }
+    }
 }
 
 function Remove-OldVersions {
@@ -3307,6 +3331,10 @@ function Add-ComparePairs {
         foreach ($k in $staleOld.Keys) {
             if (-not $staleNew.Contains($k)) { $pairs.Add([pscustomobject]@{ Relative = $staleOld[$k].Entry.Relative + $suffix; Name = $staleOld[$k].Entry.Relative; Label = $Label; Old = $staleOld[$k].Entry.Path; New = $null; Stale = $true }) }
         }
+        # 中身を読めない文書（PowerPoint・PDF など）は、違いのあるものだけを「未比較」として出す（「差分 0 件」を「変わっていない」と読まれないように）
+        foreach ($u in (Get-UnreadPair $oldItem.FullName $newItem.FullName)) {
+            $pairs.Add([pscustomobject]@{ Relative = $u.Relative + $suffix; Name = $u.Relative; Label = $Label; Old = $u.Old; New = $u.New; Unread = $u.Change })
+        }
     }
     else {
         $pairs.Add([pscustomobject]@{ Relative = $newItem.Name + $suffix; Name = $newItem.Name; Label = $Label; Old = $oldItem.FullName; New = $newItem.FullName })
@@ -3362,11 +3390,16 @@ if ($script:SkippedOutputs.Count -gt 0) {
     Write-Warning ('このツールが前に保存した結果（印を付けた写し・差分の一覧）{0} 件は比べません: {1}' -f $skipped.Count, ($names -join '・'))
 }
 
+$unread = @($pairs | Where-Object { $_.Unread })
+if ($unread.Count -gt 0) {
+    Write-Warning ('中身を比べられないファイル（PowerPoint・PDF など）に、旧と新で違うものが {0} 件あります。開いて確かめてください: {1}' -f $unread.Count, (Join-FileName @($unread | ForEach-Object { '{0}（{1}）' -f $_.Relative, $_.Unread })))
+}
+
 $summary = New-Object System.Collections.Generic.List[object]
 $index = 0
 $markedCount = 0
 $overwritten = New-Object System.Collections.Generic.List[string]   # 版情報のほかに違いの無い版の組（-Versions）
-$items = @($pairs | Where-Object { -not $_.Stale -and $_.Old -and $_.New } | ForEach-Object {
+$items = @($pairs | Where-Object { -not $_.Stale -and -not $_.Unread -and $_.Old -and $_.New } | ForEach-Object {
         @{ File = $_.Relative; Old = $_.Old; New = $_.New; Length = [math]::Max([System.IO.FileInfo]::new($_.Old).Length, [System.IO.FileInfo]::new($_.New).Length) }
     })
 $workOptions = @{ Old = '-'; New = '-'; NoExcel = $true }
@@ -3387,6 +3420,7 @@ foreach ($p in $pairs) {
     try {
         # 同じフォルダに新しい版のある古い版は比べない（Remove-OldVersions）
         if ($p.Stale) { $state = '古い版' }
+        elseif ($p.Unread) { $state = '未比較' }
         elseif (-not $p.Old) {
             Add-Diff '' $null $null 'ファイル' '追加' $null $p.Relative; $state = '追加'
             if ($OutHistory) { $script:HistoryDrafts.Add([pscustomobject]@{ File = $p.Relative; Section = '全体'; Description = '新規作成'; Location = '' }) }
@@ -3538,7 +3572,7 @@ if ($OutHistory) {
 }
 
 # .SYNOPSIS
-#     2 つの Excel ファイル（またはフォルダ）を比べ、セル単位の差分を一覧にします（Excel 不要）。Word（.docx）も段落・表の行で比べます。
+#     2 つの Excel ファイル（またはフォルダ）を比べ、セル単位の差分を一覧にします（Excel 不要）。Word（.docx / .docm）も段落・表の行で比べます。
 #
 # .DESCRIPTION
 #     値・数式・コメント・図形・画像・シートの追加削除を比べます。
@@ -3555,9 +3589,10 @@ if ($OutHistory) {
 #     -CompareFormat を付けると、文字の書式（太字・斜体・下線・取り消し線・文字色）と塗りつぶし、文字列の一部だけの書式も比べます。
 #     全角・半角などの表記だけの変更と、版数・更新日・改訂履歴の変更には分類（表記・版情報）を付け、-Ignore で外せます。
 #
-#     Word（.docx）は、本文の段落と表の行を文書の順に 1 つのシート「本文」の行として読み、同じ方法で比べます（書式・図・コメントは比べません）。
+#     Word（.docx / .docm）は、本文の段落と表の行を文書の順に 1 つのシート「本文」の行として読み、同じ方法で比べます（書式・図・コメントは比べません）。
 #
 #     フォルダどうしを指定すると、同じ相対パスのファイルを比べ、片方にしかないファイルは追加・削除として出力します。
+#     中身を読めない文書（PowerPoint・PDF など）は比べず、旧と新で違うもの・片方にしかないものがあれば「未比較」として知らせます。
 #     版数だけが違う名前のファイル（_v1.0 と _v1.1、第1.0版 と 第1.1版 など）は、1 対 1 なら同じファイルとして比べます。
 #     結果は 1 差分 1 行のオブジェクトで出力し、-OutXlsx で該当セルへのリンク付きの一覧に保存できます。
 #     -OutMarkedDir を付けると、新のブックの写しに差分の印（セルの色と、選んだときに出る変更前の値）を付けて保存します。

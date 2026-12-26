@@ -1560,6 +1560,13 @@ foreach ($e in $Extensions) {
 $files = New-Object System.Collections.Generic.List[object]
 $seen  = @{}
 $oldWord = @{}   # 古い形式（.doc）のため探さない文書
+$wordFiles = @{} # Word の文書（-IncludeWord が無いので探さない）
+$unread = @{}    # 中の文字を読めない文書（PowerPoint・PDF など）
+$writeUnread = {
+    #     探していないファイルを知らせる（黙って飛ばすと、「見つからない」と「探していない」の区別が付かない）
+    if ($wordFiles.Count -gt 0) { Write-Host ('Word の文書は探していません（{0} 件）: {1}。Word も探すときは、-IncludeWord（画面では「Word の文書も探す」）を付けてください' -f $wordFiles.Count, (Join-FileName $wordFiles.Values)) }
+    if ($unread.Count -gt 0) { Write-Host ('中の文字を読めないため、探していないファイル {0}' -f (Format-UnreadFile $unread)) }
+}
 
 foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
@@ -1580,7 +1587,15 @@ foreach ($p in $Path) {
 
         foreach ($f in $found) {
             if ($IncludeWord -and $f.Extension -eq '.doc' -and -not $f.Name.StartsWith('~$')) { $oldWord[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
-            if (-not $extSet.ContainsKey($f.Extension.ToLowerInvariant())) { continue }
+            if (-not $extSet.ContainsKey($f.Extension.ToLowerInvariant())) {
+                # 拡張子を選んで探すとき（-Extensions）は、選ばなかったものを知らせない
+                if ($PSBoundParameters.ContainsKey('Extensions') -or $f.Name.StartsWith('~$')) { continue }
+                $rel = $f.FullName.Substring($root.Length).TrimStart('\', '/')
+                if (-not $IncludeWord -and @('.docx', '.docm', '.doc') -contains $f.Extension) { $wordFiles[$f.FullName] = $rel; continue }
+                $kind = Get-UnreadKind $f.Extension
+                if ($kind) { $unread[$f.FullName] = @{ Kind = $kind; Name = $rel } }
+                continue
+            }
             if ($f.Name.StartsWith('~$')) { continue }   # Excel・Word の一時ファイル
             if ($seen.ContainsKey($f.FullName)) { continue }
             # 前回の -OutXlsx の出力が検索フォルダ内にあっても、それ自体は検索しない
@@ -1599,6 +1614,7 @@ foreach ($p in $Path) {
 Write-OldFormatNotice $oldWord '探していない' -Word
 if ($files.Count -eq 0) {
     Write-Warning '検索対象の Excel ファイルがありません。'
+    & $writeUnread
     return
 }
 
@@ -1715,6 +1731,7 @@ if ($failures.Count -gt 0) {
     Write-Host ("読めなかったファイル {0} 件" -f $failures.Count) -ForegroundColor Yellow
     foreach ($f in $failures) { Write-Host ("  {0} : {1}" -f $f.File, $f.Error) -ForegroundColor Yellow }
 }
+& $writeUnread
 if ($OutCsv) { Write-Host "結果を保存しました: $OutCsv" }
 if ($xlsxSaved) { Write-Host "結果を保存しました: $OutXlsx" }
 
