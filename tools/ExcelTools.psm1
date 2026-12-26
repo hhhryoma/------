@@ -3467,6 +3467,24 @@ function Format-UnreadFile {
     return '{0} 件（{1}）: {2}' -f $Files.Count, ($kinds -join '・'), (Join-FileName @($Files.Values | ForEach-Object { $_.Name }))
 }
 
+function Add-SkippedFile {
+    #     ツールが扱わない文書（Word・PowerPoint・PDF など。画像・CSV などの文書でないファイルは除く）を、$Files（フルパス → @{ Kind; Name }）に足す。
+    #     $Name: 表示する名前（フォルダからの相対パス）、$Except: 知らせない種類
+    param([hashtable] $Files, $File, [string] $Name, [string[]] $Except)
+    if ($File.Name.StartsWith('~$')) { return }
+    $kind = Get-UnreadKind $File.Extension
+    if (@('.docx', '.docm', '.doc') -contains $File.Extension) { $kind = 'Word' }
+    if ($kind -and $Except -notcontains $kind) { $Files[$File.FullName] = @{ Kind = $kind; Name = $Name } }
+}
+
+function Write-SkippedNotice {
+    #     扱わなかった文書（Add-SkippedFile）を、1 行で知らせる（黙って飛ばすと、フォルダの中を全部見たと思ってしまう）
+    #     $Undone: 「チェックしていない」のように、していないこと、$Hint: 続けて書く、どうすればよいか
+    param([hashtable] $Files, [string] $Undone, [string] $Hint)
+    if ($Files.Count -eq 0) { return }
+    Write-Host (('{0}ファイル {1}' -f $Undone, (Format-UnreadFile $Files)) + $(if ($Hint) { "。$Hint" }))
+}
+
 function Write-OldFormatNotice {
     #     古い形式（.xls・.xlsb。-Word なら .doc）のために扱わなかったファイルを、1 つの警告で知らせる（黙って飛ばすと、探し漏れ・直し漏れになる）
     #     $Files: フルパス → 表示する名前、$Undone: 「置換していない」のように、していないこと
@@ -3524,6 +3542,7 @@ function Get-MergeSourceFiles {
     param([string[]] $Paths, [string] $OutPath, [string[]] $SkipTools, [switch] $NoRecurse)
     $extensions = @('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb')
     $files = New-Object System.Collections.Generic.List[object]
+    $skipped = @{}   # フォルダの中の、まとめない文書（Word・PDF など）
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     # 前にまとめたブックか（印だけを見る。シートの一覧などは読まない）
     $isMerged = {
@@ -3537,7 +3556,12 @@ function Get-MergeSourceFiles {
         if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
         foreach ($item in $items) {
             $found = @($item)
-            if ($item.PSIsContainer) { $found = @(Get-ChildItem -LiteralPath $item.FullName -File -Recurse:(-not $NoRecurse) | Where-Object { $extensions -contains $_.Extension.ToLowerInvariant() } | Sort-Object FullName) }
+            if ($item.PSIsContainer) {
+                $found = @(foreach ($f in (Get-FolderFile $item.FullName -NoRecurse:$NoRecurse)) {
+                        if ($extensions -contains $f.Extension.ToLowerInvariant()) { $f }
+                        else { Add-SkippedFile $skipped $f $f.FullName.Substring($item.FullName.TrimEnd('\', '/').Length).TrimStart('\', '/') }
+                    }) | Sort-Object FullName
+            }
             foreach ($f in $found) {
                 if ($f.Name.StartsWith('~$')) { continue }
                 if ($extensions -notcontains $f.Extension.ToLowerInvariant()) { Write-Warning "Excel のファイルではないので、まとめません: $($f.FullName)"; continue }
@@ -3554,6 +3578,7 @@ function Get-MergeSourceFiles {
             }
         }
     }
+    Write-SkippedNotice $skipped 'Excel ではないため、まとめていない'
     return , $files
 }
 

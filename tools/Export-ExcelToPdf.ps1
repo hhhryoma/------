@@ -30,6 +30,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'ExcelTools.psm1') -Force -DisableNameChecking
 
 # ---- Excel 定数（COM の列挙体を PowerShell から参照しないで済むよう定義） ----
 $xlTypePDF         = 0
@@ -568,10 +569,19 @@ if ($scanErrors) {
     foreach ($e in $scanErrors) { Write-Warning ("走査できないパス: " + $e.TargetObject) }
 }
 
+# フォルダの中の、PDF にしない文書（Word・PowerPoint など。PDF は、そのまま渡せるので知らせない）。
+# 拡張子を選んだとき（-Extensions）は、選ばなかったものを知らせない
+$skippedFiles = @{}
+if (-not $CountOnly -and -not $singleFile -and -not $PSBoundParameters.ContainsKey('Extensions')) {
+    foreach ($f in $found) { Add-SkippedFile $skippedFiles $f $f.FullName.Substring($root.Length).TrimStart('\', '/') -Except 'PDF' }
+}
+$skippedNotice = 'Excel ではないため、PDF にしていない'
+
 if ($files.Count -eq 0) {
     if ($singleFile) { Write-Warning ("対象の拡張子（{0}）のファイルではありません: {1}" -f ($Extensions -join ' '), $singleFile.FullName) }
     elseif ($CountOnly) { Write-Warning "PDF が見つかりません: $root" }
     else { Write-Warning "対象ファイルがありません: $root" }
+    Write-SkippedNotice $skippedFiles $skippedNotice
     return
 }
 
@@ -848,6 +858,7 @@ finally {
 # ---------------------------------------------------------------- 結果
 
 Write-RunSummary
+Write-SkippedNotice $skippedFiles $skippedNotice
 if (@($results | Where-Object { $_.結果 -eq '失敗' }).Count -gt 0) { exit 1 }
 
 # ================================================================

@@ -16,6 +16,39 @@ Test-Case 'ExcelTools: フォルダの中を読むツールは、開けないフ
     Assert-Equal @() @($silent | Where-Object { $_ -notlike 'ExcelTools.psm1:*' })
 }
 
+Test-Case 'ExcelTools: フォルダの中の、ツールが扱わない文書（Word・PowerPoint・PDF など）を、黙って飛ばさずに名前を知らせる' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '一覧.xlsx') ([ordered]@{ '一覧' = @(, @('No', '項目名', '状態')) + @(, @('1', 'ユーザー', '済')) })
+    New-WordDoc (Join-Path $dir '資料/手順書.docx') @('手順', 'ユーザを登録する')
+    foreach ($n in '資料/説明.pptx', '資料/図面.vsdx', '承認済み.pdf', '一覧.pdf', '画面.png', '~$一時.pptx') { [System.IO.File]::WriteAllText((Join-Path $dir $n), 'x') }
+    $out = New-TestDir
+    $run = { param([string] $Tool, [hashtable] $Options) Get-HostText { $null = & (Join-Path $script:ToolsDir $Tool) @Options 3>$null } }
+
+    # 提出前チェック: 元の Excel が隣にある PDF（一覧.pdf）は、元のファイルを確かめるので知らせない
+    $text = & $run 'Test-ExcelDeliverable.ps1' @{ Path = $dir }
+    Assert-Match $text "中身を読めないため、チェックしていないファイル 3 件（PDF 1 件・PowerPoint 1 件・Visio 1 件）: .*承認済み\.pdf.*。開いて確かめてください"
+    foreach ($n in '図面.vsdx', '説明.pptx') { Assert-Match $text ('資料[\\/]' + [regex]::Escape($n)) }
+    Assert-NotMatch $text '一覧\.pdf|画面\.png|一時'
+    # PDF にする: PDF は、そのまま渡せるので知らせない
+    Assert-Match (& $run 'Export-ExcelToPdf.ps1' @{ Path = $dir; WhatIf = $true }) "PDF にしていないファイル 3 件（PowerPoint 1 件・Visio 1 件・Word 1 件）: "
+    $only = Get-HostText { & (Join-Path $script:ToolsDir 'Export-ExcelToPdf.ps1') -Path (Join-Path $dir '資料') -WhatIf 3>$null }
+    Assert-Match $only 'PDF にしていないファイル 3 件' 'Excel が 1 つも無いときも知らせる'
+    # 表記ゆれ: Word も調べると、Word は知らせない
+    Assert-Match (& $run 'Test-ExcelTerms.ps1' @{ Path = $dir }) '調べていないファイル 5 件（PDF 2 件・PowerPoint 1 件・Visio 1 件・Word 1 件）: .*Word も調べるときは、-IncludeWord'
+    $text = & $run 'Test-ExcelTerms.ps1' @{ Path = $dir; IncludeWord = $true }
+    Assert-Match $text '調べていないファイル 4 件（PDF 2 件・PowerPoint 1 件・Visio 1 件）'
+    Assert-NotMatch $text 'Word も調べるときは'
+    # Markdown・まとめる・つなげる
+    Assert-Match (& $run 'Export-ExcelToMarkdown.ps1' @{ Path = $dir; OutDir = (Join-Path $out 'md') }) '中の文字を読めないため、変換していないファイル 4 件（PDF 2 件・PowerPoint 1 件・Visio 1 件）'
+    $skipped = 'Excel ではないため、まとめていないファイル 5 件（PDF 2 件・PowerPoint 1 件・Visio 1 件・Word 1 件）'
+    Assert-Match (& $run 'Merge-Excel.ps1' @{ Path = $dir; OutXlsx = (Join-Path $out 'm.xlsx') }) $skipped
+    Assert-Match (& $run 'Join-ExcelTable.ps1' @{ Path = $dir; OutXlsx = (Join-Path $out 'j.xlsx') }) $skipped
+    # Excel だけのフォルダでは、何も出さない
+    $clean = New-TestDir
+    Copy-Item -LiteralPath (Join-Path $dir '一覧.xlsx') -Destination $clean
+    foreach ($tool in 'Test-ExcelDeliverable.ps1', 'Test-ExcelTerms.ps1') { Assert-NotMatch (& $run $tool @{ Path = $clean }) 'いないファイル' }
+}
+
 Test-Case 'ExcelTools: 開けないフォルダがあれば、チェック・書き出し・集計のツールも、中のファイルを見ていないことを 1 回だけ知らせる' {
     # 管理者（root）はどのフォルダも開けるので、確かめられない
     if (-not $script:OnWindows -and (& id -u) -eq '0') { return }

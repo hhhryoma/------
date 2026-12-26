@@ -1496,6 +1496,7 @@ if (Test-ToolWorker $toolPath) { Invoke-ToolWorker $checkItem; return }
 $files = New-Object System.Collections.Generic.List[object]
 $seen = @{}
 $oldWord = @{}   # 古い形式（.doc）のためチェックしない文書
+$unread = @{}    # 中身を確かめられない文書（PowerPoint・PDF など）
 # -BackupDir の中（前に残したファイル）はチェックしない。名前の先頭が同じだけのフォルダ（「旧版」に対する「旧版_資料」など）はチェックする
 $backupPrefix = $null
 if ($BackupDir) { $backupPrefix = $BackupDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar }
@@ -1513,7 +1514,7 @@ foreach ($p in $Path) {
             $found = @($item)
         }
         foreach ($f in $found) {
-            if (@('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx', '.docm', '.doc') -notcontains $f.Extension.ToLowerInvariant()) { continue }
+            if (@('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb', '.docx', '.docm', '.doc') -notcontains $f.Extension.ToLowerInvariant()) { Add-SkippedFile $unread $f $f.FullName.Substring($root.Length).TrimStart('\', '/'); continue }
             if ($f.Name.StartsWith('~$')) { continue }
             if ($backupPrefix -and $f.FullName.StartsWith($backupPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
@@ -1528,7 +1529,12 @@ foreach ($p in $Path) {
     }
 }
 Write-OldFormatNotice $oldWord 'チェックしていない' -Word
-if ($files.Count -eq 0) { Write-Warning 'チェックする Excel・Word ファイルがありません。'; return }
+# 同じフォルダに元の Excel・Word がある PDF は、元のファイルを確かめるので知らせない
+$sources = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($f in $files) { [void]$sources.Add([System.IO.Path]::ChangeExtension($f.Info.FullName, '.pdf')) }
+foreach ($k in @($unread.Keys | Where-Object { $sources.Contains($_) })) { $unread.Remove($k) }
+$unreadHint = '開いて確かめてください'
+if ($files.Count -eq 0) { Write-Warning 'チェックする Excel・Word ファイルがありません。'; Write-SkippedNotice $unread '中身を読めないため、チェックしていない' $unreadHint; return }
 $backupFolders = Get-BackupFolderNames $files.ToArray()
 $renamed = New-Object System.Collections.Generic.List[string]   # 前に残したファイルと名前が同じため、番号を付けて残したもの
 
@@ -1656,6 +1662,7 @@ if ($OutXlsx) {
 Write-Host ''
 Write-Host ("{0} ファイル中 {1} ファイルが要対応（エラー {2} 件 / 警告 {3} 件 / 情報 {4} 件）" -f $files.Count, $ngFiles,
     @($script:Issues | Where-Object Level -eq 'エラー').Count, @($script:Issues | Where-Object Level -eq '警告').Count, @($script:Issues | Where-Object Level -eq '情報').Count)
+Write-SkippedNotice $unread '中身を読めないため、チェックしていない' $unreadHint
 if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 if ($Fix) {
     $fixed = @($script:Fixes | Where-Object Result -eq '修正')
