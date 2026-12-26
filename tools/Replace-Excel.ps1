@@ -20,6 +20,7 @@ param(
 
     [switch] $IncludeWord,
     [switch] $IncludeName,
+    [switch] $IncludeFileName,
     [switch] $NoRecurse,
     [switch] $SkipHiddenSheets,
 
@@ -1009,8 +1010,8 @@ function Get-WorkbookPart {
     return 'xl/workbook.xml'
 }
 
-function Get-LinkedBook {
-    #     リンク先のブックのパス。同じ PC・共有フォルダのブックでなければ空
+function Get-LinkedFile {
+    #     リンク先のファイルのパス。同じ PC・共有フォルダのファイルでなければ空
     param([string] $Target, [string] $Dir)
     $path = ($Target -replace '#.*$', '')
     if (-not $path) { return '' }
@@ -1022,13 +1023,25 @@ function Get-LinkedBook {
         }
         elseif ($path -match '^[A-Za-z][A-Za-z0-9+.\-]+:') { return '' }   # https: など
         else { $path = [uri]::UnescapeDataString($path) }
-        if ($path -notmatch '\.xl[st][xm]$') { return '' }
         $path = $path.Replace('\', [string][System.IO.Path]::DirectorySeparatorChar).Replace('/', [string][System.IO.Path]::DirectorySeparatorChar)
         # 「\設計書\一覧.xlsx」は、このブックと同じドライブの中
         if ($path -match '^[\\/](?![\\/])' -and [System.IO.Path]::GetPathRoot($Dir).Length -gt 1) { $path = [System.IO.Path]::GetPathRoot($Dir).TrimEnd('\', '/') + $path }
         return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($Dir, $path))
     }
     catch { return '' }
+}
+
+function Get-LinkedBook {
+    #     リンク先のブックのパス。同じ PC・共有フォルダのブックでなければ空
+    param([string] $Target, [string] $Dir)
+    $path = Get-LinkedFile $Target $Dir
+    if ($path -notmatch '\.xl[st][xm]$') { return '' }
+    if ($IncludeFileName -and -not $script:Renames[$path]) {
+        # 前に名前を変えたファイルへの、古い名前のままのリンク
+        $leaf = Get-NewFileName $path
+        if ($leaf) { return [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($path), $leaf) }
+    }
+    return $path
 }
 
 function Convert-LinkedSheet {
@@ -1241,6 +1254,243 @@ function Get-ExternalTarget {
     $doc = Read-PartXml -Package $Package -PartName $name
     foreach ($r in $doc.SelectNodes("//*[local-name()='Relationship'][@TargetMode='External']")) { $result[$r.GetAttribute('Id')] = $r.GetAttribute('Target') }
     return $result
+}
+
+# ---------------------------------------------------------------- ファイルの名前と、それを指すリンク
+
+
+$script:FileNames = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)   # 名前を変えるファイルのパス → 新しい名前
+$script:WebLinks = New-Object System.Collections.Generic.List[string]     # 名前を変えるファイルと同じ名前のファイルを指す、URL のリンク（直せない）
+$script:CodeFiles = New-Object System.Collections.Generic.List[string]    # マクロ・外部データの接続のあるブック（中のファイル名は直せない）
+$script:DocumentLeaf = '[^\\/\[\]#*?"<>|]+?\.(?:xl[st][xm]|doc[xm])'
+
+function Get-RuledFileName {
+    #     ファイル名（拡張子は変えない）に置換の規則を当てたもの
+    param([string] $Name)
+    return (Get-RuledName ([System.IO.Path]::GetFileNameWithoutExtension($Name))) + [System.IO.Path]::GetExtension($Name)
+}
+
+function Get-FileNameProblem {
+    #     ファイルの名前にできない理由（できるなら空）。Name は拡張子を除いた新しい名前、New は新しいフルパス
+    #     （使えない文字が入っているかもしれないので、New を Path クラスに渡さない。Windows PowerShell では例外になる）
+    param([string] $Name, [string] $New, [string] $Old)
+    if ($name -match '[\\/:*?"<>|\x00-\x1f]') { return 'ファイル名に使えない文字（\ / : * ? " < > | と改行）が入る' }
+    if (-not $name.Trim()) { return '名前が空になる' }
+    if ($name -match '[\[\]]' -and [System.IO.Path]::GetFileName($Old) -notmatch '[\[\]]') { return 'Excel がリンクで使う文字（[ ]）が入る' }
+    if ($name -match '^\s|[\s.]$' -and [System.IO.Path]::GetFileNameWithoutExtension($Old) -notmatch '^\s|[\s.]$') { return '先頭か末尾が空白などになる' }
+    if ($name.StartsWith('~$') -or $name -match '^(?:CON|PRN|AUX|NUL|COM\d|LPT\d)(?:\.|$)') { return 'Windows や Office が使う名前になる' }
+    if ($New.Length -gt $Old.Length -and $New.Length -gt 218) { return 'フォルダを含めて 218 文字を超え、Excel で開けなくなる' }
+    return ''
+}
+
+function Get-FileNamePlan {
+    #     対象のファイルの名前がどう変わるかを求め、FileNames に入れる（リンクも直すので、中を読む前に全部のファイルを調べる）。
+    #     戻り値: 変えられないものの知らせ（名前（理由））
+    param($Files)
+    $found = @(foreach ($e in $Files) {
+            $new = Get-RuledFileName $e.Info.Name
+            if ($new -ceq $e.Info.Name) { continue }
+            [pscustomobject]@{ Entry = $e; Old = $e.Info.FullName; New = $e.Info.DirectoryName.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar + $new; Leaf = $new; Reason = '' }
+        })
+    $count = @{}
+    foreach ($x in $found) {
+        $x.Reason = Get-FileNameProblem $x.Leaf.Substring(0, $x.Leaf.Length - $x.Entry.Info.Extension.Length) $x.New $x.Old
+        if (-not $x.Reason -and $x.Entry.Info.IsReadOnly) { $x.Reason = '読み取り専用の' }
+        if (-not $x.Reason) {
+            # 大文字と小文字だけを変えるときは、変える前のファイル自身が見つかる
+            $same = @([System.IO.Directory]::GetFiles($x.Entry.Info.DirectoryName) | Where-Object { [string]::Equals($_, $x.New, [System.StringComparison]::OrdinalIgnoreCase) -and $_ -cne $x.Old })
+            if ($same.Count -gt 0) { $x.Reason = '同じ名前のファイル「{0}」がある' -f $x.Leaf }
+        }
+        if (-not $x.Reason) {
+            # 中を読めないファイルは書き換えないので、名前も変えない
+            try { if ((Get-FileSignature $x.Old) -ne 'Zip') { throw 'zip' }; (Open-ZipPackage -FilePath $x.Old).Zip.Dispose() } catch { $x.Reason = '中を読めない' }
+        }
+        if (-not $x.Reason) { $count[$x.New.ToLowerInvariant()] = 1 + $count[$x.New.ToLowerInvariant()] }
+    }
+    foreach ($x in $found) {
+        if (-not $x.Reason -and $count[$x.New.ToLowerInvariant()] -gt 1) { $x.Reason = 'ほかのファイルと同じ「{0}」になる' -f $x.Leaf }
+        if ($x.Reason) { '{0}（{1}ため）' -f $x.Entry.Relative, $x.Reason } else { $script:FileNames[$x.Old] = $x.Leaf }
+    }
+}
+
+function Get-NewFileName {
+    #     リンク先のファイルの新しい名前。変わらなければ空。
+    #     今回いっしょに変えるファイルのほか、前に変えてリンクだけが古い名前で残っているもの（元の名前のファイルが無く、置換した名前のファイルがある）も
+    param([string] $FilePath)
+    if ($script:FileNames.ContainsKey($FilePath)) { return $script:FileNames[$FilePath] }
+    $leaf = [System.IO.Path]::GetFileName($FilePath)
+    $new = Get-RuledFileName $leaf
+    if ($new -ceq $leaf -or $new -match '[\\/:*?"<>|]' -or [System.IO.File]::Exists($FilePath)) { return '' }
+    if ([System.IO.File]::Exists([System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($FilePath), $new))) { return $new }
+    return ''
+}
+
+function Convert-LinkedFile {
+    #     リンク先（「..\設計書\一覧.xlsx#一覧!A1」「file:///C:\設計書\一覧.xlsx」など）のファイルの名前を、変えた後の名前にする（変わらなければ空）
+    param([string] $Target, [string] $Dir)
+    $m = [regex]::Match($Target, '^(?<dir>(?:.*?[\\/])?)(?<leaf>' + $script:DocumentLeaf + ')(?<rest>(?:[#!?].*)?)$', 'IgnoreCase, Singleline')
+    if (-not $m.Success) { return '' }
+    $leaf = $m.Groups['leaf'].Value
+    if ($Target -match '^[A-Za-z][A-Za-z0-9+.\-]+:' -and $Target -notmatch '^file:') {
+        # SharePoint などの URL は、どのファイルを指しているか分からないので直さない（同じ名前なら知らせる）
+        $name = [uri]::UnescapeDataString($leaf)
+        if (@($script:FileNames.Keys | Where-Object { [System.IO.Path]::GetFileName($_) -eq $name }).Count -gt 0) { $script:WebLinks.Add($name) }
+        return ''
+    }
+    $path = Get-LinkedFile ($m.Groups['dir'].Value + $leaf) $Dir
+    if (-not $path) { return '' }
+    $new = Get-NewFileName $path
+    if (-not $new) { return '' }
+    # 元の書き方（%E5%8F%97 のような書き方・空白だけを %20 にした書き方・そのままの文字）に合わせる
+    if ($leaf -match '%[89A-Fa-f][0-9A-Fa-f]') { $new = [uri]::EscapeDataString($new) }
+    elseif ($leaf -match '%[0-9A-Fa-f]{2}' -or $m.Groups['dir'].Value -match '%20') { $new = $new.Replace('%', '%25').Replace(' ', '%20').Replace('#', '%23') }
+    return $m.Groups['dir'].Value + $new + $m.Groups['rest'].Value
+}
+
+function Convert-FileLinkText {
+    #     数式の中の文字（HYPERLINK("一覧.xlsx#一覧!A1")・HYPERLINK("[一覧.xlsx]一覧!A1")・INDIRECT("'C:\設計書\[一覧.xlsx]一覧'!A1") など）にあるファイルの名前を直す
+    param([string] $Formula, [string] $Dir)
+    return [regex]::Replace($Formula, '"(?:[^"]|"")*"', {
+            param($m)
+            $text = $m.Value.Substring(1, $m.Length - 2)
+            $b = [regex]::Match($text, "^(?<q>'?)(?<dir>[^\[\]]*)\[(?<leaf>" + $script:DocumentLeaf + ')\](?<rest>.*)$', 'IgnoreCase, Singleline')
+            if ($b.Success) {
+                $new = Convert-LinkedFile ($b.Groups['dir'].Value + $b.Groups['leaf'].Value) $Dir
+                if (-not $new) { return $m.Value }
+                return '"' + $b.Groups['q'].Value + $b.Groups['dir'].Value + '[' + $new.Substring($b.Groups['dir'].Length) + ']' + $b.Groups['rest'].Value + '"'
+            }
+            $new = Convert-LinkedFile $text $Dir
+            if (-not $new) { return $m.Value }
+            return '"' + $new + '"'
+        })
+}
+
+function Update-FileLinks {
+    #     名前を変えるファイルを指しているリンク（ハイパーリンク・図形のリンク・ほかのブックへの参照・HYPERLINK などの数式・Word のフィールド）を直す。
+    #     Sheets は Excel のシート（Word なら空）。戻り値: Items（直した箇所）・Formula（数式を直したか）
+    param($Package, [string] $FilePath, [hashtable] $Changes, $Sheets, [string] $WorkbookPart)
+    $result = [pscustomobject]@{ Items = (New-Object System.Collections.Generic.List[object]); Formula = $false }
+    $dir = [System.IO.Path]::GetDirectoryName($FilePath)
+    $readPart = {
+        param([string] $Key)
+        if ($null -ne $Changes[$Key]) { return $Changes[$Key] }
+        $reader = New-Object System.IO.StreamReader($Package.Entries[$Key].Open())
+        try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+    }
+    $owner = @{}   # パーツ → シート名（リンクの場所を知らせるため）
+    foreach ($sh in $Sheets) {
+        $owner[$sh.Part.ToLowerInvariant()] = $sh.Name
+        foreach ($rel in (Get-PartRelationships -Package $Package -PartName $sh.Part)) { if ($rel.Kind -eq 'drawing') { $owner[$rel.Target.ToLowerInvariant()] = $sh.Name } }
+    }
+
+    foreach ($key in @($Package.Entries.Keys)) {
+        if (-not $key.EndsWith('.rels')) { continue }
+        $text = & $readPart $key
+        if ($text.IndexOf('External', [System.StringComparison]::Ordinal) -lt 0 -or $text -notmatch '\.(?:xl[st]|doc)[xm]') { continue }
+        $doc = ConvertFrom-XmlStringForEdit $text
+        $part = $key -replace '_rels/|\.rels$', ''
+        $edited = $false
+        $source = $null
+        foreach ($r in @($doc.SelectNodes("//*[local-name()='Relationship'][@TargetMode='External']"))) {
+            $old = $r.GetAttribute('Target')
+            $new = Convert-LinkedFile $old $dir
+            if (-not $new) { continue }
+            $r.SetAttribute('Target', $new)
+            $edited = $true
+            $cell = ''
+            if ($owner.ContainsKey($part) -and $part -notlike 'xl/drawings/*') {
+                if ($null -eq $source) { $source = [regex]::Matches((& $readPart $part), '<(?:\w+:)?hyperlink\s[^>]*>') }
+                foreach ($h in $source) { if ($h.Value -match ('\sr:id="{0}"' -f [regex]::Escape($r.GetAttribute('Id'))) -and $h.Value -match '\sref="([A-Z]+\d+)') { $cell = $Matches[1]; break } }
+            }
+            $place = [string]$owner[$part]
+            if ($part -like 'word/*') { $place = $(if ($part -like 'word/header*') { 'ヘッダー' } elseif ($part -like 'word/footer*') { 'フッター' } else { '本文' }) }
+            $item = New-ReplaceItem $place $cell 'リンク' ([uri]::UnescapeDataString($old)) ([uri]::UnescapeDataString($new))
+            # Excel 2019 以降は、ほかのブックへの参照を 2 通り（相対パスとフルパス）で持つ。記録は 1 回だけにする
+            if ($part -notlike 'xl/externallinks/*' -or @($result.Items | Where-Object { $_.Name -eq $part }).Count -eq 0) { if ($part -like 'xl/externallinks/*') { $item.Name = $part }; $result.Items.Add($item) }
+        }
+        if ($edited) { $Changes[$key] = ConvertTo-XmlString $doc }
+    }
+    foreach ($it in $result.Items) { if ($it.Name -like 'xl/externallinks/*') { $it.Name = '' } }
+
+    if ($WorkbookPart) {
+        # 数式の中の文字
+        $formulaRx = '(?:HYPERLINK|INDIRECT)\('
+        foreach ($key in @(@($Sheets | Where-Object { -not $_.IsChart } | ForEach-Object { $_.Part.ToLowerInvariant() }) + @($WorkbookPart.ToLowerInvariant()))) {
+            $sh = $Sheets | Where-Object { $_.Part.ToLowerInvariant() -eq $key } | Select-Object -First 1
+            $text = $Changes[$key]
+            if ($null -eq $text) { $text = $(if ($sh) { Get-SheetText $Package $sh } else { & $readPart $key }) }
+            if ($text -notmatch $formulaRx -or $text -notmatch '\.(?:xl[st]|doc)[xm]') { continue }
+            $doc = ConvertFrom-XmlStringForEdit $text
+            $edited = $false
+            foreach ($n in @($doc.SelectNodes("//*[local-name()='f' or local-name()='definedName' or local-name()='formula' or local-name()='formula1' or local-name()='formula2'][not(*)]"))) {
+                $old = $n.InnerText
+                if ($old -notmatch $formulaRx) { continue }
+                $new = Convert-FileLinkText $old $dir
+                if ($new -ceq $old) { continue }
+                $n.InnerText = $new
+                $edited = $true
+                $cell = ''
+                if ($n.LocalName -eq 'f' -and $n.ParentNode.LocalName -eq 'c') { $cell = $n.ParentNode.GetAttribute('r') }
+                $result.Items.Add((New-ReplaceItem ([string]$owner[$key]) $cell 'リンク' ('=' + $old) ('=' + $new)))
+            }
+            if ($edited) { $Changes[$key] = ConvertTo-XmlString $doc; $result.Formula = $true }
+        }
+        $hasCode = $Package.Entries.ContainsKey('xl/vbaproject.bin')
+        if (-not $hasCode -and $Package.Entries.ContainsKey('xl/connections.xml')) { $hasCode = (& $readPart 'xl/connections.xml') -match 'Mashup|\.(?:xl[st]|doc)[xm]' }
+        if ($hasCode) { $script:CodeFiles.Add([System.IO.Path]::GetFileName($FilePath)) }
+    }
+    else {
+        foreach ($key in @($Package.Entries.Keys)) {
+            if ($key -notmatch '^word/[^/]+\.xml$') { continue }
+            $text = & $readPart $key
+            if ($text -notmatch 'instrText|fldSimple' -or $text -notmatch '\.(?:xl[st]|doc)[xm]') { continue }
+            $doc = ConvertFrom-XmlStringForEdit $text
+            $found = @(Update-WordFieldLinks $doc $dir)
+            if ($found.Count -eq 0) { continue }
+            foreach ($f in $found) { $result.Items.Add((New-ReplaceItem '本文' $null 'リンク' $f[0] $f[1])) }
+            $Changes[$key] = ConvertTo-XmlString $doc
+        }
+        if ($Package.Entries.ContainsKey('word/vbaproject.bin')) { $script:CodeFiles.Add([System.IO.Path]::GetFileName($FilePath)) }
+    }
+    return $result
+}
+
+function Update-WordFieldLinks {
+    #     Word のフィールド（HYPERLINK "一覧.xlsx" \l "…"・LINK・INCLUDETEXT など）にあるファイルの名前を直す。戻り値: @(前, 後) の並び
+    param([System.Xml.XmlDocument] $Doc, [string] $Dir)
+    $convert = {
+        param([string] $Code)
+        [regex]::Replace($Code, '"([^"]+)"', {
+                param($m)
+                # フィールドの中では \ を \\ と書く
+                $new = Convert-LinkedFile $m.Groups[1].Value.Replace('\\', '\') $Dir
+                if (-not $new) { return $m.Value }
+                if ($m.Groups[1].Value.Contains('\\')) { $new = $new.Replace('\', '\\') }
+                '"' + $new + '"'
+            })
+    }
+    $open = New-Object System.Collections.Generic.List[object]
+    $fields = New-Object System.Collections.Generic.List[object]
+    foreach ($n in $Doc.SelectNodes("//*[local-name()='fldChar' or local-name()='instrText']")) {
+        if ($n.LocalName -eq 'instrText') { if ($open.Count -gt 0) { $open[$open.Count - 1].Add($n) }; continue }
+        $type = $n.GetAttribute('fldCharType', $wordNs)
+        if ($type -eq 'begin') { $open.Add((New-Object System.Collections.Generic.List[object])) }
+        elseif ($type -eq 'end' -and $open.Count -gt 0) { $fields.Add($open[$open.Count - 1]); $open.RemoveAt($open.Count - 1) }
+    }
+    foreach ($nodes in $fields) {
+        $old = -join @($nodes | ForEach-Object { $_.InnerText })
+        $new = & $convert $old
+        if ($new -ceq $old) { continue }
+        # いくつもの部分に分かれているときは、先頭にまとめる
+        for ($i = 0; $i -lt $nodes.Count; $i++) { $nodes[$i].InnerText = $(if ($i -eq 0) { $new } else { '' }) }
+        , @($old.Trim(), $new.Trim())
+    }
+    foreach ($a in @($Doc.SelectNodes("//*[local-name()='fldSimple']/@*[local-name()='instr']"))) {
+        $new = & $convert $a.Value
+        if ($new -ceq $a.Value) { continue }
+        , @($a.Value.Trim(), $new.Trim())
+        $a.Value = $new
+    }
 }
 
 function New-ReferenceMap {
@@ -1665,10 +1915,25 @@ function Get-ReplacePlan {
         }
         foreach ($key in @($changes.Keys)) { $changes[$key] = Expand-Mask $changes[$key] -Xml }
 
+        # ---- 名前を変えるファイルを指しているリンク
+        $linkFormula = $false
+        if ($IncludeFileName) {
+            $found = Update-FileLinks $pkg $FilePath $changes $sheets $wbPart
+            # 同じリンクのシート名とファイル名を両方変えたときは、記録を 1 件にまとめる
+            $sameLink = @{}
+            foreach ($it in $items) { if ($it.Kind -eq 'リンク' -and $it.Cell) { $sameLink[$it.Location] = $it } }
+            foreach ($it in $found.Items) {
+                $prev = $sameLink[$it.Location]
+                if ($prev -and $it.Cell -and ($prev.After -ceq $it.Before -or $prev.After.StartsWith($it.Before + '#', [System.StringComparison]::Ordinal))) { $prev.After = $it.After + $prev.After.Substring($it.Before.Length) }
+                else { $items.Add($it) }
+            }
+            $linkFormula = $found.Formula
+        }
+
         # ---- 数式を変えたとき・数式のあるブックでセルの文字を変えたときは、開いたときに再計算させる。
         #      保存されている計算結果は古く、指定しないと、置換したセルを参照する数式（=表紙!C3 など）が古い文字のまま表示されるため
         #      シート名を変えたときも同じ（シート名を表示する数式や、シート名を文字で組み立てる数式があるため）
-        $recalculate = $formulaChanged
+        $recalculate = $formulaChanged -or $linkFormula
         if (-not $recalculate -and ($valueChanged -or $renames)) {
             foreach ($sh in $sheets) { if (-not $sh.IsChart -and (Get-SheetText $pkg $sh) -match '<(\w+:)?f[ />]') { $recalculate = $true; break } }
         }
@@ -1972,6 +2237,11 @@ function Get-WordReplacePlan {
             }
         }
         foreach ($name in @($sources.Keys)) { if ($sources[$name].Changed) { $changes[$name] = ConvertTo-XmlString $sources[$name].Doc } }
+        if ($IncludeFileName) {
+            foreach ($it in (Update-FileLinks $pkg $FilePath $changes @() '').Items) { $items.Add($it) }
+            # ファイルの名前も同じように変わるので、更新しても元の文字に戻らない
+            if ($script:FileNames.ContainsKey($FilePath)) { $unfixed.Remove('FILENAME') }
+        }
     }
     finally { $pkg.Zip.Dispose() }
 
@@ -2018,6 +2288,7 @@ function Get-FileSignature {
 
 
 $files = New-Object System.Collections.Generic.List[object]
+$otherNames = New-Object System.Collections.Generic.List[string]   # 中を置換しない文書（.xls・PowerPoint・PDF など）
 $seen = @{}
 # -BackupDir の中（前に残したファイル）は置換しない。名前の先頭が同じだけのフォルダ（「旧版」に対する「旧版_資料」など）は置換する
 $backupPrefix = $null
@@ -2045,6 +2316,7 @@ foreach ($p in $Path) {
             if (@('.xls', '.xlsb') -contains $f.Extension -and -not $f.Name.StartsWith('~$')) { $oldFormat[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
             if ($f.Name.StartsWith('~$')) { continue }
             $isWord = Test-WordPath $f.FullName
+            if (@('.doc', '.xls', '.xlsb') -contains $f.Extension -or ($isWord -and -not $IncludeWord) -or (Get-UnreadKind $f.Extension)) { $otherNames.Add($f.FullName.Substring($root.Length).TrimStart('\', '/')) }
             if (-not $isWord -and @('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains $f.Extension) {
                 $kind = Get-UnreadKind $f.Extension
                 if ($kind) { $unread[$f.FullName] = @{ Kind = $kind; Name = $f.FullName.Substring($root.Length).TrimStart('\', '/') } }
@@ -2089,6 +2361,19 @@ $newResult = {
     $r.PSObject.TypeNames.Insert(0, 'ReplaceExcel.Item')
     return $r
 }
+# ---- ファイルの名前（リンクも直せるように、全部のファイルの名前がどう変わるかを先に調べる）
+if ($IncludeFileName) {
+    $notes = @(Get-FileNamePlan $files)
+    if ($notes.Count -gt 0) { Write-Warning ('ファイルの名前を置換できません（{0} 件）: {1}' -f $notes.Count, (Join-FileName $notes)) }
+    $left = @($otherNames | Where-Object { (Get-RuledFileName ([System.IO.Path]::GetFileName($_))) -cne [System.IO.Path]::GetFileName($_) })
+    if ($left.Count -gt 0) { Write-Warning ('中の文字を置換していないファイルは、名前も変えていません（{0} 件）: {1}' -f $left.Count, (Join-FileName $left)) }
+    $folders = @(@($files | ForEach-Object { [System.IO.Path]::GetDirectoryName($_.Relative) }) | Where-Object { $_ } | ForEach-Object { $_.Split([char[]]'\/') } | Sort-Object -Unique | Where-Object { (Get-RuledName $_) -cne $_ })
+    if ($folders.Count -gt 0) { Write-Warning ('フォルダの名前は変えません（{0} 件）: {1}' -f $folders.Count, (Join-FileName $folders)) }
+}
+else {
+    $left = @(@(@($files | ForEach-Object { $_.Relative }) + @($otherNames)) | Where-Object { (Get-RuledFileName ([System.IO.Path]::GetFileName($_))) -cne [System.IO.Path]::GetFileName($_) })
+    if ($left.Count -gt 0 -and ($wantValue -or $wantFormula)) { Write-Warning ('ファイルの名前にも、置換する文字があります（{0} 件）: {1}。名前も置換するときは、-IncludeFileName（画面では「ファイルの名前も置き換える」）を付けてください' -f $left.Count, (Join-FileName $left)) }
+}
 $leftNames = New-Object System.Collections.Generic.List[string]   # 置換していないシート名・名前の定義
 if ($IncludeName) {
     # ほかのブックからのリンクも直せるように、全部のブックのシート名がどう変わるかを先に調べる（読めないブックは、下で知らせる）
@@ -2108,6 +2393,7 @@ if ($IncludeName) {
         catch { continue }
     }
 }
+$notMoved = New-Object System.Collections.Generic.List[string]   # 名前を変えられなかったファイル
 $index = 0
 $progressWatch = [System.Diagnostics.Stopwatch]::StartNew()   # 進み具合を最後に出してからの時間（表示にも時間がかかるので、0.2 秒おきに出す）
 foreach ($entry in $files) {
@@ -2122,6 +2408,7 @@ foreach ($entry in $files) {
         $stamp = Get-FileStamp $entry.Info.FullName
         if ($entry.IsWord) { $plan = Get-WordReplacePlan $entry.Info.FullName } else { $plan = Get-ReplacePlan $entry.Info.FullName }
         if ($plan.LeftNames) { foreach ($n in $plan.LeftNames) { $leftNames.Add(('{0}（{1}）' -f $n, $entry.Relative)) } }
+        if ($script:FileNames.ContainsKey($entry.Info.FullName)) { $plan.Items.Insert(0, (New-ReplaceItem '' $null 'ファイル名' $entry.Info.Name $script:FileNames[$entry.Info.FullName])) }
         if ($plan.Items.Count -eq 0) { continue }
         if ($entry.Info.IsReadOnly) {
             # 確定版などで意図的に読み取り専用にしていることが多いので、書き換えない
@@ -2137,11 +2424,17 @@ foreach ($entry in $files) {
         if ($ex -is [System.IO.InvalidDataException]) { $msg = "ファイルが壊れているか、Excel・Word の形式ではありません（$msg）" }
         $results.Add((& $newResult $entry $null '失敗' $msg))
         Write-Warning ("{0}: {1}" -f $entry.Relative, $msg)
+        if ($script:FileNames.ContainsKey($entry.Info.FullName)) { $notMoved.Add($entry.Relative) }
     }
 }
 Write-Progress -Activity '置換する箇所を探しています' -Completed
 
 if ($leftNames.Count -gt 0 -and ($wantValue -or $wantFormula)) { Write-Warning ('シート名・名前の定義にも、置換する文字があります（{0} 件）: {1}。これも置換するときは、-IncludeName（画面では「シートの名前も置き換える」）を付けてください' -f $leftNames.Count, (Join-FileName $leftNames)) }
+
+if ($script:FileNames.Count -gt 0) {
+    if ($script:WebLinks.Count -gt 0) { $web = @($script:WebLinks | Select-Object -Unique); Write-Warning ('SharePoint などの URL のリンクは直していません。名前を変えるファイルを指していないか確かめてください（{0} 件）: {1}' -f $web.Count, (Join-FileName $web)) }
+    if ($script:CodeFiles.Count -gt 0) { Write-Warning ('マクロや外部データの接続（Power Query など）の中にあるファイルの名前は直していません。動くか確かめてください（{0} 件）: {1}' -f $script:CodeFiles.Count, (Join-FileName $script:CodeFiles)) }
+}
 
 $total = 0
 $references = 0
@@ -2156,11 +2449,18 @@ if ($total -eq 0) {
 # ---- 置換する箇所を見せてから、まとめて確認する
 if ($ListPath) { Write-Host ("置換リスト: {0}（{1} 件）" -f $ListPath, $script:Rules.Count) }
 Write-Host ("{0} ファイル・{1} か所を置換します。" -f $plans.Count, $total)
-$shown = 0
+$moves = @($plans | Where-Object { $script:FileNames.ContainsKey($_.Entry.Info.FullName) })
+if ($moves.Count -gt 0) {
+    Write-Host ('次の {0} ファイルは、名前も変えます。SharePoint・Teams・メールなどに貼ったリンクと、ここで指定していないファイルからのリンクは切れることがあります。' -f $moves.Count)
+    foreach ($p in @($moves | Select-Object -First 20)) { Write-Host ('  {0} → {1}' -f $p.Entry.Relative, $script:FileNames[$p.Entry.Info.FullName]) }
+    if ($moves.Count -gt 20) { Write-Host ('  …ほか {0} ファイル' -f ($moves.Count - 20)) }
+}
+$shown = $moves.Count
 foreach ($p in $plans) {
     foreach ($it in $p.Plan.Items) {
-        if ($shown -ge 20) { break }
-        Write-Host ("  {0}  {1}  {2}: {3} → {4}" -f $p.Entry.Relative, $it.Location, $it.Kind, $it.Before, $it.After)
+        if ($it.Kind -eq 'ファイル名') { continue }
+        if ($shown -ge ($moves.Count + 20)) { break }
+        Write-Host ("  {0}  {1}{2}: {3} → {4}" -f $p.Entry.Relative, $(if ($it.Location) { $it.Location + '  ' }), $it.Kind, $it.Before, $it.After)
         $shown++
     }
 }
@@ -2179,6 +2479,9 @@ foreach ($p in $plans) {
     $entry = $p.Entry
     $result = '置換予定'
     $detail = ''
+    $newPath = ''      # 名前を変えるファイルの、新しいパス
+    $moveError = ''
+    if ($script:FileNames.ContainsKey($entry.Info.FullName)) { $newPath = [System.IO.Path]::Combine($entry.Info.DirectoryName, $script:FileNames[$entry.Info.FullName]) }
     if (-not $go) { $result = '中止' }
     elseif ($PSCmdlet.ShouldProcess($entry.Relative, ('{0} か所を置換' -f $p.Plan.Items.Count))) {
         try {
@@ -2190,8 +2493,12 @@ foreach ($p in $plans) {
                 # 残しているあいだに更新されたときも書き換えない
                 Assert-FileUnchanged $entry.Info.FullName $p.Stamp
             }
-            Save-ZipPackage -FilePath $entry.Info.FullName -Changes $p.Plan.Changes
-            if ($BackupDir) { Complete-BackupRecord $BackupDir $entry.Info.FullName }
+            if ($p.Plan.Changes.Count -gt 0) { Save-ZipPackage -FilePath $entry.Info.FullName -Changes $p.Plan.Changes }
+            if ($newPath) {
+                try { [System.IO.File]::Move($entry.Info.FullName, $newPath) }
+                catch { $moveError = '名前を変えられませんでした: {0}' -f $_.Exception.GetBaseException().Message; Write-Warning ('{0}: {1}' -f $entry.Relative, $moveError) }
+            }
+            if ($BackupDir) { if ($newPath -and -not $moveError) { Complete-BackupRecord $BackupDir $newPath -Renamed } else { Complete-BackupRecord $BackupDir $entry.Info.FullName } }
             $result = '置換'
         }
         catch {
@@ -2203,16 +2510,20 @@ foreach ($p in $plans) {
         }
     }
     if ($p.Plan.Sheets -and $p.Plan.Sheets.Count -gt 0 -and $IncludeName) {
-        if ($result -eq '置換') { $newSheets[$entry.Info.FullName] = $p.Plan.Sheets } elseif ($result -eq '失敗') { $notWritten.Add($entry.Relative) }
+        if ($result -eq '置換') { $newSheets[$(if ($newPath -and -not $moveError) { $newPath } else { $entry.Info.FullName })] = $p.Plan.Sheets } elseif ($result -eq '失敗') { $notWritten.Add($entry.Relative) }
     }
     if ($result -eq '置換' -and @($p.Plan.Items | Where-Object { $_.Kind -eq 'リンク' }).Count -gt 0) { $linksWritten = $true }
+    if ($newPath -and ($result -eq '失敗' -or $moveError)) { $notMoved.Add($entry.Relative) }
     foreach ($it in $p.Plan.Items) {
         $r = & $newResult $entry $it $result $detail
+        if ($it.Kind -eq 'ファイル名' -and $moveError) { $r.Result = '失敗'; $r.Detail = $moveError; $r.Change = $moveError }
+        if ($result -eq '置換' -and $newPath -and -not $moveError) { $r.Path = $newPath }
         $results.Add($r)
     }
 }
 
 if ($notWritten.Count -gt 0 -and $linksWritten) { Write-Warning ('ほかのブックからのリンクは新しいシート名に直しましたが、次のブックのシート名は変えられませんでした。ブックを閉じてから、もう一度実行してください: {0}' -f (Join-FileName $notWritten)) }
+if ($notMoved.Count -gt 0 -and $linksWritten) { Write-Warning ('ほかのファイルのリンクは新しいファイル名に直しましたが、次のファイルの名前は変えられませんでした。ファイルを閉じてから、もう一度実行してください: {0}' -f (Join-FileName $notMoved)) }
 
 $results
 
@@ -2220,7 +2531,7 @@ if ($OutXlsx) {
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($r in $results) {
         $row = @{ Values = @($r.File, $r.Location, $r.Kind, $r.Result, $r.Before, $r.After, $r.Detail) }
-        if ($r.Sheet) {
+        if ($r.Sheet -or $r.Kind -eq 'ファイル名') {
             $loc = ''
             $sheet = $r.Sheet
             if ($newSheets.ContainsKey($r.Path) -and $newSheets[$r.Path].ContainsKey($sheet)) { $sheet = $newSheets[$r.Path][$sheet] }
@@ -2310,6 +2621,15 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #     シート名にできない名前（31 文字を超える・使えない文字が入る・ほかのシートと同じになる）と、構成を保護したブックのシート名は変えずに知らせます。
 #     INDIRECT などでシート名を文字から組み立てる数式と、マクロの中の名前は直せないので、あれば知らせます。
 #     付けないときは、置換する文字のあるシート名・名前の定義を知らせます。
+#
+# .PARAMETER IncludeFileName
+#     ファイルの名前（拡張子を除く）も置換します。一緒に指定したファイルの中の、そのファイルへのリンク（ハイパーリンク・図形のリンク・
+#     ほかのブックへの参照・HYPERLINK や INDIRECT の数式・Word のフィールド）も直します。前に名前を変えたファイルへの、古い名前のままのリンクも直します。
+#     SharePoint・Teams・メールなどに貼ったリンクと、指定していないファイルからのリンクは直せないので、切れることがあります。
+#     使えない文字が入る・同じ名前のファイルがある・読み取り専用のファイルなどは、名前を変えずに知らせます。フォルダの名前と、
+#     中の文字を置換しないファイル（.xls・PowerPoint・PDF など）の名前は変えません。
+#     -BackupDir を付けておくと、Restore-ExcelBackup.ps1 で中身と一緒に名前も戻せます。
+#     付けないときは、置換する文字のあるファイルの名前を知らせます。
 #
 # .PARAMETER NoRecurse
 #     フォルダを指定したとき、サブフォルダを見ません。

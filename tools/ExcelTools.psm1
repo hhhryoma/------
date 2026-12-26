@@ -2035,6 +2035,7 @@ $script:OutputMarkerName = 'ExcelTools'
 $script:BackupMarkerName = '書き換える前のファイル.txt'
 # そのフォルダに置く、残したファイルの元の場所の記録（Restore-ExcelBackup.ps1 が読む）
 $script:BackupRecordName = '元の場所.csv'
+$script:BackupRecordHeader = '残したファイル,元の場所,ツール,残した日時,書き換えた後の中身,変えた後の名前'
 # 差し込み欄（{{テーブルID}} など。New-DesignDocument.ps1 の雛形）
 $script:PlaceholderPattern = '\{\{[^{}]*\}\}'
 
@@ -2142,24 +2143,33 @@ function Save-BackupFile {
 
 function Add-BackupRecord {
     #     残したファイル（BackupDir からの相対パス）と元の場所を、記録の CSV に 1 行足す。
-    #     最後の列「書き換えた後の中身」は空けておき、書き換えが終わってから Complete-BackupRecord で足す
+    #     残りの列「書き換えた後の中身」「変えた後の名前」は空けておき、書き換えが終わってから Complete-BackupRecord で足す
     #     （途中で止まった・失敗したときは空のまま残り、どのファイルがそうなったかが分かる）
     param([string] $BackupDir, [string] $Relative, [string] $FilePath, [string] $Tool)
     $record = Join-Path $BackupDir $script:BackupRecordName
     $values = @($Relative, $FilePath, $Tool, (Get-Date).ToString('yyyy/MM/dd HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture))
     $line = (@($values | ForEach-Object { '"{0}"' -f $_.Replace('"', '""') }) -join ',') + ','
-    if (-not (Test-Path -LiteralPath $record)) { $line = "残したファイル,元の場所,ツール,残した日時,書き換えた後の中身`r`n" + $line }
+    if (-not (Test-Path -LiteralPath $record)) { $line = $script:BackupRecordHeader + "`r`n" + $line }
     elseif (-not (Test-EndsWithNewLine $record)) { $line = "`r`n" + $line }
     [System.IO.File]::AppendAllText($record, $line, (New-Object System.Text.UTF8Encoding($true)))
 }
 
 function Complete-BackupRecord {
-    #     Save-BackupFile で残したファイルを書き換え終わったら呼ぶ。書き換えた後の中身（Get-FileFingerprint）を、記録の最後の行に足す
-    param([string] $BackupDir, [string] $FilePath)
+    #     Save-BackupFile で残したファイルを書き換え終わったら呼ぶ。書き換えた後の中身（Get-FileFingerprint）を、記録の最後の行に足す。
+    #     ファイルの名前も変えたときは -Renamed を付けて、FilePath に変えた後のパスを渡す（Restore-ExcelBackup.ps1 が、今の場所と元の名前を知るため）
+    param([string] $BackupDir, [string] $FilePath, [switch] $Renamed)
     $record = Join-Path $BackupDir $script:BackupRecordName
     try {
         if (Test-EndsWithNewLine $record) { return }
-        [System.IO.File]::AppendAllText($record, ('"{0}"' -f (Get-FileFingerprint $FilePath)) + "`r`n", (New-Object System.Text.UTF8Encoding($true)))
+        $line = '"{0}"' -f (Get-FileFingerprint $FilePath)
+        if ($Renamed) {
+            $line += ',"{0}"' -f [System.IO.Path]::GetFileName($FilePath).Replace('"', '""')
+            # 前の版のツールが作った記録には、この列が無い
+            $all = [System.IO.File]::ReadAllText($record)
+            $first = ($all -split "`r?`n", 2)[0]
+            if ($first -notlike '*変えた後の名前*') { [System.IO.File]::WriteAllText($record, $script:BackupRecordHeader + $all.Substring($first.Length), (New-Object System.Text.UTF8Encoding($true))) }
+        }
+        [System.IO.File]::AppendAllText($record, $line + "`r`n", (New-Object System.Text.UTF8Encoding($true)))
     }
     catch { Write-Verbose ('書き換えた後の中身を記録できませんでした: {0}' -f $_.Exception.Message) }
 }
