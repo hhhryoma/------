@@ -575,3 +575,21 @@ Test-Case 'Replace-Excel: Get-Help でヘルプが表示される' {
     Assert-Match $h.Synopsis '置換'
     Assert-True (@($h.parameters.parameter | Where-Object { $_.name -notin @('WhatIf', 'Confirm') -and -not $_.description }).Count -eq 0) '説明のないパラメーター'
 }
+
+Test-Case 'Replace-Excel: Word の文書は置換していないことを、名前と一緒に知らせる（検索では見つかるので、直し漏れになる）' {
+    $dir = New-TestDir
+    Copy-Item -LiteralPath (Join-Path $script:Fixtures 'deliverable/bad.xlsx') -Destination (Join-Path $dir '設計書.xlsx')
+    foreach ($n in '運用手順.docx', '下/マクロ付き.docm', '~$運用手順.docx') { New-WordDoc (Join-Path $dir $n) @('受注管理') }
+    $tool = Join-Path $script:ToolsDir 'Replace-Excel.ps1'
+    $warn = { param($p) @(& $tool 'どこにも無い文字' 'x' $p -WhatIf 6>$null 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { ConvertTo-Slash ([string]$_) } | Where-Object { $_ -match 'Word' }) }
+    $said = @(& $warn $dir)
+    Assert-Equal 1 $said.Count
+    Assert-Match $said[0] '2 件あります: 運用手順\.docx、下/マクロ付き\.docm。|2 件あります: 下/マクロ付き\.docm、運用手順\.docx。'
+    Assert-Match (@(& $warn (Join-Path $dir '運用手順.docx')) -join '') '1 件あります: 運用手順\.docx。' 'Word だけを指定したとき'
+    Assert-Equal 0 @(& $warn (Join-Path $dir '設計書.xlsx')).Count '無ければ何も言わない'
+
+    # 多いときは 10 件と残りの件数
+    $many = New-TestDir
+    foreach ($i in 1..12) { New-WordDoc (Join-Path $many ('手順{0:00}.docx' -f $i)) @('x') }
+    Assert-Match (@(& $warn $many) -join '') '12 件あります: 手順01\.docx、.*手順10\.docx ほか 2 件。'
+}

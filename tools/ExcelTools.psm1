@@ -3424,10 +3424,16 @@ function Write-OldFormatNotice {
     #     $Files: フルパス → 表示する名前、$Undone: 「置換していない」のように、していないこと
     param([hashtable] $Files, [string] $Undone)
     if ($Files.Count -eq 0) { return }
-    $names = @($Files.Values | Sort-Object)
-    $list = @($names | Select-Object -First 10) -join '、'
-    if ($names.Count -gt 10) { $list += ' ほか {0} 件' -f ($names.Count - 10) }
-    Write-Warning ('古い形式（.xls・.xlsb）は扱えないため、{0}ファイルが {1} 件あります: {2}。Excel で .xlsx に保存し直すと扱えます' -f $Undone, $names.Count, $list)
+    Write-Warning ('古い形式（.xls・.xlsb）は扱えないため、{0}ファイルが {1} 件あります: {2}。Excel で .xlsx に保存し直すと扱えます' -f $Undone, $Files.Count, (Join-FileName $Files.Values))
+}
+
+function Join-FileName {
+    #     ファイル名の並びを、知らせる文の中に書く形にする（多いときは 10 件と残りの件数）
+    param($Names)
+    $sorted = @($Names | Sort-Object)
+    $list = @($sorted | Select-Object -First 10) -join '、'
+    if ($sorted.Count -gt 10) { $list += ' ほか {0} 件' -f ($sorted.Count - 10) }
+    return $list
 }
 function Get-PathItem {
     #     引数のパスのファイル・フォルダ。その名前のものがあればそれ（「設計書[旧].xlsx」のように [ ] を含む名前のため）、
