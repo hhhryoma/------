@@ -4987,6 +4987,12 @@ function Read-ZoneTable {
 # ---------------------------------------------------------------- Word（.docx / .docm）の本文（Search-Excel・Test-ExcelDeliverable）
 
 
+function Test-WordPath {
+    #     Word の文書（.docx / .docm）か
+    param([string] $FilePath)
+    return @('.docx', '.docm') -contains [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
+}
+
 function New-WordNamespaceManager {
     #     Word の XML を XPath で読むための名前空間（w・mc）
     param($Doc)
@@ -4997,10 +5003,14 @@ function New-WordNamespaceManager {
 }
 
 function Get-WordParts {
-    #     本文・ヘッダー・フッター・脚注・文末脚注の XML（Name・Part・Doc）。本文が無ければ例外
-    param($Package)
-    $doc = Read-PartXml -Package $Package -PartName 'word/document.xml'
+    #     本文・ヘッダー・フッター・脚注・文末脚注の XML（Name・Part・Doc）。本文が無ければ例外。ForEdit: 書き換えるために、空白も含めてそのまま読む
+    param($Package, [switch] $ForEdit)
+    $read = 'Read-PartXml'
+    if ($ForEdit) { $read = 'Read-PartXmlForEdit' }
+    $doc = & $read -Package $Package -PartName 'word/document.xml'
     if ($null -eq $doc) { throw 'Word の文書ではありません（word/document.xml が見つかりません）' }
+    # 文字の要素の名前空間が違うので、そのまま読むと「1 つも見つからない」になる
+    if ($doc.DocumentElement.NamespaceURI -ne 'http://schemas.openxmlformats.org/wordprocessingml/2006/main') { throw 'Strict Open XML 形式の文書は読めません。Word で、ふつうの .docx に保存し直してください' }
     $parts = New-Object System.Collections.Generic.List[object]
     $parts.Add([pscustomobject]@{ Name = '本文'; Part = 'word/document.xml'; Doc = $doc })
     foreach ($e in @($Package.Entries.Keys | Sort-Object)) {
@@ -5010,25 +5020,37 @@ function Get-WordParts {
         elseif ($e -eq 'word/footnotes.xml') { $name = '脚注' }
         elseif ($e -eq 'word/endnotes.xml') { $name = '文末脚注' }
         if (-not $name) { continue }
-        $d = Read-PartXml -Package $Package -PartName $e
+        $d = & $read -Package $Package -PartName $e
         if ($d) { $parts.Add([pscustomobject]@{ Name = $name; Part = $e; Doc = $d }) }
     }
     return , $parts
 }
 
-function Get-WordParagraphText {
-    #     段落（w:p）の文字。テキストボックス（w:txbxContent）の中と、互換用の写し（mc:Fallback）・段落の書式（タブ位置）は含めない。
+function Get-WordTextNodes {
+    #     段落（w:p）の文字になる要素（w:t・w:tab・w:br・w:cr）を、並び順に返す。
+    #     テキストボックス（w:txbxContent）の中と、互換用の写し（mc:Fallback）・段落の書式（タブ位置）は含めない。
     #     削除した変更履歴の文字（w:delText）と、移動した変更履歴の移動元（w:moveFrom。移動先 w:moveTo に同じ文字がある）、
     #     ルビ（ふりがな。w:rt）の文字は含めない（ルビを振った文字 w:rubyBase は含める）。
-    #     Notes（「footnoteReference/番号」→ 印）を渡すと、脚注の付いているところに [^印] を入れる
-    param($Paragraph, $Nsm, [hashtable] $Notes)
-    $depth = $Paragraph.SelectNodes('ancestor::w:txbxContent', $Nsm).Count
-    $fallback = $Paragraph.SelectNodes('ancestor::mc:Fallback', $Nsm).Count
+    #     Notes: 脚注の印（w:footnoteReference・w:endnoteReference）も返す
+    param($Paragraph, $Nsm, [switch] $Notes)
     $names = 'self::w:t or self::w:tab or self::w:br or self::w:cr'
     if ($Notes) { $names += ' or ((self::w:footnoteReference or self::w:endnoteReference) and not(ancestor::w:del))' }
-    $xpath = './/*[({2}) and not(ancestor::w:pPr) and not(ancestor::w:moveFrom) and not(ancestor::w:rt) and count(ancestor::w:txbxContent) = {0} and count(ancestor::mc:Fallback) = {1}]' -f $depth, $fallback, $names
+    $where = '(' + $names + ') and not(ancestor::w:pPr) and not(ancestor::w:moveFrom) and not(ancestor::w:rt)'
+    # ほとんどの段落は、中にテキストボックスも互換用の写しも無い（段落の数だけ呼ばれるので、数えるのを省く）
+    if ($null -ne $Paragraph.SelectSingleNode('.//w:txbxContent | .//mc:Fallback', $Nsm)) {
+        $depth = $Paragraph.SelectNodes('ancestor::w:txbxContent', $Nsm).Count
+        $fallback = $Paragraph.SelectNodes('ancestor::mc:Fallback', $Nsm).Count
+        $where += ' and count(ancestor::w:txbxContent) = {0} and count(ancestor::mc:Fallback) = {1}' -f $depth, $fallback
+    }
+    return , $Paragraph.SelectNodes(('.//*[' + $where + ']'), $Nsm)
+}
+
+function Get-WordParagraphText {
+    #     段落（w:p）の文字（どの文字を含めるかは Get-WordTextNodes）。
+    #     Notes（「footnoteReference/番号」→ 印）を渡すと、脚注の付いているところに [^印] を入れる
+    param($Paragraph, $Nsm, [hashtable] $Notes)
     $sb = New-Object System.Text.StringBuilder
-    foreach ($n in $Paragraph.SelectNodes($xpath, $Nsm)) {
+    foreach ($n in (Get-WordTextNodes $Paragraph $Nsm -Notes:($null -ne $Notes))) {
         if ($n.LocalName -eq 't') { [void]$sb.Append($n.InnerText) }
         elseif ($n.LocalName -eq 'tab') { [void]$sb.Append("`t") }
         elseif ($n.LocalName -like '*Reference') { [void]$sb.Append('[^' + $Notes[('{0}/{1}' -f $n.LocalName, $n.GetAttribute('id', $n.NamespaceURI))] + ']') }
@@ -5041,7 +5063,8 @@ function Get-WordBlocks {
     #     本文・ヘッダーなどの段落と表の行を、文書の順に場所付きで返す（内容コントロール w:sdt の中も。脚注は区切り線などを除く）。
     #     表の行は、表の中の内容コントロール（繰り返しセクションなど。入れ子のものも）の中の行も数える。セルの中の表の行は、そのセルの文字として読む。
     #     Cell は「段落 n」（表の外の段落を上から数えた番号。空の段落も数える）と「表 n の m 行目」。どのツールでも同じ場所を指す。
-    #     Text は段落の文字、表の行はセルの文字を「 | 」でつないだもの（1 行）。Cells はセルごとの文字（セルの中の段落は改行でつなぐ）、Node は w:p・w:tr
+    #     Text は段落の文字、表の行はセルの文字を「 | 」でつないだもの（1 行）。Cells はセルごとの文字（セルの中の段落は改行でつなぐ）、Node は w:p・w:tr、
+    #     Paragraphs は Cells と同じ並びの、セルごとの段落（w:p）の配列
     param($Doc, $Nsm)
     $wordNs = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
     $root = $Doc.DocumentElement
@@ -5064,7 +5087,7 @@ function Get-WordBlocks {
         elseif ($node.LocalName -eq 'p') {
             $paragraphNo++
             $text = Get-WordParagraphText $node $Nsm
-            [pscustomobject]@{ Kind = '段落'; Cell = ('段落 {0}' -f $paragraphNo); Text = $text; Cells = @($text); Node = $node }
+            [pscustomobject]@{ Kind = '段落'; Cell = ('段落 {0}' -f $paragraphNo); Text = $text; Cells = @($text); Node = $node; Paragraphs = @(, @($node)) }
         }
         elseif ($node.LocalName -eq 'tbl') {
             $tableNo++; $rowNo = 0
@@ -5072,12 +5095,11 @@ function Get-WordBlocks {
             $tableDepth = $node.SelectNodes('ancestor-or-self::w:tbl', $Nsm).Count
             foreach ($tr in $node.SelectNodes(('.//w:tr[count(ancestor::w:tbl) = {0}]' -f $tableDepth), $Nsm)) {
                 $rowNo++
-                $cells = @(foreach ($tc in $tr.SelectNodes('w:tc | w:sdt/w:sdtContent/w:tc', $Nsm)) {
-                        # セルの中のテキストボックスは Get-WordTextBoxes で別に読む
-                        (@(foreach ($p in $tc.SelectNodes('.//w:p[not(ancestor::w:txbxContent) and not(ancestor::mc:Fallback)]', $Nsm)) { Get-WordParagraphText $p $Nsm }) | Where-Object { $_ }) -join "`n"
-                    })
+                # セルの中のテキストボックスは Get-WordTextBoxes で別に読む
+                $paragraphs = @(foreach ($tc in $tr.SelectNodes('w:tc | w:sdt/w:sdtContent/w:tc', $Nsm)) { , @($tc.SelectNodes('.//w:p[not(ancestor::w:txbxContent) and not(ancestor::mc:Fallback)]', $Nsm)) })
+                $cells = @(foreach ($list in $paragraphs) { (@(foreach ($p in $list) { Get-WordParagraphText $p $Nsm }) | Where-Object { $_ }) -join "`n" })
                 $text = (@($cells | ForEach-Object { $_ -replace '\s*\n\s*', ' ' })) -join ' | '
-                [pscustomobject]@{ Kind = '表'; Cell = ('表 {0} の {1} 行目' -f $tableNo, $rowNo); Text = $text; Cells = $cells; Node = $tr }
+                [pscustomobject]@{ Kind = '表'; Cell = ('表 {0} の {1} 行目' -f $tableNo, $rowNo); Text = $text; Cells = $cells; Node = $tr; Paragraphs = $paragraphs }
             }
         }
     }
@@ -5086,19 +5108,25 @@ function Get-WordBlocks {
 function Get-WordTextBoxText {
     #     テキストボックス（w:txbxContent）の中の段落の文字を改行でつなぐ（中にある別のテキストボックスの文字は含めない）
     param($Box, $Nsm)
+    return (@(foreach ($p in (Get-WordTextBoxParagraphs $Box $Nsm)) { Get-WordParagraphText $p $Nsm }) | Where-Object { $_ }) -join "`n"
+}
+
+function Get-WordTextBoxParagraphs {
+    #     テキストボックス（w:txbxContent）の中の段落（中にある別のテキストボックスの段落は含めない）
+    param($Box, $Nsm)
     $depth = $Box.SelectNodes('ancestor-or-self::w:txbxContent', $Nsm).Count
     $fallback = $Box.SelectNodes('ancestor::mc:Fallback', $Nsm).Count
     $xpath = './/w:p[count(ancestor::w:txbxContent) = {0} and count(ancestor::mc:Fallback) = {1}]' -f $depth, $fallback
-    return (@(foreach ($p in $Box.SelectNodes($xpath, $Nsm)) { Get-WordParagraphText $p $Nsm }) | Where-Object { $_ }) -join "`n"
+    return , $Box.SelectNodes($xpath, $Nsm)
 }
 
 function Get-WordTextBoxes {
-    #     テキストボックスの文字（互換用の写し mc:Fallback は除く）。Name は「テキストボックス n」
+    #     テキストボックスの文字（互換用の写し mc:Fallback は除く）。Name は「テキストボックス n」、Node は w:txbxContent
     param($Doc, $Nsm)
     $n = 0
     foreach ($box in $Doc.SelectNodes('//w:txbxContent[not(ancestor::mc:Fallback)]', $Nsm)) {
         $n++
-        [pscustomobject]@{ Name = ('テキストボックス {0}' -f $n); Text = (Get-WordTextBoxText $box $Nsm) }
+        [pscustomobject]@{ Name = ('テキストボックス {0}' -f $n); Text = (Get-WordTextBoxText $box $Nsm); Node = $box }
     }
 }
 
