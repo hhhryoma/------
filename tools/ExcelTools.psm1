@@ -5033,12 +5033,16 @@ function Get-WordTextNodes {
     #     ルビ（ふりがな。w:rt）の文字は含めない（ルビを振った文字 w:rubyBase は含める）。
     #     Notes: 脚注の印（w:footnoteReference・w:endnoteReference）も返す
     param($Paragraph, $Nsm, [switch] $Notes)
-    $depth = $Paragraph.SelectNodes('ancestor::w:txbxContent', $Nsm).Count
-    $fallback = $Paragraph.SelectNodes('ancestor::mc:Fallback', $Nsm).Count
     $names = 'self::w:t or self::w:tab or self::w:br or self::w:cr'
     if ($Notes) { $names += ' or ((self::w:footnoteReference or self::w:endnoteReference) and not(ancestor::w:del))' }
-    $xpath = './/*[({2}) and not(ancestor::w:pPr) and not(ancestor::w:moveFrom) and not(ancestor::w:rt) and count(ancestor::w:txbxContent) = {0} and count(ancestor::mc:Fallback) = {1}]' -f $depth, $fallback, $names
-    return , $Paragraph.SelectNodes($xpath, $Nsm)
+    $where = '(' + $names + ') and not(ancestor::w:pPr) and not(ancestor::w:moveFrom) and not(ancestor::w:rt)'
+    # ほとんどの段落は、中にテキストボックスも互換用の写しも無い（段落の数だけ呼ばれるので、数えるのを省く）
+    if ($null -ne $Paragraph.SelectSingleNode('.//w:txbxContent | .//mc:Fallback', $Nsm)) {
+        $depth = $Paragraph.SelectNodes('ancestor::w:txbxContent', $Nsm).Count
+        $fallback = $Paragraph.SelectNodes('ancestor::mc:Fallback', $Nsm).Count
+        $where += ' and count(ancestor::w:txbxContent) = {0} and count(ancestor::mc:Fallback) = {1}' -f $depth, $fallback
+    }
+    return , $Paragraph.SelectNodes(('.//*[' + $where + ']'), $Nsm)
 }
 
 function Get-WordParagraphText {
