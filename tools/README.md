@@ -659,7 +659,7 @@ Word は不要です。Search-Excel の `-IncludeWord` で見つかる文字を�
 ## Test-ExcelTerms.ps1
 
 複数の Excel ファイルの**表記ゆれ**を見つけます。見つけた揺れは、置換リストにして `Replace-Excel.ps1` でまとめて直せます。Excel は不要です。
-`-IncludeWord` を付けると Word の文書（.docx / .docm）も一緒に調べます（「送る」の表記ゆれは Word も調べます）。Word の揺れは、`Replace-Excel.ps1` に `-IncludeWord` を付けると一緒に直せます。
+`-IncludeWord` を付けると Word の文書（.docx / .docm）も一緒に調べます（「送る」の表記ゆれは Word も調べます）。Word の揺れは、`Replace-Excel.ps1` に `-IncludeWord` を付けると一緒に直せます。フォルダの中に、調べない Word・PowerPoint・PDF などがあれば、名前を最後に知らせます。
 
 ![揺れている語と、多いほうの書き方の一覧](gui/images/test-excelterms.png)
 
@@ -914,6 +914,7 @@ Word の設計書・仕様書も、Word を使わずにチェックします（�
 ### 既知の制約
 
 - xls / xlsb は中身を読めないためチェックしません（xlsx に保存し直してください）
+- フォルダの中の PowerPoint・PDF・Visio などもチェックしません。あれば、チェックしていないファイルとして名前を最後に知らせます（同じフォルダに元の Excel・Word がある PDF は、元のファイルを確かめるので知らせません）
 - 図形の中の文言は探しますが、画像の中の文字は読めません
 - 印刷の縦方向のページ数、改ページの位置はチェックしません
 - ファイルが多いときは、最大 4 つのファイルを同時にチェックします。結果の並びは、1 つずつチェックしたときと同じです（2MB より大きいファイルと、`-Fix` を付けたときは、1 つずつチェックします）
@@ -3253,7 +3254,7 @@ File        Location Level Detail
 
 ## Export-ExcelToMarkdown.ps1
 
-Excel と Word（設計書など）を **Markdown のテキスト**にします。Excel も Word も不要です。
+Excel と Word（設計書など）を **Markdown のテキスト**にします。Excel も Word も不要です。フォルダの中に、文字を読めない PowerPoint・PDF などがあれば、変換していないファイルとして名前を知らせます。
 
 ![文字だけのファイル。表は Markdown の表になる](gui/images/export-exceltomarkdown.png)
 
@@ -4340,6 +4341,8 @@ AI の下書きです。会議の前に、事実と合っているかを確か�
 .\Merge-Excel.ps1 -Path D:\設計書\画面一覧.xlsx, D:\設計書\テーブル定義書.xlsx -OutXlsx D:\まとめ.xlsx -SheetNameExclude '^(表紙|改訂履歴)$'   # ファイルを選び、表紙と改訂履歴は除く
 ```
 
+フォルダの中の Word・PowerPoint・PDF などはまとめず、名前を知らせます。
+
 ![3 つのブックの 5 シートが、目次の付いた 1 つのブックになる](gui/images/merge-excel.png)
 
 ### 残る元の情報
@@ -4406,7 +4409,7 @@ AI の下書きです。会議の前に、事実と合っているかを確か�
 
 ![2 人の課題一覧の行が、元ファイル・元シート・元の行の列が付いた 1 つの表になる](gui/images/join-exceltable.png)
 
-元ファイルの名前をクリックすると、元のファイルのその行を開きます。シートを書式・図形ごと 1 枚ずつ残してまとめるときは [Merge-Excel](#merge-excelps1) を使います。
+元ファイルの名前をクリックすると、元のファイルのその行を開きます。フォルダの中の Word・PowerPoint・PDF などは読まず、名前を知らせます。シートを書式・図形ごと 1 枚ずつ残してまとめるときは [Merge-Excel](#merge-excelps1) を使います。
 
 ### つなげる表の決まり方
 
@@ -4705,6 +4708,7 @@ powershell -ExecutionPolicy Bypass -File .\Export-ExcelToPdf.ps1 -Path D:\Docs
 
 ### 既知の制約・注意
 
+- フォルダの中の Word・PowerPoint などは PDF にしません。あれば、PDF にしていないファイルとして名前を最後に知らせます
 - **タスクスケジューラで「ユーザーがログオンしているかどうかに関わらず実行する」にすると失敗します。** Excel COM は対話的セッションを前提とするためです。回避する場合は `C:\Windows\System32\config\systemprofile\Desktop`（32bit Excel なら `SysWOW64` 側）を作成する必要がありますが、Microsoft 非推奨の構成です。定期実行するならログオンユーザーのタスクとして動かしてください
 - **プリンタードライバーが1つも無い環境では PageSetup 操作が失敗することがあります。** Microsoft Print to PDF を有効にしておくと安定します
 - 破損ファイル・非常に大きいブックで Excel が応答しなくなった場合、本スクリプトは待ち続けます。タイムアウトが必要なら1ファイルずつ別プロセス（`Start-Job` 等）で処理してください

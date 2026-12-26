@@ -76,6 +76,16 @@ if ($NoExcel) { $searchArgs['NoExcel'] = $true }
 if ($IncludeWord) { $searchArgs['IncludeWord'] = $true }
 $hits = @(& $searchScript @searchArgs 6>$null | Where-Object { -not ($OutXlsx -and [string]::Equals($_.Path, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) })
 $fileCount = @($hits | ForEach-Object { $_.Path } | Sort-Object -Unique).Count
+# フォルダの中の、調べない文書（Search-Excel.ps1 の知らせは表示していないので、ここで知らせる）
+$skippedFiles = @{}
+foreach ($p in $Path) {
+    foreach ($item in @(Get-PathItem $p | Where-Object { $_.PSIsContainer })) {
+        foreach ($f in (Get-FolderFile $item.FullName -NoRecurse:$NoRecurse 3>$null)) {
+            if ($IncludeWord -and @('.docx', '.docm', '.doc') -contains $f.Extension) { continue }
+            Add-SkippedFile $skippedFiles $f $f.FullName.Substring($item.FullName.TrimEnd('\', '/').Length).TrimStart('\', '/')
+        }
+    }
+}
 
 # 表記 → 出現箇所の一覧（用語集と自動の検出で別々に数える）。表記は大文字・小文字を区別する
 function New-OrdinalTable { return , (New-Object System.Collections.Hashtable([System.StringComparer]::Ordinal)) }
@@ -250,6 +260,7 @@ Write-Host ("{0} ファイルを調べました: 表記ゆれ {1} 種類（{2} �
 if ($OutCsv) { Write-Host "置換リストを保存しました: $OutCsv （確認・修正してから Replace-Excel.ps1 -ListPath で使えます）" }
 $wordFiles = @($sorted | ForEach-Object { $_.Occurrences } | Where-Object { Test-WordPath $_.Path } | ForEach-Object { $_.File } | Sort-Object -Unique)
 if ($wordFiles.Count -gt 0) { Write-Host ("Word の文書の揺れ（{0}）は、Replace-Excel.ps1 に -IncludeWord を付けると一緒に直せます" -f ($wordFiles -join '、')) }
+Write-SkippedNotice $skippedFiles '調べていない' $(if (@($skippedFiles.Values | Where-Object { $_.Kind -eq 'Word' }).Count -gt 0) { 'Word も調べるときは、-IncludeWord（画面では「Word の文書も調べる」）を付けてください' })
 if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 
 # .SYNOPSIS
