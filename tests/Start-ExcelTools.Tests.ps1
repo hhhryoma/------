@@ -541,6 +541,92 @@ Test-Case 'Start-ExcelTools: 入力を保存して次に読む（結果の保存
     Assert-Equal @('Check') @(Find-GuiTool $catalog '提出前' | ForEach-Object { $_.Id })
 }
 
+Test-Case 'Start-ExcelTools: 変わったことの一覧は番号・日付・処理が正しく、初めて使う人には知らせず、前に知らせたものより新しいものだけを知らせる' {
+    $dir = New-TestDir
+    $catalog = Get-GuiCatalog
+    $data = (Import-PowerShellDataFile -LiteralPath (Join-Path $script:ToolsDir 'gui/変わったこと.psd1')).Changes
+    $nos = @($data | ForEach-Object { $_.No })
+    Assert-Equal @($nos | Sort-Object -Unique -Descending) $nos '番号は重ならず、新しいものが上'
+    Assert-Equal @($data | ForEach-Object { $_.Date } | Sort-Object -Descending) @($data | ForEach-Object { $_.Date }) '日付も新しいものが上'
+    foreach ($c in $data) {
+        Assert-Match $c.Date '^20\d\d/(0[1-9]|1[0-2])/(0[1-9]|[12]\d|3[01])$' "No $($c.No)"
+        Assert-True ($c.Text.EndsWith('。') -and $c.Text.Length -le 90) "No $($c.No): 90 文字以内で「。」で終わる（$($c.Text.Length) 文字）"
+        Assert-True (-not $c.Tool -or @($catalog.Tools | Where-Object Id -eq $c.Tool).Count -eq 1) "No $($c.No): Tool は処理の Id"
+    }
+    $shipped = @(Get-GuiChanges $catalog)
+    Assert-Equal $data.Count $shipped.Count
+    Assert-Match (@($shipped | Where-Object No -eq 3)[0].Text) '^「文字を置き換える（置換）」: '
+
+    # 読めない・無いファイルでも、画面が開けなくならない。形の違う行は飛ばす
+    $path = Join-Path $dir '変わったこと.psd1'
+    Assert-Equal 0 @(Get-GuiChanges $catalog $path).Count '無い'
+    [System.IO.File]::WriteAllText($path, '@{ Changes = @(', (New-Object System.Text.UTF8Encoding($true)))
+    Assert-Equal 0 @(Get-GuiChanges $catalog $path).Count '壊れている'
+    [System.IO.File]::WriteAllText($path, "@{ Changes = @( @{ No = 9; Date = '2027/01/02'; Text = 'う。' }; @{ No = 'x'; Text = 'だめ。' }; @{ No = 10; Date = '2027/01/02'; Tool = 'Search'; Text = 'え。' }; @{ No = 7; Date = '2027/01/01'; Text = 'あ。' }; @{ No = 8; Date = '2027/01/01'; Tool = 'なし'; Text = 'い。' } ) }", (New-Object System.Text.UTF8Encoding($true)))
+    $changes = @(Get-GuiChanges $catalog $path)
+    Assert-Equal @(10, 9, 8, 7) @($changes | ForEach-Object { $_.No })
+    $new = { param($Seen) @(Select-GuiNewChanges $changes $Seen | ForEach-Object { $_.No }) }
+    Assert-Equal 0 (& $new $null).Count '初めて使う人'
+    Assert-Equal @(10, 9, 8, 7) (& $new 0) '番号を覚える前の版から新しくなった人'
+    Assert-Equal @(10, 9) (& $new 8)
+    Assert-Equal 0 (& $new 10).Count '見たあと'
+    Assert-Equal 0 (& $new 99).Count
+    Assert-Equal "・「文字を探す（検索）」: え。`n・う。`n・い。`nほか 1 件は、左下の「変わったこと」で見られます。" (Format-GuiNews $changes)
+    Assert-Equal "・い。" (Format-GuiNews $changes[2])
+    Assert-Equal "2027/01/02`n・「文字を探す（検索）」: え。`n・う。`n`n2027/01/01`n・い。`n・あ。" (Format-GuiChanges $changes)
+
+    # 知らせた番号は設定に残る
+    $file = Join-Path $dir '画面の設定.json'
+    $settings = Read-GuiSettings $file
+    Assert-Equal $null $settings.SeenChange '初めて使うとき'
+    $settings.SeenChange = 8
+    Save-GuiSettings $settings $file
+    Assert-Equal 8 (Read-GuiSettings $file).SeenChange
+    [System.IO.File]::WriteAllText($file, '{ "LastTool": "Search" }')
+    Assert-Equal 0 (Read-GuiSettings $file).SeenChange '番号を覚える前の版で保存した設定'
+}
+
+Test-Case 'Start-ExcelTools: 新しい版で開くと、変わったことを画面の上に 1 回だけ出す。左下の「変わったこと」でいつでも見られる' -WindowsOnly {
+    $settings = Join-Path (New-TestDir) '画面の設定.json'
+    $latest = @(Get-GuiChanges (Get-GuiCatalog))[0].No
+    $open = {
+        param([scriptblock] $Check)
+        $form = New-GuiWindow -SettingsPath $settings -Tool 'Search' -Quiet
+        try { $form.Show(); [System.Windows.Forms.Application]::DoEvents(); & $Check $form (Get-GuiState); $form.Close() } finally { $form.Dispose() }
+    }
+    & $open { param($form, $s) Assert-True (-not $s.NewsShown) '初めて使うとき'; Assert-Equal '変わったこと' $s.ChangesLink.Text }
+    Assert-Equal $latest (Read-GuiSettings $settings).SeenChange
+
+    # 前の版で保存した設定（番号が無い）。窓をいちばん小さくしても、知らせの文が切れず、入力欄と重ならない
+    [System.IO.File]::WriteAllText($settings, '{ "LastTool": "Search" }')
+    & $open {
+        param($form, $s)
+        Assert-True $s.NewsShown '新しくなったとき'
+        Assert-Match $s.NewsText.Text '^・'
+        foreach ($size in $form.Size, $form.MinimumSize) {
+            $form.Size = $size
+            [System.Windows.Forms.Application]::DoEvents()
+            $need = [System.Windows.Forms.TextRenderer]::MeasureText($s.NewsText.Text, $s.NewsText.Font, (New-Object System.Drawing.Size($s.NewsText.Width, 0)), [System.Windows.Forms.TextFormatFlags]::WordBreak).Height
+            Assert-True ($s.NewsText.Height -ge $need -and $s.NewsText.Bottom -le $s.NewsBar.Height) ('知らせの文 {0} / 要る高さ {1} / 帯 {2}' -f $s.NewsText.Bounds, $need, $s.NewsBar.Bounds)
+            Assert-True ($s.NewsClose.Right -le $s.NewsBar.Width) '「閉じる」が切れない'
+            Assert-Equal $s.NewsBar.Bottom $s.Split.Top '一覧と入力欄は、知らせの下'
+            Assert-True ($s.FieldsHost.Height -ge 60) "入力欄の高さ $($s.FieldsHost.Height)"
+        }
+        $s.NewsClose.PerformClick()
+        [System.Windows.Forms.Application]::DoEvents()
+        Assert-True (-not $s.NewsBar.Visible -and $s.Split.Top -eq 0) '「閉じる」で消え、場所が戻る'
+        Assert-Equal 190 ([int]$s.Right.RowStyles[5].Height) '記録の欄の高さも戻る'
+        Assert-Match (Show-GuiChanges) '^20\d\d/\d\d/\d\d\n・'
+        $f = New-GuiChangesForm
+        try { Assert-Match $f.Controls[0].Text '変わったこと' } finally { $f.Dispose() }
+    }
+    & $open { param($form, $s) Assert-True (-not $s.NewsShown) '2 回目は出さない' }
+
+    # 最後に見たときより新しいものだけ
+    [System.IO.File]::WriteAllText($settings, ('{{ "LastTool": "Search", "SeenChange": {0} }}' -f ($latest - 1)))
+    & $open { param($form, $s) Assert-Equal 1 $s.News.Count; Assert-True $s.NewsShown; Invoke-GuiRun; Assert-True (-not $s.NewsShown -and -not $s.NewsBar.Visible) '「実行」を押すと消える' }
+}
+
 Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行すると、記録と結果が出る。入力の誤り・試しに実行・ドロップ・PowerShell の画面での実行' -WindowsOnly {
     $dir = New-TestDir
     $form = New-GuiWindow -SettingsPath (Join-Path $dir '画面の設定.json') -Tool 'Search' -Quiet

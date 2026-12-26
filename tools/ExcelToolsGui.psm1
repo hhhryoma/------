@@ -609,12 +609,15 @@ function Get-GuiSettingsPath {
 
 function Read-GuiSettings {
     #     保存した入力を読む。戻り値: Tools（処理の Id → 引数の名前 → 値）・LastTool・Recent（最近実行した処理の Id）・OpenResult・ShowAdvanced・
-    #     Window（画面の位置と大きさ「左,上,幅,高さ」。最大化なら末尾に「,max」）・Splitter（左の一覧の幅）
+    #     Window（画面の位置と大きさ「左,上,幅,高さ」。最大化なら末尾に「,max」）・Splitter（左の一覧の幅）・
+    #     SeenChange（知らせた「変わったこと」のいちばん大きい番号。初めて使うときは $null、番号を覚える前の版で保存したものなら 0）
     param([string] $Path = (Get-GuiSettingsPath))
-    $settings = [pscustomobject]@{ Tools = @{}; LastTool = ''; Recent = @(); OpenResult = $true; ShowAdvanced = $false; Window = ''; Splitter = 0 }
+    $settings = [pscustomobject]@{ Tools = @{}; LastTool = ''; Recent = @(); OpenResult = $true; ShowAdvanced = $false; Window = ''; Splitter = 0; SeenChange = $null }
     if (-not (Test-Path -LiteralPath $Path)) { return $settings }
     try { $json = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json }
     catch { return $settings }
+    $settings.SeenChange = 0
+    if ([string]$json.SeenChange -match '^\d{1,9}$') { $settings.SeenChange = [int]$json.SeenChange }
     if ($json.LastTool) { $settings.LastTool = [string]$json.LastTool }
     if ($json.Recent) { $settings.Recent = @($json.Recent | ForEach-Object { [string]$_ } | Where-Object { $_ }) }
     if ($json.Window -and [string]$json.Window -match '^-?\d+,-?\d+,\d+,\d+(,max)?$') { $settings.Window = [string]$json.Window }
@@ -648,7 +651,7 @@ function Save-GuiSettings {
         }
         $tools[$id] = $values
     }
-    $json = [ordered]@{ LastTool = $Settings.LastTool; Recent = @($Settings.Recent); Window = [string]$Settings.Window; Splitter = [int]$Settings.Splitter; OpenResult = [bool]$Settings.OpenResult; ShowAdvanced = [bool]$Settings.ShowAdvanced; Tools = $tools } | ConvertTo-Json -Depth 6
+    $json = [ordered]@{ LastTool = $Settings.LastTool; Recent = @($Settings.Recent); Window = [string]$Settings.Window; Splitter = [int]$Settings.Splitter; OpenResult = [bool]$Settings.OpenResult; ShowAdvanced = [bool]$Settings.ShowAdvanced; SeenChange = [int]$Settings.SeenChange; Tools = $tools } | ConvertTo-Json -Depth 6
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
     [System.IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
@@ -670,6 +673,55 @@ function Get-GuiValuesToSave {
         $keep[$f.Name] = $v
     }
     return $keep
+}
+
+# ---------------------------------------------------------------- 変わったことの知らせ（ツールが新しくなったとき、1 回だけ）
+
+
+function Get-GuiChanges {
+    #     変わったこと（gui\変わったこと.psd1）を新しい順に読む。戻り値: No・Date・Text（処理の名前を前に付けた文）。
+    #     知らせのために画面が開けなくならないよう、ファイルが無い・読めないときは何も返さない
+    param($Catalog, [string] $Path = (Join-Path (Join-Path $PSScriptRoot 'gui') '変わったこと.psd1'))
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    try { $data = Import-PowerShellDataFile -LiteralPath $Path -ErrorAction Stop } catch { return }
+    foreach ($c in @($data.Changes | Where-Object { $_ -and $_.No -is [int] -and $_.Text } | Sort-Object { $_.No } -Descending)) {
+        $text = [string]$c.Text
+        $entry = @($Catalog.Tools | Where-Object { $c.Tool -and $_.Id -eq $c.Tool })[0]
+        if ($entry) { $text = '「{0}」: {1}' -f $entry.Label, $text }
+        [pscustomobject]@{ No = $c.No; Date = [string]$c.Date; Text = $text }
+    }
+}
+
+function Select-GuiNewChanges {
+    #     まだ知らせていない変わったこと。Seen は Read-GuiSettings の SeenChange（$null なら初めて使う人なので、知らせない）
+    param($Changes, $Seen)
+    if ($null -eq $Seen) { return }
+    $Changes | Where-Object { $_ -and $_.No -gt $Seen }
+}
+
+function Format-GuiNews {
+    #     画面の上に出す、まだ知らせていない変わったことの文（Max 件まで。残りは件数だけ）
+    param($Changes, [int] $Max = 3)
+    $all = @($Changes)
+    $lines = @($all | Select-Object -First $Max | ForEach-Object { '・' + $_.Text })
+    if ($all.Count -gt $Max) { $lines += 'ほか {0} 件は、左下の「変わったこと」で見られます。' -f ($all.Count - $Max) }
+    return ($lines -join "`n")
+}
+
+function Format-GuiChanges {
+    #     変わったことの一覧（日付ごと）
+    param($Changes)
+    $out = New-Object System.Collections.Generic.List[string]
+    $date = $null
+    foreach ($c in @($Changes)) {
+        if ($c.Date -ne $date) {
+            if ($out.Count -gt 0) { $out.Add('') }
+            $out.Add($c.Date)
+            $date = $c.Date
+        }
+        $out.Add('・' + $c.Text)
+    }
+    return ($out -join "`n")
 }
 
 # ---------------------------------------------------------------- 問い合わせ用の内容（「問い合わせ用にコピー」）
@@ -804,6 +856,8 @@ function Format-GuiSupportText {
 #     画面の状態は $script:Gui に置く（イベントの処理はこのモジュールの中で動くので、$script: で同じものを見る）
 
 
+$script:GuiLogHeight = 190   # 記録の欄の高さ
+
 function New-GuiWindow {
     #     画面を作る（表示はしない。Start-ExcelTools.ps1 が表示する）。Path は最初のパスの欄に入れるファイル・フォルダ（「送る」から）、
     #     Tool は最初に選ぶ処理の Id。Quiet はテスト用（メッセージの画面を出さず、確認には QuietAnswer で答え、結果を開かない）
@@ -819,6 +873,8 @@ function New-GuiWindow {
         Quiet = [bool]$Quiet; QuietAnswer = $true; CanDrop = ([System.Threading.Thread]::CurrentThread.GetApartmentState() -eq [System.Threading.ApartmentState]::STA)
     }
     $script:Gui = $s
+    $s.Changes = @(Get-GuiChanges $s.Catalog)
+    $s.News = @(Select-GuiNewChanges $s.Changes $s.Settings.SeenChange)
     $font = [System.Drawing.SystemFonts]::MessageBoxFont
 
     $form = New-Object System.Windows.Forms.Form
@@ -843,10 +899,11 @@ function New-GuiWindow {
     $left = New-Object System.Windows.Forms.TableLayoutPanel
     $left.Dock = [System.Windows.Forms.DockStyle]::Fill
     $left.ColumnCount = 1
-    $left.RowCount = 3
+    $left.RowCount = 4
     [void]$left.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
     [void]$left.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
     [void]$left.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    [void]$left.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize)))
     $split.Panel1.Controls.Add($left)
     $findLabel = New-Object System.Windows.Forms.Label
     $findLabel.Text = 'やりたいことを探す（例: 差分・提出）'
@@ -866,6 +923,16 @@ function New-GuiWindow {
     $tree.Margin = New-Object System.Windows.Forms.Padding(6, 0, 6, 6)
     $left.Controls.Add($tree, 0, 2)
     $s.Tree = $tree
+    if ($s.Changes.Count -gt 0) {
+        $link = New-Object System.Windows.Forms.LinkLabel
+        $link.Text = '変わったこと'
+        $link.AutoSize = $true
+        $link.Margin = New-Object System.Windows.Forms.Padding(6, 0, 6, 8)
+        $s.ToolTip.SetToolTip($link, 'ツールの変わったことを、新しい順に見ます')
+        $link.Add_LinkClicked({ Invoke-GuiSafe { Show-GuiChanges } })
+        $left.Controls.Add($link, 0, 3)
+        $s.ChangesLink = $link
+    }
 
     # ---- 右: 選んだ処理の説明・入力欄・実行・記録
     $right = New-Object System.Windows.Forms.TableLayoutPanel
@@ -877,10 +944,11 @@ function New-GuiWindow {
     $right.Padding = New-Object System.Windows.Forms.Padding(8, 4, 8, 4)
     foreach ($style in @('AutoSize', 'AutoSize', 'Percent', 'AutoSize', 'AutoSize', 'Absolute', 'AutoSize')) {
         if ($style -eq 'Percent') { [void]$right.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Percent, 100))) }
-        elseif ($style -eq 'Absolute') { [void]$right.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, 190))) }
+        elseif ($style -eq 'Absolute') { [void]$right.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::Absolute, $script:GuiLogHeight))) }
         else { [void]$right.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::AutoSize))) }
     }
     $split.Panel2.Controls.Add($right)
+    $s.Right = $right
 
     $title = New-Object System.Windows.Forms.Label
     $title.AutoSize = $true
@@ -1002,6 +1070,10 @@ function New-GuiWindow {
         # ファイル・フォルダを画面のどこに落としても、空いているパスの欄に入れる
         foreach ($c in @($form, $host1, $table, $log, $tree)) { Enable-GuiDrop $c $null }
     }
+
+    if ($s.News.Count -gt 0) { Add-GuiNewsBar }
+    # 知らせるのは 1 回だけ（閉じるときに設定に残す）。前の版に戻して開いても、番号は小さくしない
+    if ($s.Changes.Count -gt 0) { $s.Settings.SeenChange = [Math]::Max([int]$s.Settings.SeenChange, $s.Changes[0].No) }
 
     Write-GuiLog $script:GuiHint 'Gray'
     Update-GuiTree ''
@@ -1658,6 +1730,7 @@ function Get-GuiRunArguments {
 function Invoke-GuiRun {
     #     「実行」: 入力を確かめ、確認してから、ツールを動かし始める
     $s = $script:Gui
+    Close-GuiNewsBar
     if ($s.Run -or -not $s.Entry) { return }
     $entry = $s.Entry
     $arguments = Get-GuiRunArguments
@@ -1994,6 +2067,85 @@ function Show-GuiToolHelp {
     $text = (Get-Help -Name $s.Entry.ToolPath -Full | Out-String -Width 120).Trim()
     if ($s.Quiet) { return $text }
     $f = New-GuiHelpForm $s.Entry $text -Image:$Image
+    try { [void]$f.ShowDialog($s.Form) } finally { $f.Dispose() }
+}
+
+function Add-GuiNewsBar {
+    #     画面のいちばん上に、まだ知らせていない変わったことを出す（「閉じる」か、ツールを実行すると消える）
+    $s = $script:Gui
+    $bar = New-Object System.Windows.Forms.TableLayoutPanel
+    $bar.Dock = [System.Windows.Forms.DockStyle]::Top
+    $bar.AutoSize = $true
+    $bar.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
+    $bar.BackColor = [System.Drawing.SystemColors]::Info
+    $bar.ForeColor = [System.Drawing.SystemColors]::InfoText
+    $bar.Padding = New-Object System.Windows.Forms.Padding(8, 6, 8, 6)
+    $bar.ColumnCount = 2
+    [void]$bar.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    [void]$bar.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+    $head = New-Object System.Windows.Forms.Label
+    $head.Text = 'ツールが新しくなりました'
+    $head.AutoSize = $true
+    $head.Font = New-Object System.Drawing.Font($s.Form.Font, [System.Drawing.FontStyle]::Bold)
+    $head.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 2)
+    $text = New-Object System.Windows.Forms.Label
+    $text.Text = Format-GuiNews $s.News
+    $text.AutoSize = $true
+    # 幅いっぱいに置き、入らなければ折り返す
+    $text.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $text.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 2)
+    $close = New-GuiButton '閉じる'
+    $close.BackColor = [System.Drawing.SystemColors]::Control
+    $close.ForeColor = [System.Drawing.SystemColors]::ControlText
+    $close.Add_Click({ Close-GuiNewsBar })
+    $bar.Controls.Add($head, 0, 0)
+    $bar.Controls.Add($close, 1, 0)
+    $bar.Controls.Add($text, 0, 1)
+    $bar.SetColumnSpan($text, 2)
+    # あとから足した部品のほうが先に場所を取るので、残りを一覧と入力欄が使う。
+    # 小さい窓で入力欄が無くならないよう、知らせの分は、まだ空の記録の欄を低くして空ける
+    $bar.Add_SizeChanged({ $script:Gui.Right.RowStyles[5].Height = [Math]::Max(50, $script:GuiLogHeight - $script:Gui.NewsBar.Height) })
+    $s.NewsBar = $bar
+    $s.Form.Controls.Add($bar)
+    $s.NewsText = $text
+    $s.NewsClose = $close
+    $s.NewsShown = $true
+}
+
+function Close-GuiNewsBar {
+    #     知らせを消し、記録の欄の高さを元に戻す
+    $s = $script:Gui
+    if (-not $s.NewsShown) { return }
+    $s.NewsShown = $false
+    $s.NewsBar.Visible = $false
+    $s.Right.RowStyles[5].Height = $script:GuiLogHeight
+}
+
+function New-GuiChangesForm {
+    #     変わったことの一覧の画面を作る（表示はしない）
+    $s = $script:Gui
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '変わったこと - Excel ツール'
+    $f.Font = $s.Form.Font
+    $f.Size = New-Object System.Drawing.Size(720, 480)
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $box = New-Object System.Windows.Forms.TextBox
+    $box.Multiline = $true
+    $box.ReadOnly = $true
+    $box.BackColor = [System.Drawing.SystemColors]::Window
+    $box.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+    $box.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $box.Text = (Format-GuiChanges $s.Changes) -replace '\r?\n', "`r`n"
+    $box.Select(0, 0)
+    $f.Controls.Add($box)
+    return $f
+}
+
+function Show-GuiChanges {
+    #     変わったことの一覧を別の画面で見せる
+    $s = $script:Gui
+    if ($s.Quiet) { return (Format-GuiChanges $s.Changes) }
+    $f = New-GuiChangesForm
     try { [void]$f.ShowDialog($s.Form) } finally { $f.Dispose() }
 }
 
