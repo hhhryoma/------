@@ -43,7 +43,8 @@ $ignoredLabels = '^(作成者|作成日|更新者|更新日|版数|最終更新�
 
 
 Write-Host '設計書の差分を取っています…'
-$compareArgs = @{ Old = $Old; New = $New }
+# 入力規則・ヘッダー・リンク先などの、設計書のブックの設定の変更は、テストに関係しない
+$compareArgs = @{ Old = $Old; New = $New; Ignore = '設定' }
 if ($NoRecurse) { $compareArgs['NoRecurse'] = $true }
 if ($NoExcel) { $compareArgs['NoExcel'] = $true }
 $diffs = @(& (Join-Path $PSScriptRoot 'Compare-Excel.ps1') @compareArgs 6>$null)
@@ -117,6 +118,8 @@ foreach ($d in $diffs) {
     $location = $(if ($deleted -and $d.OldLocation) { $d.OldLocation } else { $d.Location })
     if (-not $sheet) { $sheet = $d.Sheet }
     if ($sheet -match $ignoredSheets) { continue }
+    # Word のヘッダー・フッター（文書名・社外秘など）も関係しない
+    if (@('ヘッダー', 'フッター') -contains $sheet -and (Test-WordPath ([string]$d.Path + [string]$d.OldPath))) { continue }
     $newBook = $null; $oldBook = $null
     if ($d.Path) { $newBook = $newBooks[$d.Path] }
     if ($d.OldPath) { $oldBook = $oldBooks[$d.OldPath] }

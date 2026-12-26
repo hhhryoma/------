@@ -1834,7 +1834,7 @@ else {
             elseif ($pairs.ContainsKey($f.Path)) {
                 $oldPath = $pairs[$f.Path]
                 # 版数・更新日・改訂履歴だけの変更は、レビューしない
-                $diffs = @(& $compareScript -Old $oldPath -New $f.Path -Ignore 版情報 6>$null 3>$null | Where-Object { @('書式', '画像', 'ファイル', '改訂履歴') -notcontains $_.Kind })
+                $diffs = @(& $compareScript -Old $oldPath -New $f.Path -Ignore 版情報, 設定 6>$null 3>$null | Where-Object { @('書式', '画像', 'ファイル', '改訂履歴') -notcontains $_.Kind })
                 $diffState = '変更なし'
                 if ($diffs.Count -gt 0) {
                     $diffText = ConvertTo-DiffText -Cells (Get-ExcelCells -FilePath $f.Path) -Diffs $diffs

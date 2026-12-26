@@ -328,9 +328,10 @@ Test-Case 'Compare-Excel: -OutMarkedDir で、新のブックの写しの差分�
     $marked = Join-Path $outDir '項目定義.xlsx'
     Test-XlsxWellFormed $marked
 
-    # 中身は新のブックと同じで、差分一覧のシートが増えただけ
+    # 中身は新のブックと同じで、差分一覧のシートと、印のメッセージ（入力規則）が増えただけ
     $diffs = Invoke-Compare @{ Old = $newPath; New = $marked }
-    Assert-Equal @('項目定義.xlsx|差分一覧|シート|追加') (Get-DiffKeys $diffs)
+    Assert-Equal @('項目定義.xlsx|差分一覧|シート|追加') @(Get-DiffKeys $diffs | Where-Object { $_ -notlike '*|入力規則|追加' })
+    Assert-Match @($diffs | Where-Object Kind -eq '入力規則')[0].New '^すべての値 / 入力時'
 
     # 色: 変更は黄、追加した行は緑、変わっていないセルはそのまま
     Assert-Equal 'FFFFEB9C' (Get-XlsxCellFill $marked 'xl/worksheets/sheet1.xml' 'C3') '変更した値'
@@ -377,7 +378,7 @@ Test-Case 'Compare-Excel: -OutMarkedDir で、値を消したセルは空のセ�
 
     $outDir = Join-Path $dir 'marked'
     $diffs = Invoke-Compare @{ Old = (Join-Path $dir 'old.xlsx'); New = $newPath; OutMarkedDir = $outDir }
-    Assert-Equal @('new.xlsx|Data!B2|値|変更', 'new.xlsx|Data!C3|値|削除') (Get-DiffKeys $diffs)
+    Assert-Equal (@('new.xlsx|Data!B2:B3|入力規則|追加', 'new.xlsx|Data!B2|値|変更', 'new.xlsx|Data!C3|値|削除') | Sort-Object) (Get-DiffKeys $diffs)
     $marked = Join-Path $outDir 'new.xlsx'
     Test-XlsxWellFormed $marked
     $sheet = Read-ZipEntryText $marked 'xl/worksheets/sheet1.xml'
@@ -833,6 +834,155 @@ Test-Case 'Compare-Excel: Word（.docx）の段落と表の行を、行の挿入
     $data = [regex]::Match($html, 'var DATA = (\{.*?\});\r?\n').Groups[1].Value | ConvertFrom-Json
     $sheet = $data.files[0].sheets[0]
     Assert-Equal '本文|1|480' ('{0}|{1}|{2}' -f $sheet.name, $sheet.new.wrap, $sheet.new.w.'1') '段落の列は読める幅で、折り返して表示する'
+}
+
+function New-SettingsBook {
+    #     設定（入力規則・ヘッダーとフッター・リンク先・結合・名前の定義など）のあるブック。Insert: 項目を 1 行挿入し、範囲も一緒に動かす。
+    #     Sheet: 一覧のシートの名前、Changed: 設定だけを変える
+    param([string] $Path, [int] $Insert = 0, [string] $Sheet = '一覧', [switch] $Changed)
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    $items = @('受注番号', '受注日', '顧客名', '支払方法', '配送先', '備考')
+    if ($Insert) { $items = @('受注番号', '受注日', '受付区分', '顧客名', '支払方法', '配送先', '備考') }
+    $n = 0
+    $rows = @(, @('項目一覧', '', '', '')) + @(, @('No', '項目名', '状態', '説明')) + @($items | ForEach-Object { $n++; , @([string]$n, $_, '未着手', ($_ + 'の説明')) })
+    $last = $rows.Count
+    New-SheetsBook $Path ([ordered]@{ '目次' = @(, @('目次')) + @(, @('一覧へ')); $Sheet = $rows; 'マスタ' = @(, @('区分')) + @(, @('通常')) + @(, @('至急')) })
+    $name = $Sheet
+    $list = '未着手,完了'; $header = '&amp;L受注管理システム&amp;R第1.0版'; $place = "'$name'!B$(5 + $Insert)"; $url = 'https://example.com/a'
+    $merges = @(3..$last | ForEach-Object { "D${_}:F$_" }); $area = "`$A`$1:`$F`$$last"; $defined = 'マスタ!$A$2:$A$3'; $state = ''
+    if ($Changed) {
+        $list = '未着手,完了,保留'; $header = '&amp;L販売管理システム&amp;R第1.1版'; $place = 'マスタ!A1'; $url = 'https://example.com/b'
+        $merges = @("D3:E3") + @(5..$last | ForEach-Object { "D${_}:F$_" }) + @('A20:B20', 'A21:B21', 'A22:B22'); $area = "`$A`$1:`$F`$30"; $defined = 'マスタ!$A$2:$A$9'; $state = ' state="hidden"'
+    }
+    $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $put = { param([string] $Part, [string] $From, [string] $To) Set-TestZipParts $Path @{ $Part = (Read-ZipEntryText $Path $Part).Replace($From, $To) } }
+    & $put 'xl/worksheets/sheet1.xml' '</worksheet>' ('<hyperlinks><hyperlink ref="A2" location="' + $place.Replace("'", '&apos;') + '"/></hyperlinks></worksheet>')
+    & $put 'xl/worksheets/sheet2.xml' '</worksheet>' ('<mergeCells>' + (@($merges | ForEach-Object { '<mergeCell ref="' + $_ + '"/>' }) -join '') + '</mergeCells>' +
+        '<dataValidations><dataValidation type="list" showErrorMessage="1" sqref="C3:C' + $last + '"><formula1>"' + $list + '"</formula1></dataValidation></dataValidations>' +
+        '<hyperlinks><hyperlink xmlns:r="' + $rel + '" ref="B' + (5 + $Insert) + '" r:id="rId90"/></hyperlinks><headerFooter><oddHeader>' + $header + '</oddHeader></headerFooter></worksheet>')
+    Set-TestZipParts $Path @{ 'xl/worksheets/_rels/sheet2.xml.rels' = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId90" Type="' + $rel + '/hyperlink" Target="' + $url + '" TargetMode="External"/></Relationships>' }
+    & $put 'xl/workbook.xml' '</sheets>' ('</sheets><definedNames><definedName name="_xlnm.Print_Area" localSheetId="1">''' + $name + '''!' + $area + '</definedName><definedName name="区分">' + $defined + '</definedName></definedNames>')
+    if ($state) { & $put 'xl/workbook.xml' '<sheet name="マスタ"' ('<sheet name="マスタ"' + $state) }
+}
+
+Test-Case 'Compare-Excel: 入力規則・ヘッダー・リンク先・結合・シートの非表示・印刷範囲・名前の定義の変更も出し、-Ignore 設定 で外す' {
+    $dir = New-TestDir
+    New-SettingsBook (Join-Path $dir 'v1/設計書.xlsx')
+    New-SettingsBook (Join-Path $dir 'v2/設計書.xlsx') -Changed
+    $html = Join-Path $dir 'diff.html'; $csv = Join-Path $dir 'history.csv'; $out = Join-Path $dir 'diff.xlsx'
+    $text = Get-HostText { $script:d = @(& $CompareExcel (Join-Path $dir 'v1') (Join-Path $dir 'v2') -OutHtml $html -OutHistory $csv -OutXlsx $out -OutMarkedDir (Join-Path $dir 'mark')) }
+    Assert-Equal @(
+        "目次!A2|リンク先|変更||リンク先: '一覧'!B5 → マスタ!A1"
+        '一覧|ヘッダー・フッター|変更||ヘッダー（左）: 受注管理システム → 販売管理システム'
+        '一覧|ヘッダー・フッター|変更|版情報|ヘッダー（右）: 第1.0版 → 第1.1版（版情報）'
+        '一覧|印刷範囲|変更||印刷範囲: A1:F8 → A1:F30'
+        '一覧!C3:C8|入力規則|変更||入力規則: リスト: 未着手,完了 → リスト: 未着手,完了,保留'
+        '一覧!D3:E3|セルの結合|変更||セルの結合: D3:F3 → D3:E3'
+        '一覧!D4:F4|セルの結合|削除||セルの結合を削除: D4:F4'
+        '一覧!B5|リンク先|変更||'
+        '一覧!A20:B22|セルの結合|追加||セルの結合を追加: A20:B20 ～ A22:B22（3 か所）'
+        'マスタ|シートの表示|変更||シートの表示: 表示 → 非表示'
+        'マスタ|名前の定義|変更||名前「区分」: =マスタ!$A$2:$A$3 → =マスタ!$A$2:$A$9'
+    ) @($script:d | ForEach-Object { '{0}|{1}|{2}|{3}|{4}' -f $_.Location, $_.Kind, $_.Change, $_.Tag, $(if ($_.New -like 'https*') { '' } else { $_.Detail }) }) 'シートの順・セルの順に出す'
+    Assert-Equal 'https://example.com/b' @($script:d | Where-Object Location -eq '一覧!B5')[0].New
+    Assert-Match $text '差分 11 件（うち 版情報 1 件）'
+    Assert-Equal @('目次|リンク先を変更', '一覧|ヘッダー・フッターを変更、入力規則を変更、リンク先を変更', 'マスタ|シートを非表示に変更') @(Import-Csv -LiteralPath $csv -Encoding UTF8 | ForEach-Object { '{0}|{1}' -f $_.'改訂箇所', $_.'改訂内容' }) '改訂履歴の下書き（結合・印刷範囲・名前の定義は書かない）'
+    Assert-True ([regex]::Match([System.IO.File]::ReadAllText($html), 'var DATA = (\{.*?\});\r?\n').Groups[1].Value.Contains('入力規則')) '画面にも出す'
+    Assert-Equal '一覧!C3:C8' (Read-XlsxSheet -Path $out -Index 1).Rows[6]['C'] '一覧にも出す'
+
+    $text = Get-HostText { $script:d = @(& $CompareExcel (Join-Path $dir 'v1') (Join-Path $dir 'v2') -Ignore 設定) }
+    Assert-Equal 0 $script:d.Count
+    Assert-Match $text '同じ 1 / 差分 0 件 / 除いた差分: 設定 11 件'
+}
+
+Test-Case 'Compare-Excel: 行の挿入やシート名の変更で、セルと一緒に動いただけの設定は差分にしない' {
+    $dir = New-TestDir
+    New-SettingsBook (Join-Path $dir 'v1/行.xlsx'); New-SettingsBook (Join-Path $dir 'v2/行.xlsx') -Insert 1
+    New-SettingsBook (Join-Path $dir 'v1/シート名.xlsx'); New-SettingsBook (Join-Path $dir 'v2/シート名.xlsx') -Sheet '項目の 一覧'
+    New-SettingsBook (Join-Path $dir 'v1/削除.xlsx') -Insert 1; New-SettingsBook (Join-Path $dir 'v2/削除.xlsx')
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2') }
+    Assert-Equal @(@('行.xlsx|一覧!A5|行|追加', '行.xlsx|一覧!A6:A9|連番|変更', 'シート名.xlsx|項目の 一覧|シート|名前変更', '削除.xlsx|一覧!A5|行|削除', '削除.xlsx|一覧!A5:A8|連番|変更') | Sort-Object) (Get-DiffKeys $d)
+}
+
+Test-Case 'Compare-Excel: 図形のリンク先の変更を出し、版のフォルダが変わって書き方だけ変わった相対パスは出さない' {
+    $dir = New-TestDir
+    foreach ($v in 'v1', 'v2') {
+        New-SettingsBook (Join-Path $dir "$v/設計書.xlsx")
+        # v1 からは ../共通/規約.xlsx、v2 からは絶対パスで、同じファイルを指す
+        $target = '../共通/規約.xlsx'
+        if ($v -eq 'v2') { $target = 'file:///' + (Join-Path $dir '共通/規約.xlsx').Replace('\', '/').TrimStart('/') }
+        $path = Join-Path $dir "$v/設計書.xlsx"; $part = 'xl/worksheets/_rels/sheet2.xml.rels'
+        Set-TestZipParts $path @{ $part = (Read-ZipEntryText $path $part).Replace('https://example.com/a', $target) }
+    }
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2') }
+    Assert-Equal @() (Get-DiffKeys $d)
+    $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    foreach ($v in 'v1', 'v2') {
+        $path = Join-Path $dir "$v/図形.xlsx"
+        New-SheetsBook $path ([ordered]@{ '画面' = @(, @('画面')) })
+        Set-TestZipParts $path @{
+            'xl/worksheets/sheet1.xml' = (Read-ZipEntryText $path 'xl/worksheets/sheet1.xml').Replace('</worksheet>', '<drawing xmlns:r="' + $rel + '" r:id="rId1"/></worksheet>')
+            'xl/worksheets/_rels/sheet1.xml.rels' = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + $rel + '/drawing" Target="../drawings/drawing1.xml"/></Relationships>'
+            'xl/drawings/_rels/drawing1.xml.rels' = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + $rel + '/hyperlink" Target="https://example.com/' + $v + '" TargetMode="External"/></Relationships>'
+            'xl/drawings/drawing1.xml' = '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>2</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="ボタン 1"><a:hlinkClick xmlns:r="' + $rel + '" r:id="rId1"/></xdr:cNvPr><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr><xdr:txBody><a:bodyPr/><a:p><a:r><a:t>戻る</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>'
+        }
+    }
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1/図形.xlsx'); New = (Join-Path $dir 'v2/図形.xlsx') }
+    Assert-Equal @('図形.xlsx|画面!B3|リンク先|変更') (Get-DiffKeys $d)
+    Assert-Match $d[0].Detail '^図形「ボタン 1」のリンク先: '
+}
+
+function New-WordSettingsDoc {
+    #     ヘッダー・フッター（ページ番号の欄つき）・脚注・リンクのある Word 文書
+    param([string] $Path, [string] $Header, [string] $Page, [string] $Footer, [string] $Note, [string] $Url, [switch] $Insert)
+    $body = @('1. 目的', '資料を見る', '以上')
+    if ($Insert) { $body = @('1. 目的', '挿入した段落', '資料を見る', '以上') }
+    New-WordDoc $Path $body
+    $w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $p = { param([string] $Text) '<w:p><w:r><w:t>' + $Text + '</w:t></w:r></w:p>' }
+    $parts = @{
+        'word/header1.xml' = "<w:hdr $w>" + (& $p $Header) + '</w:hdr>'
+        'word/footer1.xml' = "<w:ftr $w>" + '<w:p><w:r><w:t xml:space="preserve">- </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>' + $Page + '</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> -</w:t></w:r></w:p>' + $(if ($Footer) { & $p $Footer }) + '</w:ftr>'
+        'word/footnotes.xml' = "<w:footnotes $w>" + '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="1">' + (& $p $Note) + '</w:footnote></w:footnotes>'
+        'word/_rels/document.xml.rels' = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId71" Type="' + $rel + '/header" Target="header1.xml"/><Relationship Id="rId72" Type="' + $rel + '/footer" Target="footer1.xml"/><Relationship Id="rId73" Type="' + $rel + '/footnotes" Target="footnotes.xml"/><Relationship Id="rId74" Type="' + $rel + '/hyperlink" Target="' + $Url + '" TargetMode="External"/></Relationships>'
+    }
+    $xml = Read-ZipEntryText $Path 'word/document.xml'
+    $xml = $xml.Replace('<w:r><w:t xml:space="preserve">資料を見る', '<w:hyperlink xmlns:r="' + $rel + '" r:id="rId74"><w:r><w:t>資料を見る')
+    $xml = [regex]::Replace($xml, '(<w:hyperlink [^>]*>.*?</w:r>)', '$1</w:hyperlink>')
+    $xml = $xml.Replace('</w:body>', '<w:sectPr xmlns:r="' + $rel + '"><w:headerReference w:type="default" r:id="rId71"/><w:footerReference w:type="default" r:id="rId72"/></w:sectPr></w:body>')
+    $parts['word/document.xml'] = $xml
+    Set-TestZipParts $Path $parts
+}
+
+Test-Case 'Compare-Excel: Word のヘッダー・フッター・脚注・コメント・リンク先も比べ、ページ番号の欄の値は比べない' {
+    $dir = New-TestDir
+    New-WordSettingsDoc (Join-Path $dir 'v1/手順書.docx') '受注管理システム' '1' '社外秘' '初版の注' 'https://example.com/a'
+    New-WordSettingsDoc (Join-Path $dir 'v2/手順書.docx') '販売管理システム' '7' '' '改訂した注' 'https://example.com/b' -Insert
+    New-WordSettingsDoc (Join-Path $dir 'v1/同じ.docx') '受注管理システム' '1' '社外秘' '注' 'https://example.com/a'
+    New-WordSettingsDoc (Join-Path $dir 'v2/同じ.docx') '受注管理システム' '7' '社外秘' '注' 'https://example.com/a'
+    New-WordSettingsDoc (Join-Path $dir 'v1/版だけ.docx') '手順書 第1.0版 2026/12/01' '1' '' '注' 'https://example.com/a'
+    New-WordSettingsDoc (Join-Path $dir 'v2/版だけ.docx') '手順書 第1.1版 2026/12/20' '1' '' '注' 'https://example.com/a'
+    # ヘッダーの無い文書に足しても、シートの追加ではなく行の追加にする
+    New-WordDoc (Join-Path $dir 'v1/足す.docx') @('1. 目的', '資料を見る', '以上')
+    New-WordSettingsDoc (Join-Path $dir 'v2/足す.docx') '受注管理システム' '1' '' '' 'https://example.com/a'
+    foreach ($v in 'v1', 'v2') {
+        $path = Join-Path $dir "$v/コメント.docx"
+        New-WordDoc $path @('本文')
+        $w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        Set-TestZipParts $path @{
+            'word/document.xml' = "<w:document $w>" + '<w:body><w:p><w:commentRangeStart w:id="0"/><w:r><w:t>本文</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p></w:body></w:document>'
+            'word/comments.xml' = "<w:comments $w>" + '<w:comment w:id="0" w:author="佐藤"><w:p><w:r><w:t>' + $(if ($v -eq 'v1') { '確認中' } else { '確認しました' }) + '</w:t></w:r></w:p></w:comment></w:comments>'
+        }
+    }
+    $html = Join-Path $dir 'diff.html'
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2'); OutHtml = $html }
+    $of = { param([string] $Name) @($d | Where-Object File -eq $Name | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Location, $_.Kind, $_.Change, $_.Tag }) }
+    Assert-Equal @('本文!A2|行|追加|', '本文!A3|リンク先|変更|', 'ヘッダー!A1|値|変更|', 'フッター!A2|行|削除|', '脚注!A1|値|変更|') (& $of '手順書.docx')
+    Assert-Equal @() (& $of '同じ.docx')
+    Assert-Equal @('ヘッダー!A1|値|変更|版情報') (& $of '版だけ.docx')
+    Assert-Equal @('本文!A2|リンク先|追加|', 'ヘッダー!A1|行|追加|', 'フッター!A1|行|追加|') (& $of '足す.docx')
+    Assert-Equal @('コメント|変更') @($d | Where-Object File -eq 'コメント.docx' | ForEach-Object { '{0}|{1}' -f $_.Kind, $_.Change })
 }
 
 Test-Case 'Compare-Excel: マクロ付きの Word（.docm）も比べ、中身を読めないファイル（PowerPoint・PDF など）は、違うものだけを「未比較」と知らせる' {

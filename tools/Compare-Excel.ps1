@@ -21,7 +21,7 @@ param(
 
     [string] $HistorySheet = '改訂履歴|変更履歴|改版履歴|更新履歴|改訂記録',
 
-    [ValidateSet('表記', '版情報')]
+    [ValidateSet('表記', '版情報', '設定')]
     [string[]] $Ignore,
 
     [string] $OutHistory,
@@ -47,6 +47,7 @@ $searchScript = Join-Path $PSScriptRoot 'Search-Excel.ps1'
 $maxAlignCells = 1000000   # 行の対応付けを厳密な LCS で行う「旧の行数 × 新の行数」の上限（超えたら patience diff）
 $pairWindow = 50           # 一致しなかった行どうしを「変更された行」として対応付けるとき、行の位置のずれを見る幅（前後の行数）
 $maxPairCells = 400000     # 一致しなかった行どうしの似ている度合いを求める組の数の上限（超えたら、目印の行で区切ってから比べる。Find-SimilarRows）
+$maxRow = 1048576; $maxColumn = 16384   # シートの最後の行・列（A:A や 1:3 のような範囲の端）
 $columnNumbers = @{}        # 列の文字 → 列番号（セルの数だけ引くので、関数を呼ばずに済むように覚えておく）
 $ordinal = [System.StringComparison]::Ordinal   # セルの文字の比べ方（ゼロ幅スペースなどの見えない文字や、大文字・小文字の違いも区別する）
 
@@ -86,7 +87,7 @@ function Read-Book {
     $book = [ordered]@{}
     foreach ($h in $hits) {
         if (-not $book.Contains($h.Sheet)) {
-            $book[$h.Sheet] = [pscustomobject]@{ Rows = @{}; Comments = @{}; Shapes = @{}; Formats = @{}; Drawing = $null }
+            $book[$h.Sheet] = New-SheetData
         }
         $s = $book[$h.Sheet]
         $kind = $h.Kind
@@ -139,34 +140,324 @@ function Read-Book {
     return $book
 }
 
+function New-SheetData {
+    #     1 シート分の中身の入れ物。Links はリンク先（Word。Excel のブックの分は Read-BookSettings で読む）
+    return [pscustomobject]@{ Rows = @{}; Comments = @{}; Shapes = @{}; Formats = @{}; Drawing = $null; Links = $null }
+}
+
 function Read-WordBook {
     #     Word（.docx / .docm）の本文を、段落と表の行を文書の順に並べた 1 つのシート「本文」として読む（読み方は ExcelTools.psm1 の Get-WordBlocks）。
     #     段落は A 列、表の行はセルを A 列から並べる（セルの中の段落は改行でつなぐ）。テキストボックスは、それのある段落・表の行のすぐ下の行。
-    #     空の段落は読まない。行の対応付け・文字単位の差分は Excel と同じ方法を使える
+    #     空の段落は読まない。行の対応付け・文字単位の差分は Excel と同じ方法を使える。
+    #     ヘッダー・フッター・脚注・文末脚注は、あればそれぞれ 1 つのシートにする。コメントとリンク先は、付いている段落・表の行に付ける
     param([string] $FilePath)
     $pkg = Open-ZipPackage $FilePath
-    try { $parts = Get-WordParts $pkg }
+    try {
+        $parts = Get-WordParts $pkg
+        $comments = @(Read-WordComments $pkg)
+        $rels = Get-PartRelationships -Package $pkg -PartName 'word/document.xml'
+        $targets = @{}
+        foreach ($p in $parts) { $targets[$p.Part] = Read-LinkTargets $pkg $p.Part }
+    }
     finally { $pkg.Zip.Dispose() }
-    $doc = $parts[0].Doc
-    $nsm = New-WordNamespaceManager $doc
-    $sheet = [pscustomobject]@{ Rows = @{}; Comments = @{}; Shapes = @{}; Formats = @{}; Drawing = $null }
-    $script:WordRow = 0
+
+    $book = [ordered]@{}
+    $book['本文'] = New-SheetData
+    $rowOf = Add-WordRows $book['本文'] $parts[0].Doc $targets[$parts[0].Part]
+    if ($comments.Count -gt 0) {
+        $texts = @{}
+        foreach ($c in $comments) { $texts[$c.Id] = $c.Text }
+        foreach ($n in $parts[0].Doc.SelectNodes("//*[local-name()='commentRangeStart' or local-name()='commentReference']")) {
+            $id = $n.GetAttribute('id', $n.NamespaceURI)
+            if (-not $texts.ContainsKey($id)) { continue }
+            $cell = 'A' + (Get-WordRowOf $n $rowOf)
+            # 同じ段落のコメントは、改行でつなぐ
+            if ($book['本文'].Comments.ContainsKey($cell)) { $book['本文'].Comments[$cell] += "`n" + $texts[$id] } else { $book['本文'].Comments[$cell] = $texts[$id] }
+            $texts.Remove($id)
+        }
+    }
+
+    # ヘッダー・フッターは、文書で使っている順に読む（ファイルの番号は、保存し直すと変わることがある）
+    $byPart = @{}
+    foreach ($p in $parts) { $byPart[$p.Part] = $p }
+    $used = New-Object System.Collections.Generic.List[object]
+    foreach ($n in $parts[0].Doc.SelectNodes("//*[local-name()='headerReference' or local-name()='footerReference']")) {
+        $id = Get-RelationshipIdAttribute $n
+        $rel = @($rels | Where-Object { $_.Id -eq $id })[0]
+        if ($rel -and $byPart.ContainsKey($rel.Target) -and -not $used.Contains($byPart[$rel.Target])) { $used.Add($byPart[$rel.Target]) }
+    }
+    foreach ($name in @('ヘッダー', 'フッター')) {
+        $sheet = New-SheetData
+        foreach ($p in $used) { if ($p.Name -eq $name) { Hide-WordPageNumber $p.Doc; [void](Add-WordRows $sheet $p.Doc $targets[$p.Part] -Unique) } }
+        if ($sheet.Rows.Count -gt 0) { $book[$name] = $sheet }
+    }
+    foreach ($p in $parts) {
+        if ($p.Name -ne '脚注' -and $p.Name -ne '文末脚注') { continue }
+        $sheet = New-SheetData
+        [void](Add-WordRows $sheet $p.Doc $targets[$p.Part])
+        if ($sheet.Rows.Count -gt 0) { $book[$p.Name] = $sheet }
+    }
+    return $book
+}
+
+function Add-WordRows {
+    #     文書の 1 つのパーツの段落・表の行・テキストボックスを、シートの行に足す。返り値: 段落・表の行の要素 → 行番号。
+    #     Unique: 同じ内容の行は 1 回だけ（ヘッダーは、同じものをセクションや先頭ページごとに持つことがある）
+    param($Sheet, $Doc, [hashtable] $Targets, [switch] $Unique)
+    $nsm = New-WordNamespaceManager $Doc
+    $rowOf = @{}
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    if ($Unique) { foreach ($r in $Sheet.Rows.Values) { [void]$seen.Add([string]$r.Key) } }
     $addRow = {
         param([string[]] $Cells)
         if (@($Cells | Where-Object { $_ }).Count -eq 0) { return }
-        $script:WordRow++
+        $key = $Cells -join [string][char]0x1F
+        if ($Unique -and -not $seen.Add($key)) { return }
         $v = @{}
         for ($i = 0; $i -lt $Cells.Count; $i++) { if ($Cells[$i]) { $v[(ConvertTo-ColumnName ($i + 1))] = $Cells[$i] } }
-        $sheet.Rows[[string]$script:WordRow] = @{ V = $v; F = @{} }
+        $row = @{ V = $v; F = @{} }
+        if ($Unique) { $row.Key = $key }
+        $Sheet.Rows[[string]($Sheet.Rows.Count + 1)] = $row
     }
-    foreach ($b in (Get-WordBlocks $doc $nsm)) {
+    foreach ($b in (Get-WordBlocks $Doc $nsm)) {
         & $addRow $b.Cells
+        # 空の段落に付いたコメント・リンクは、すぐ上の行に付ける
+        $rowOf[$b.Node] = [math]::Max(1, $Sheet.Rows.Count)
         # テキストボックス（互換用の写しは除く）
         foreach ($box in $b.Node.SelectNodes('.//w:txbxContent[not(ancestor::mc:Fallback)]', $nsm)) { & $addRow @(, (Get-WordTextBoxText $box $nsm)) }
+        # 透かしなどのワードアート
+        if ($Unique) { foreach ($t in $b.Node.SelectNodes(".//*[local-name()='textpath'][@string]")) { & $addRow @(, $t.GetAttribute('string')) } }
     }
-    $book = [ordered]@{}
-    $book['本文'] = $sheet
-    return $book
+
+    # リンク先。目次・相互参照のように、Word が自動で付ける場所（_Toc… など）へのリンクは除く
+    $links = @{}
+    $add = {
+        param($Node, [string] $Target, [string] $Place)
+        if (-not $Target -and (-not $Place -or $Place.StartsWith('_'))) { return }
+        $row = Get-WordRowOf $Node $rowOf
+        if (-not $links.ContainsKey($row)) { $links[$row] = New-Object System.Collections.Generic.List[object] }
+        $links[$row].Add([pscustomobject]@{ Target = $Target; Place = $Place })
+    }
+    foreach ($h in $Doc.SelectNodes("//*[local-name()='hyperlink' or local-name()='hlinkClick'][not(ancestor::*[local-name()='Fallback'])]")) {
+        $id = Get-RelationshipIdAttribute $h
+        $target = ''
+        if ($id) { $target = [string]$Targets[$id] }
+        $place = ''
+        if ($h.LocalName -eq 'hyperlink') { $place = $h.GetAttribute('anchor', $h.NamespaceURI); if (-not $place) { $place = $h.GetAttribute('docLocation', $h.NamespaceURI) } }
+        & $add $h $target $place
+    }
+    foreach ($fd in (Get-WordFields $Doc)) {
+        $code = Read-WordFieldCode $fd.Code
+        if (@('HYPERLINK', 'INCLUDETEXT', 'INCLUDEPICTURE', 'LINK') -notcontains $code.Kind) { continue }
+        $target = ''; $place = ''
+        if ($code.Book -gt 0) { $target = $code.Words[$code.Book].Text }
+        if ($code.Anchor -gt 0) { $place = $code.Words[$code.Anchor].Text } elseif ($code.Item -gt 0) { $place = $code.Words[$code.Item].Text }
+        & $add $fd.Node $target $place
+    }
+    if ($links.Count -gt 0) {
+        if ($null -eq $Sheet.Links) { $Sheet.Links = New-Object System.Collections.Generic.List[object] }
+        foreach ($row in @($links.Keys | Sort-Object)) { $Sheet.Links.Add([pscustomobject]@{ Ref = "A$row"; Shape = ''; Links = $links[$row] }) }
+    }
+    return $rowOf
+}
+
+function Get-WordRowOf {
+    #     要素のある段落・表の行の、シートでの行番号
+    param($Node, [hashtable] $RowOf)
+    for ($n = $Node; $n; $n = $n.ParentNode) { if ($RowOf.ContainsKey($n)) { return $RowOf[$n] } }
+    return 1
+}
+
+function Hide-WordPageNumber {
+    #     ヘッダー・フッターのページ番号・日付などの項目は、保存したときの値が入っているだけなので、項目の名前にそろえる（値が違っても差分にしない）
+    param($Doc)
+    $labels = @{ PAGE = '&[ページ番号]'; NUMPAGES = '&[総ページ数]'; SECTIONPAGES = '&[総ページ数]'; DATE = '&[日付]'; TIME = '&[時刻]' }
+    $labelOf = { param([string] $Code) $m = [regex]::Match($Code, '^\s*([A-Za-z]+)'); $labels[$m.Groups[1].Value.ToUpperInvariant()] }
+    $open = New-Object System.Collections.Generic.Stack[object]
+    foreach ($n in $Doc.SelectNodes("//*[local-name()='fldChar' or local-name()='instrText' or local-name()='t']")) {
+        if ($n.LocalName -eq 'fldChar') {
+            switch ($n.GetAttribute('fldCharType', $n.NamespaceURI)) {
+                'begin' { $open.Push(@{ Code = ''; Result = $false; Label = $null }) }
+                'separate' { if ($open.Count -gt 0) { $x = $open.Peek(); $x.Result = $true; $x.Label = & $labelOf $x.Code } }
+                'end' { if ($open.Count -gt 0) { [void]$open.Pop() } }
+            }
+        }
+        elseif ($n.LocalName -eq 'instrText') { if ($open.Count -gt 0) { $open.Peek().Code += $n.InnerText } }
+        elseif ($open.Count -gt 0 -and $open.Peek().Result -and $null -ne $open.Peek().Label) {
+            # 項目の文字が分かれていても、名前は 1 回だけ
+            $n.InnerText = $open.Peek().Label
+            $open.Peek().Label = ''
+        }
+    }
+    foreach ($s in $Doc.SelectNodes("//*[local-name()='fldSimple']")) {
+        $label = & $labelOf $s.GetAttribute('instr', $s.NamespaceURI)
+        if (-not $label) { continue }
+        foreach ($t in $s.SelectNodes(".//*[local-name()='t']")) { $t.InnerText = $label; $label = '' }
+    }
+}
+
+# ---------------------------------------------------------------- 設定の読み取り（入力規則・ヘッダーとフッター・名前の定義・印刷範囲・リンク先・シートの表示・セルの結合）
+
+
+$script:SettingKinds = @('入力規則', 'ヘッダー・フッター', '名前の定義', '印刷範囲', 'リンク先', 'シートの表示', 'セルの結合')
+
+function Read-BookSettings {
+    #     .xlsx / .xlsm の、セルの中身ではない設定。ほかの形式（.xls など）は $null。
+    #       Sheets: シート名 → @{ State（hidden など）; Tail（シートの XML の、セルより後ろ）; Targets・ShapeLinks（リンク先）; Signature }。
+    #               ほとんどのシートは設定が変わらないので、Signature が違うシートだけ、中身を調べる（Get-SheetSettings）
+    #       Names:  名前の定義と印刷範囲・印刷タイトル（@{ Scope（シートに限った名前ならシート名）; Name; Formula }）。Excel が内部で使う非表示の名前は除く
+    param([string] $FilePath)
+    if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()) { return $null }
+    $sheets = @{}
+    $names = New-Object System.Collections.Generic.List[object]
+    $pkg = Open-ZipPackage $FilePath
+    try {
+        $parts = Get-WorkbookSheetParts $pkg
+        $order = @(foreach ($s in $parts.Doc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) {
+                $name = $s.GetAttribute('name')
+                $item = @{ State = $s.GetAttribute('state'); Tail = $null; Targets = @{}; ShapeLinks = @(); Signature = '' }
+                if ($parts.Sheets.Contains($name)) {
+                    $part = $parts.Sheets[$name]
+                    $item.Tail = Read-SheetTail $pkg $part
+                    $item.Targets = Read-LinkTargets $pkg $part
+                    $item.ShapeLinks = @(Read-ShapeLinks $pkg $part)
+                    $item.Signature = @($item.Tail) + @($item.Targets.Keys | Sort-Object | ForEach-Object { $_ + '=' + $item.Targets[$_] }) + @($item.ShapeLinks | ForEach-Object { $_.Shape + '=' + $_.Links[0].Target }) -join "`n"
+                }
+                $sheets[$name] = $item
+                $name
+            })
+        foreach ($dn in $parts.Doc.SelectNodes("//*[local-name()='definedNames']/*[local-name()='definedName']")) {
+            if (@('1', 'true') -contains $dn.GetAttribute('hidden')) { continue }
+            $id = 0; $scope = ''
+            if ([int]::TryParse($dn.GetAttribute('localSheetId'), [ref]$id) -and $id -ge 0 -and $id -lt $order.Count) { $scope = $order[$id] }
+            $names.Add([pscustomobject]@{ Scope = $scope; Name = $dn.GetAttribute('name'); Formula = $dn.InnerText })
+        }
+    }
+    finally { $pkg.Zip.Dispose() }
+    return @{ Sheets = $sheets; Names = $names; Dir = [System.IO.Path]::GetDirectoryName($FilePath) }
+}
+
+function Get-WordSettings {
+    #     Word の文書の、段落・表の行のリンク先（Read-BookSettings と同じ形）
+    param($Book, [string] $FilePath)
+    $sheets = @{}
+    foreach ($name in $Book.Keys) {
+        $links = @($Book[$name].Links | Where-Object { $_ })
+        $sheets[$name] = @{ State = ''; Links = $links; Signature = @($links | ForEach-Object { $_.Ref + '=' + (Get-LinkText $_) }) -join "`n" }
+    }
+    return @{ Sheets = $sheets; Names = @(); Dir = [System.IO.Path]::GetDirectoryName($FilePath) }
+}
+
+function Read-SheetTail {
+    #     シートの XML のうち、セル（sheetData）より後ろだけを、1 つの XML にした文字。結合・入力規則・ヘッダー・リンクは、どれもセルより後ろにある
+    #     （大きな表のシートで、セルまで読み直さないように）。セルの無いシート（グラフシートなど）は全体
+    param($Package, [string] $PartName)
+    $entry = Get-PackageEntry $Package $PartName
+    if ($null -eq $entry) { return '' }
+    $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8, $true)
+    try { $xml = $sr.ReadToEnd() } finally { $sr.Dispose() }
+    $at = $xml.LastIndexOf('sheetData', $ordinal)
+    if ($at -ge 0) { $at = $xml.IndexOf('>', $at) }
+    $root = [regex]::Match($xml.Substring(0, [math]::Min(20000, $xml.Length)), '<(?:[\w.\-]+:)?(?:worksheet|macrosheet)\b[^>]*>')
+    if ($at -lt 0 -or -not $root.Success) { return (Read-PartXml -Package $Package -PartName $PartName).OuterXml }
+    return $root.Value + $xml.Substring($at + 1)
+}
+
+function Read-LinkTargets {
+    #     パーツのハイパーリンク・ほかのファイルへのリンクの Id → リンク先
+    param($Package, [string] $PartName)
+    $slash = $PartName.LastIndexOf('/')
+    $relsName = $PartName.Substring(0, $slash + 1) + '_rels/' + $PartName.Substring($slash + 1) + '.rels'
+    $result = @{}
+    if (-not $Package.Entries.ContainsKey($relsName.ToLowerInvariant())) { return $result }
+    foreach ($r in (Read-PartXml -Package $Package -PartName $relsName).SelectNodes("//*[local-name()='Relationship']")) {
+        if ($r.GetAttribute('Type').EndsWith('/hyperlink') -or $r.GetAttribute('TargetMode') -eq 'External') { $result[$r.GetAttribute('Id')] = $r.GetAttribute('Target') }
+    }
+    return $result
+}
+
+function Read-ShapeLinks {
+    #     シートの図形・画像に付けたリンク（Ref は図形の左上のセル）
+    param($Package, [string] $SheetPart)
+    $sheetRels = Get-PartRelationships -Package $Package -PartName $SheetPart
+    foreach ($rel in @($sheetRels | Where-Object { $_.Kind -eq 'drawing' })) {
+        $targets = Read-LinkTargets $Package $rel.Target
+        if ($targets.Count -eq 0) { continue }
+        $drawing = Read-PartXml -Package $Package -PartName $rel.Target
+        if ($null -eq $drawing) { continue }
+        foreach ($h in $drawing.SelectNodes("//*[local-name()='cNvPr']/*[local-name()='hlinkClick'][not(ancestor::*[local-name()='Fallback'])]")) {
+            $target = [string]$targets[(Get-RelationshipIdAttribute $h)]
+            if (-not $target) { continue }
+            $cell = ''
+            $from = $h.SelectSingleNode("ancestor::*[local-name()='twoCellAnchor' or local-name()='oneCellAnchor']/*[local-name()='from']")
+            if ($from) { $cell = (ConvertTo-ColumnName (1 + [int]$from.SelectSingleNode("*[local-name()='col']").InnerText)) + (1 + [int]$from.SelectSingleNode("*[local-name()='row']").InnerText) }
+            # ブックの中へのリンクは「#一覧!A1」
+            $place = ''
+            if ($target.StartsWith('#')) { $place = [uri]::UnescapeDataString($target.Substring(1)); $target = '' }
+            [pscustomobject]@{ Ref = $cell; Shape = $h.ParentNode.GetAttribute('name'); Links = @([pscustomobject]@{ Target = $target; Place = $place }) }
+        }
+    }
+}
+
+function Get-SheetSettings {
+    #     シートの設定。Merges（結合の範囲）・Rules（入力規則の @{ Text; Ref }。範囲ごと）・HeaderFooter（「ヘッダー（左）」など → 文字）・Links
+    param($Sheet)
+    $result = @{ Merges = @(); Rules = @(); HeaderFooter = [ordered]@{}; Links = @(@($Sheet.Links) + @($Sheet.ShapeLinks) | Where-Object { $_ }) }
+    if (-not $Sheet.Tail) { return $result }
+    $doc = New-Object System.Xml.XmlDocument
+    $doc.XmlResolver = $null
+    $doc.LoadXml($Sheet.Tail)
+    $root = $doc.DocumentElement
+    $result.Merges = @(foreach ($m in $root.SelectNodes("*[local-name()='mergeCells']/*[local-name()='mergeCell']")) { $m.GetAttribute('ref') })
+    # 入力規則は、拡張部分（ほかのシートの範囲を選ぶリストなど。x14:dataValidation）にもある
+    $result.Rules = @(foreach ($v in $root.SelectNodes("*[local-name()='dataValidations']/*[local-name()='dataValidation'] | *[local-name()='extLst']//*[local-name()='dataValidation']")) {
+            $text = Get-RuleText $v
+            foreach ($ref in ((Get-ValidationRange $v) -split '\s+')) { if ($ref) { [pscustomobject]@{ Text = $text; Ref = $ref } } }
+        })
+    $hf = $root.SelectSingleNode("*[local-name()='headerFooter']")
+    if ($hf) {
+        $on = { param([string] $Name) @('1', 'true') -contains $hf.GetAttribute($Name) }
+        foreach ($c in @($hf.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })) {
+            # 偶数ページ・先頭ページだけのものは、使う設定になっているときだけ
+            if ($c.LocalName -like 'even*' -and -not (& $on 'differentOddEven')) { continue }
+            if ($c.LocalName -like 'first*' -and -not (& $on 'differentFirst')) { continue }
+            foreach ($sec in (Get-HeaderFooterSections (Split-HeaderFooterText $c.InnerText))) { $result.HeaderFooter[('{0}（{1}）' -f (Get-HeaderFooterName $c.LocalName), $sec.Section)] = $sec.Text.Trim() }
+        }
+    }
+    $result.Links += @(foreach ($h in $root.SelectNodes("*[local-name()='hyperlinks']/*[local-name()='hyperlink']")) {
+            $id = Get-RelationshipIdAttribute $h
+            $target = ''
+            if ($id) { $target = [string]$Sheet.Targets[$id] }
+            [pscustomobject]@{ Ref = $h.GetAttribute('ref'); Shape = ''; Links = @([pscustomobject]@{ Target = $target; Place = $h.GetAttribute('location') }) }
+        })
+    return $result
+}
+
+function Get-RuleText {
+    #     入力規則を 1 行の文にする（「リスト: 未着手,完了」「整数（次の値の間）: 1 ～ 100 / エラーメッセージ: …」など）
+    param([System.Xml.XmlElement] $Rule)
+    $types = @{ list = 'リスト'; whole = '整数'; decimal = '小数点数'; date = '日付'; time = '時刻'; textLength = '文字列（長さ指定）'; custom = 'ユーザー設定' }
+    $operators = @{ between = '次の値の間'; notBetween = '次の値の間以外'; equal = '次の値に等しい'; notEqual = '次の値に等しくない'; greaterThan = '次の値より大きい'; lessThan = '次の値より小さい'; greaterThanOrEqual = '次の値以上'; lessThanOrEqual = '次の値以下' }
+    $on = { param([string] $Name) @('1', 'true') -contains $Rule.GetAttribute($Name) }
+    $type = $Rule.GetAttribute('type')
+    $texts = Get-ValidationTexts $Rule
+    $head = [string]$types[$type]
+    if (-not $head) { $head = 'すべての値' }
+    if (@('whole', 'decimal', 'date', 'time', 'textLength') -contains $type) {
+        $op = $Rule.GetAttribute('operator')
+        if (-not $op) { $op = 'between' }
+        $head += '（{0}）' -f $operators[$op]
+    }
+    $values = @($texts | Where-Object { $_.Name -eq 'リスト' -or $_.Name -eq '条件' } | ForEach-Object { if ($_.Text -match '^=(-?[\d.]+)$') { $Matches[1] } else { $_.Text } })
+    if ($values.Count -gt 0) { $head += ': ' + ($values -join ' ～ ') }
+    $parts = @($head)
+    $parts += @($texts | Where-Object { ($_.Name -like '入力時*' -and (& $on 'showInputMessage')) -or ($_.Name -like 'エラー*' -and (& $on 'showErrorMessage')) } | ForEach-Object { '{0}: {1}' -f $_.Name, ($_.Text -replace '\s*\n\s*', ' ') })
+    if ($type) {
+        if (-not (& $on 'showErrorMessage')) { $parts += '違う値でもエラーを出さない' }
+        elseif ($Rule.GetAttribute('errorStyle') -eq 'warning') { $parts += '違う値は注意だけ' }
+        elseif ($Rule.GetAttribute('errorStyle') -eq 'information') { $parts += '違う値は知らせるだけ' }
+    }
+    return $parts -join ' / '
 }
 
 function Get-WordLayout {
@@ -965,12 +1256,13 @@ function Find-SimilarMoves {
 
 
 $script:Diffs = New-Object System.Collections.Generic.List[object]
-$script:IgnoredCounts = @{ '表記' = 0; '版情報' = 0 }
+$script:IgnoredCounts = @{ '表記' = 0; '版情報' = 0; '設定' = 0 }
 
 function Add-Diff {
     #     DetailText を指定すると、Detail をその文字にする（書式の差分など）。
     #     Shape は図形・画像の差分の、旧・新の名前と画像の中身の要約（OldName・NewName・OldImage・NewImage。差分の画面で使う）
-    param([string] $Sheet, [string] $NewCell, [string] $OldCell, [string] $Kind, [string] $Change, [string] $OldText, [string] $NewText, [string] $DetailText, [hashtable] $Shape)
+    #     Label は何の設定か（「ヘッダー（左）」や、名前の定義の名前など）。種類（Kind）の代わりに Detail に書き、変更前・変更後の頭にも付ける
+    param([string] $Sheet, [string] $NewCell, [string] $OldCell, [string] $Kind, [string] $Change, [string] $OldText, [string] $NewText, [string] $DetailText, [hashtable] $Shape, [string] $Label)
 
     $cell = $NewCell
     if (-not $cell) { $cell = $OldCell }
@@ -982,24 +1274,32 @@ function Add-Diff {
     $oldLocation = ''
     if ($OldCell -and ($OldCell -ne $NewCell -or $oldSheet -ne $Sheet)) { $oldLocation = '{0}!{1}' -f $oldSheet, $OldCell }
 
+    $what = $Kind
+    if ($Label) { $what = $Label }
     switch ($Change) {
-        '変更' { $detail = '{0}: {1} → {2}' -f $Kind, (Get-Short $OldText), (Get-Short $NewText) }
-        '追加' { $detail = '{0}を追加: {1}' -f $Kind, (Get-Short $NewText) }
-        '削除' { $detail = '{0}を削除: {1}' -f $Kind, (Get-Short $OldText) }
-        '移動' { $detail = '{0}を移動: {1}' -f $Kind, (Get-Short $NewText) }
+        '変更' { $detail = '{0}: {1} → {2}' -f $what, (Get-Short $OldText), (Get-Short $NewText) }
+        '追加' { $detail = '{0}を追加: {1}' -f $what, (Get-Short $NewText) }
+        '削除' { $detail = '{0}を削除: {1}' -f $what, (Get-Short $OldText) }
+        '移動' { $detail = '{0}を移動: {1}' -f $what, (Get-Short $NewText) }
         '名前変更' { $detail = 'シート名を変更: {0} → {1}' -f $OldText, $NewText }
     }
     # 長い文字列の変更は、変わった部分だけを示す（[-削除-]{+追加+}）。ほとんど書き換わっている場合は全体を示す
     $segments = $null
-    if ($Change -eq '変更' -and @('値', '数式', 'コメント', '図形') -contains $Kind -and [math]::Max($OldText.Length, $NewText.Length) -gt 20) {
+    if ($Change -eq '変更' -and @('値', '数式', 'コメント', '図形', '入力規則', 'ヘッダー・フッター', '名前の定義', 'リンク先') -contains $Kind -and [math]::Max($OldText.Length, $NewText.Length) -gt 20) {
         $td = Get-TextDiff $OldText $NewText
         if ($td.Similarity -ge 0.3) {
             $segments = $td.Segments
-            $detail = '{0}: {1}' -f $Kind, (Format-InlineDiff $segments)
+            $detail = '{0}: {1}' -f $what, (Format-InlineDiff $segments)
+            if ($Label) { $segments = @([pscustomobject]@{ Op = '='; Text = $Label + ': ' }) + @($segments) }
         }
     }
     if ($DetailText) { $detail = $DetailText }
-    if ($oldLocation -and $NewCell) { $detail += "（旧 $OldCell）" }
+    if ($Label) {
+        if ($OldText) { $OldText = $Label + ': ' + $OldText }
+        if ($NewText) { $NewText = $Label + ': ' + $NewText }
+    }
+    # 結合・入力規則の範囲の変更は、旧の範囲が文の中にある
+    if ($oldLocation -and $NewCell -and -not ($script:SettingKinds -contains $Kind -and $detail.Contains($OldCell))) { $detail += "（旧 $OldCell）" }
 
     $d = [pscustomobject]@{
         File        = $script:CurrentFile
@@ -1602,6 +1902,8 @@ function Compare-Sheet {
     }
     Merge-Renumbering -From $firstDiff -Numbers $movedNumbers
     Sort-SheetDiff -From $firstDiff
+    # 設定（結合・入力規則など）の範囲が、行・列の挿入・削除で動いただけかを調べるのに使う（Get-SheetMap）
+    $script:SheetAligns[$Sheet] = @{ OldName = $script:OldSheetName; Same = $sameCells; Pairs = $pairs; Moved = $moved; Columns = $cm; Added = $added; Removed = $removed; Map = $null }
     $script:OldSheetName = $null
 }
 
@@ -1960,6 +2262,404 @@ function Merge-Renumbering {
     foreach ($d in $kept) { $script:Diffs.Add($d) }
 }
 
+# ---------------------------------------------------------------- 設定の比較
+
+
+$script:SheetAligns = @{}   # いま比べている組の、新のシート名 → 行・列の対応付け（Compare-Sheet）
+
+function Get-SheetMap {
+    #     旧のシートの行・列が、新のどこに動いたか。OldName（旧のシート名）、Row・Col（対応の付いた旧と新の番号。@{ Old; New; At }）、
+    #     AddedRows・RemovedRows・AddedCols・RemovedCols（足した・消した行と列の番号）。設定の違うシートでだけ、1 回だけ作る。対応付けの無いシートは $null
+    param([string] $Sheet)
+    $a = $script:SheetAligns[$Sheet]
+    if (-not $a) { return $null }
+    if ($a.Map) { return $a.Map }
+    $axis = {
+        param($Pairs, [hashtable] $Skip)
+        $at = @{}
+        $o = New-Object System.Collections.Generic.List[int]; $n = New-Object System.Collections.Generic.List[int]
+        foreach ($p in $Pairs) {
+            $at[$p[0]] = $p[1]
+            if (-not $Skip.ContainsKey($p[0])) { $o.Add($p[0]); $n.Add($p[1]) }
+        }
+        $oldNumbers = $o.ToArray(); $newNumbers = $n.ToArray()
+        [array]::Sort($oldNumbers, $newNumbers)
+        @{ Old = $oldNumbers; New = $newNumbers; At = $at }
+    }
+    $numbers = { param($Items) $h = @{}; foreach ($x in $Items) { $h[$x] = $true }; $h }
+    $movedRows = @{}
+    foreach ($m in $a.Moved) { $movedRows[[int]$m[0]] = $true }
+    $rowPairs = @(); $colPairs = @(); $addedCols = @(); $removedCols = @()
+    # セルがすべて同じシートは、行も列も動いていない
+    if (-not $a.Same) { $rowPairs = @($a.Pairs | ForEach-Object { , @([int]$_[0], [int]$_[1]) }) }
+    if ($a.Columns) {
+        $colPairs = @($a.Columns.NewToOld.Keys | ForEach-Object { , @((Get-ColumnIndex $a.Columns.NewToOld[$_]), (Get-ColumnIndex $_)) })
+        $addedCols = @($a.Columns.AddedCols | ForEach-Object { Get-ColumnIndex $_ })
+        $removedCols = @($a.Columns.RemovedCols | ForEach-Object { Get-ColumnIndex $_ })
+    }
+    $a.Map = @{
+        OldName = $a.OldName
+        Row = & $axis $rowPairs $movedRows; Col = & $axis $colPairs @{}
+        AddedRows = & $numbers @($a.Added | ForEach-Object { [int]$_ }); RemovedRows = & $numbers @($a.Removed | ForEach-Object { [int]$_ })
+        AddedCols = & $numbers $addedCols; RemovedCols = & $numbers $removedCols
+        Still = $false   # 行も列も動いていない
+    }
+    $a.Map.Still = $a.Added.Count + $a.Removed.Count + $addedCols.Count + $removedCols.Count -eq 0 -and
+        @($rowPairs | Where-Object { $_[0] -ne $_[1] }).Count -eq 0 -and @($colPairs | Where-Object { $_[0] -ne $_[1] }).Count -eq 0
+    return $a.Map
+}
+
+function Get-MovedNumber {
+    #     旧の行（列）の番号が、新で何番目になるか。値の無い行は、すぐ上・すぐ下の行と同じだけ動いたとみなす（どちらとも言えなければ両方）
+    param($Axis, [int] $Old, [int] $Max)
+    if ($Old -ge $Max -or $Axis.Old.Length -eq 0) { return $Old }
+    if ($Axis.At.ContainsKey($Old)) { return $Axis.At[$Old] }
+    $i = [array]::BinarySearch($Axis.Old, $Old)
+    if ($i -lt 0) { $i = -bnot $i }
+    $first = $null
+    if ($i -gt 0) { $first = $Old + $Axis.New[$i - 1] - $Axis.Old[$i - 1]; $first }
+    if ($i -lt $Axis.Old.Length) { $second = $Old + $Axis.New[$i] - $Axis.Old[$i]; if ($second -ne $first) { $second } }
+}
+
+function ConvertTo-RangeBox {
+    #     「B5:D5」「$A:$B」「3:5」などの範囲を、左の列・上の行・右の列・下の行の番号にする。範囲でなければ $null。
+    #     Rows・Cols（足した・消した行と列）を渡すと、端のその行・列を除く。すべてその中なら Inside を $true にする
+    param([string] $Ref, [hashtable] $Rows, [hashtable] $Cols)
+    $m = [regex]::Match($Ref.Replace('$', ''), '^([A-Za-z]{1,3})?(\d{1,7})?(?::([A-Za-z]{1,3})?(\d{1,7})?)?$')
+    if (-not $m.Success -or $m.Length -eq 0) { return $null }
+    $c1 = 1; $r1 = 1; $c2 = $maxColumn; $r2 = $maxRow
+    if ($m.Groups[1].Success) { $c1 = $c2 = Get-ColumnIndex $m.Groups[1].Value.ToUpperInvariant() }
+    if ($m.Groups[2].Success) { $r1 = $r2 = [int]$m.Groups[2].Value }
+    if ($m.Groups[3].Success) { $c2 = Get-ColumnIndex $m.Groups[3].Value.ToUpperInvariant() }
+    if ($m.Groups[4].Success) { $r2 = [int]$m.Groups[4].Value }
+    if ($Rows) {
+        while ($r1 -le $r2 -and $Rows.ContainsKey($r1)) { $r1++ }
+        while ($r2 -gt $r1 -and $Rows.ContainsKey($r2)) { $r2-- }
+        while ($c1 -le $c2 -and $Cols.ContainsKey($c1)) { $c1++ }
+        while ($c2 -gt $c1 -and $Cols.ContainsKey($c2)) { $c2-- }
+    }
+    return [pscustomobject]@{ C1 = $c1; R1 = $r1; C2 = $c2; R2 = $r2; Inside = ($r1 -gt $r2 -or $c1 -gt $c2) }
+}
+
+function Get-MovedKeys {
+    #     旧の範囲（消した行・列を除いたもの）が、新で動いた先の候補（「列,行,列,行」）
+    param($Box, $Map)
+    foreach ($r1 in @(Get-MovedNumber $Map.Row $Box.R1 $maxRow)) { foreach ($r2 in @(Get-MovedNumber $Map.Row $Box.R2 $maxRow)) {
+            foreach ($c1 in @(Get-MovedNumber $Map.Col $Box.C1 $maxColumn)) { foreach ($c2 in @(Get-MovedNumber $Map.Col $Box.C2 $maxColumn)) {
+                    if ($r1 -le $r2 -and $c1 -le $c2) { '{0},{1},{2},{3}' -f $c1, $r1, $c2, $r2 }
+                } }
+        } }
+}
+
+function Compare-RangeSet {
+    #     旧と新の範囲の並びから、行・列の挿入・削除でセルと一緒に動いただけのもの（足した・消した行や列の中のものも）を除いた残り。@{ Old; New }
+    param([object[]] $OldItems, [object[]] $NewItems, $Map)
+    $empty = @{ Old = @(); New = @() }
+    if ($OldItems.Count + $NewItems.Count -eq 0) { return $empty }
+    # ほとんどのシートは、範囲が 1 つも変わっていないか、行も列も動いていない。番地を比べるだけで済ませる
+    $oldRefs = @{}; $newRefs = @{}
+    foreach ($x in $OldItems) { $oldRefs[$x.Ref] = $x }
+    foreach ($x in $NewItems) { $newRefs[$x.Ref] = $x }
+    $oldRest = @(foreach ($x in $OldItems) { if (-not $newRefs.ContainsKey($x.Ref)) { $x } })
+    $newRest = @(foreach ($x in $NewItems) { if (-not $oldRefs.ContainsKey($x.Ref)) { $x } })
+    if ($oldRest.Count + $newRest.Count -eq 0) { return $empty }
+    if ($Map.Still) { return @{ Old = $oldRest; New = $newRest } }
+    $free = @{}
+    foreach ($x in $NewItems) {
+        $box = ConvertTo-RangeBox $x.Ref $Map.AddedRows $Map.AddedCols
+        if ($box -and $box.Inside) { continue }
+        $key = $x.Ref
+        if ($box) { $key = '{0},{1},{2},{3}' -f $box.C1, $box.R1, $box.C2, $box.R2 }
+        if (-not $free.ContainsKey($key)) { $free[$key] = New-Object System.Collections.Generic.List[object] }
+        $free[$key].Add($x)
+    }
+    $used = New-Object 'System.Collections.Generic.HashSet[object]'
+    $left = New-Object System.Collections.Generic.List[object]
+    foreach ($x in $OldItems) {
+        $box = ConvertTo-RangeBox $x.Ref $Map.RemovedRows $Map.RemovedCols
+        if ($box -and $box.Inside) { continue }
+        $keys = @($x.Ref)
+        if ($box) { $keys = @(Get-MovedKeys $box $Map) }
+        $hit = $null
+        foreach ($k in $keys) { if ($free.ContainsKey($k) -and $free[$k].Count -gt 0) { $hit = $k; break } }
+        if ($null -eq $hit) { $left.Add($x); continue }
+        [void]$used.Add($free[$hit][0]); $free[$hit].RemoveAt(0)
+    }
+    # 番地が同じままのもの（行を挿入せずに、値だけを下の行に写したときなど）
+    $rest = New-Object System.Collections.Generic.List[object]
+    foreach ($k in $free.Keys) { foreach ($x in $free[$k]) { $rest.Add($x) } }
+    $byRef = @{}
+    foreach ($x in $rest) { $byRef[$x.Ref] = $x }
+    $oldRest = @(foreach ($x in $left) { if ($byRef.ContainsKey($x.Ref)) { [void]$used.Add($byRef[$x.Ref]); $byRef.Remove($x.Ref) } else { $x } })
+    $newRest = @(foreach ($x in $NewItems) { if ($byRef.ContainsKey($x.Ref) -and -not $used.Contains($x)) { $x } })
+    return @{ Old = $oldRest; New = $newRest }
+}
+
+# 数式の中の、文字列とセルの範囲（s はシート名、r は範囲）
+$settingRange = '(?<r>\$?[A-Za-z]{1,3}\$?\d{1,7}(?::\$?[A-Za-z]{1,3}\$?\d{1,7})?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?\d{1,7}:\$?\d{1,7})(?![\w.(!])'
+$script:SettingRefRx = New-Object System.Text.RegularExpressions.Regex(
+    '"(?:[^"]|"")*"|(?<![\]\w])(?<s>''(?:[^'']|'''')+''!|[^\s''"!\[\](){},;:=<>+\-*/^&%#$@~|`]+!)' + $settingRange + '|(?<![\w.$!])' + $settingRange)
+
+function Test-SameReference {
+    #     2 つの数式（名前の定義の参照範囲・入力規則の条件・リンクの場所）が同じか。行・列の挿入・削除とシート名の変更で、参照先と一緒に変わっただけなら同じとみなす。
+    #     Sheet はその数式のある（新の）シート
+    param([string] $Old, [string] $New, [string] $Sheet)
+    if ([string]::Equals($Old, $New, $ordinal)) { return $true }
+    $a = $script:SettingRefRx.Matches($Old); $b = $script:SettingRefRx.Matches($New)
+    if ($a.Count -eq 0 -or $a.Count -ne $b.Count) { return $false }
+    $atA = 0; $atB = 0
+    $sheetOf = { param($Match) $s = $Match.Groups['s'].Value; if (-not $s) { return '' }; $s = $s.Substring(0, $s.Length - 1); if ($s.StartsWith("'")) { $s = $s.Substring(1, $s.Length - 2).Replace("''", "'") }; $s }
+    for ($i = 0; $i -lt $a.Count; $i++) {
+        $x = $a[$i]; $y = $b[$i]
+        if (-not [string]::Equals($Old.Substring($atA, $x.Index - $atA), $New.Substring($atB, $y.Index - $atB), $ordinal)) { return $false }
+        $atA = $x.Index + $x.Length; $atB = $y.Index + $y.Length
+        $ra = $x.Groups['r'].Value; $rb = $y.Groups['r'].Value
+        if (-not $ra -or -not $rb) { if ([string]::Equals($x.Value, $y.Value, $ordinal)) { continue }; return $false }
+        $sa = & $sheetOf $x; $sb = & $sheetOf $y
+        if ((-not $sa) -ne (-not $sb)) { return $false }
+        $target = $sb
+        if (-not $target) { $target = $Sheet }
+        $map = Get-SheetMap $target
+        $oldName = $target
+        if ($map) { $oldName = $map.OldName }
+        if ($sa -and $sa -ne $oldName) { return $false }
+        if ($ra -eq $rb) { continue }
+        # $ と : の付け方は同じで、範囲が一緒に動いただけか
+        if (-not $map -or ($ra -replace '[A-Za-z]+', 'A' -replace '\d+', '1') -ne ($rb -replace '[A-Za-z]+', 'A' -replace '\d+', '1')) { return $false }
+        $boxA = ConvertTo-RangeBox $ra $map.RemovedRows $map.RemovedCols; $boxB = ConvertTo-RangeBox $rb $map.AddedRows $map.AddedCols
+        if (-not $boxA -or -not $boxB) { return $false }
+        if ($boxA.Inside -and $boxB.Inside) { continue }
+        if ($boxA.Inside -or $boxB.Inside -or @(Get-MovedKeys $boxA $map) -notcontains ('{0},{1},{2},{3}' -f $boxB.C1, $boxB.R1, $boxB.C2, $boxB.R2)) { return $false }
+    }
+    return [string]::Equals($Old.Substring($atA), $New.Substring($atB), $ordinal)
+}
+
+function Get-LinkText {
+    #     リンク先の表示（「一覧.xlsx#受注一覧!A1」など。同じ段落に 2 つ以上あれば「 / 」でつなぐ）
+    param($Item)
+    return @(foreach ($l in $Item.Links) {
+            $text = $l.Target
+            try { $text = [uri]::UnescapeDataString($l.Target) } catch { Write-Verbose "リンク先の文字を戻せませんでした: $($l.Target)" }
+            if ($l.Place) { if ($text) { $text += '#' }; $text += $l.Place }
+            $text
+        }) -join ' / '
+}
+
+function Test-SameLink {
+    #     リンク先が同じか。書き方が違っても、同じファイルを指していれば同じとみなす（版のフォルダを分けて保存すると、Excel が相対パスを書き直すため）
+    param($Old, $New, [string] $Sheet, [string] $OldDir, [string] $NewDir)
+    if ($Old.Links.Count -ne $New.Links.Count) { return $false }
+    for ($i = 0; $i -lt $Old.Links.Count; $i++) {
+        $o = $Old.Links[$i]; $n = $New.Links[$i]
+        if (-not [string]::Equals($o.Target, $n.Target, $ordinal)) {
+            $path = Get-LinkedFile $o.Target $OldDir
+            if (-not $path -or $path -ne (Get-LinkedFile $n.Target $NewDir)) { return $false }
+        }
+        if ($o.Target) { if (-not [string]::Equals($o.Place, $n.Place, $ordinal)) { return $false } }
+        elseif (-not (Test-SameReference $o.Place $n.Place $Sheet)) { return $false }
+    }
+    return $true
+}
+
+function Join-RangeItems {
+    #     縦に続く同じ列・同じ高さの範囲（B5:C5・B6:C6・B7:C7 など）を 1 つにまとめる。返り値: @{ Ref（全体の範囲）; Text（場所の書き方） } の並び
+    param([object[]] $Items)
+    $groups = New-Object System.Collections.Generic.List[object]
+    $open = @{}
+    foreach ($b in @($Items | ForEach-Object { $box = ConvertTo-RangeBox $_.Ref; if ($box) { $box | Add-Member -NotePropertyName Ref -NotePropertyValue $_.Ref -PassThru } else { [pscustomobject]@{ R1 = 0; C1 = 0; C2 = 0; R2 = 0; Ref = $_.Ref } } } | Sort-Object R1, C1)) {
+        $key = '{0},{1},{2}' -f $b.C1, $b.C2, ($b.R2 - $b.R1)
+        $g = $open[$key]
+        if ($g -and $g.Last.R2 + 1 -eq $b.R1) { $g.Last = $b; $g.Count++; continue }
+        $g = @{ First = $b; Last = $b; Count = 1 }
+        $open[$key] = $g
+        $groups.Add($g)
+    }
+    foreach ($g in $groups) {
+        if ($g.Count -eq 1) { [pscustomobject]@{ Ref = $g.First.Ref; Text = $g.First.Ref }; continue }
+        $from = (ConvertTo-ColumnName $g.First.C1) + $g.First.R1
+        [pscustomobject]@{ Ref = ('{0}:{1}{2}' -f $from, (ConvertTo-ColumnName $g.Last.C2), $g.Last.R2); Text = ('{0} ～ {1}（{2} か所）' -f $g.First.Ref, $g.Last.Ref, $g.Count) }
+    }
+}
+
+function Compare-SheetSettings {
+    #     対応するシートの、結合・入力規則・ヘッダーとフッター・リンク先を比べる
+    param([string] $Sheet, $Old, $New, [string] $OldDir, [string] $NewDir)
+    $map = Get-SheetMap $Sheet
+    if (-not $map) { return }
+
+    # ---- セルの結合。左上のセルが同じものは「変更」
+    $rest = Compare-RangeSet @($Old.Merges | ForEach-Object { [pscustomobject]@{ Ref = $_ } }) @($New.Merges | ForEach-Object { [pscustomobject]@{ Ref = $_ } }) $map
+    $byCorner = @{}
+    foreach ($x in $rest.New) { $byCorner[($x.Ref -split ':')[0]] = $x }
+    $gone = New-Object System.Collections.Generic.List[object]
+    foreach ($x in $rest.Old) {
+        $box = ConvertTo-RangeBox $x.Ref
+        $to = $null
+        if ($box) {
+            $corner = @(Get-MovedKeys ([pscustomobject]@{ C1 = $box.C1; R1 = $box.R1; C2 = $box.C1; R2 = $box.R1 }) $map)
+            foreach ($k in $corner) { $n = $k -split ','; $cell = (ConvertTo-ColumnName ([int]$n[0])) + $n[1]; if ($byCorner.ContainsKey($cell)) { $to = $byCorner[$cell]; $byCorner.Remove($cell); break } }
+        }
+        if ($to) { Add-Diff $Sheet $to.Ref $x.Ref 'セルの結合' '変更' $x.Ref $to.Ref } else { $gone.Add($x) }
+    }
+    foreach ($g in (Join-RangeItems $gone.ToArray())) { Add-Diff $Sheet $null $g.Ref 'セルの結合' '削除' $g.Text $null }
+    foreach ($g in (Join-RangeItems @($rest.New | Where-Object { $byCorner.ContainsKey(($_.Ref -split ':')[0]) }))) { Add-Diff $Sheet $g.Ref $null 'セルの結合' '追加' $null $g.Text }
+
+    # ---- 入力規則。内容が同じものどうしで範囲を比べ、残りは、セルの重なるものを「変更」にする
+    $newRules = @($New.Rules)
+    $oldLeft = New-Object System.Collections.Generic.List[object]; $newLeft = New-Object System.Collections.Generic.List[object]
+    $texts = @{}
+    foreach ($x in $newRules) { if (-not $texts.ContainsKey($x.Text)) { $texts[$x.Text] = New-Object System.Collections.Generic.List[object] }; $texts[$x.Text].Add($x) }
+    $oldTexts = [ordered]@{}
+    foreach ($x in $Old.Rules) {
+        # 参照する範囲が、行・列の挿入などで動いただけの条件は、新の書き方にそろえる
+        $text = $x.Text
+        if (-not $texts.ContainsKey($text)) { foreach ($t in $texts.Keys) { if (Test-SameReference $text $t $Sheet) { $text = $t; break } } }
+        if (-not $oldTexts.Contains($text)) { $oldTexts[$text] = New-Object System.Collections.Generic.List[object] }
+        $oldTexts[$text].Add([pscustomobject]@{ Text = $text; Ref = $x.Ref })
+    }
+    foreach ($text in @(@($oldTexts.Keys) + @($texts.Keys) | Select-Object -Unique)) {
+        $o = @(); $n = @()
+        if ($oldTexts.Contains($text)) { $o = $oldTexts[$text].ToArray() }
+        if ($texts.ContainsKey($text)) { $n = $texts[$text].ToArray() }
+        $r = Compare-RangeSet $o $n $map
+        foreach ($x in $r.Old) { $oldLeft.Add($x) }
+        foreach ($x in $r.New) { $newLeft.Add($x) }
+    }
+    $matched = New-Object 'System.Collections.Generic.HashSet[object]'
+    $boxes = @(foreach ($x in $oldLeft) {
+            $box = ConvertTo-RangeBox $x.Ref
+            if (-not $box) { continue }
+            [pscustomobject]@{ Item = $x; R1 = @(Get-MovedNumber $map.Row $box.R1 $maxRow)[0]; R2 = @(Get-MovedNumber $map.Row $box.R2 $maxRow)[-1]; C1 = @(Get-MovedNumber $map.Col $box.C1 $maxColumn)[0]; C2 = @(Get-MovedNumber $map.Col $box.C2 $maxColumn)[-1] }
+        })
+    foreach ($x in @($newLeft | Sort-Object { $b = ConvertTo-RangeBox $_.Ref; if ($b) { $b.R1 } else { 0 } }, { $b = ConvertTo-RangeBox $_.Ref; if ($b) { $b.C1 } else { 0 } })) {
+        $box = ConvertTo-RangeBox $x.Ref
+        $near = @()
+        if ($box) { $near = @($boxes | Where-Object { $_.R1 -le $box.R2 -and $_.R2 -ge $box.R1 -and $_.C1 -le $box.C2 -and $_.C2 -ge $box.C1 } | Sort-Object @{ e = { if ([string]::Equals($_.Item.Text, $x.Text, $ordinal)) { 0 } else { 1 } } }) }
+        if ($near.Count -eq 0) { Add-Diff $Sheet $x.Ref $null '入力規則' '追加' $null $x.Text; continue }
+        $from = $near[0].Item
+        [void]$matched.Add($from)
+        if ([string]::Equals($from.Text, $x.Text, $ordinal)) { Add-Diff $Sheet $x.Ref $from.Ref '入力規則' '変更' ('{0}（{1}）' -f $from.Text, $from.Ref) ('{0}（{1}）' -f $x.Text, $x.Ref) -DetailText ('入力規則の範囲: {0} → {1}（{2}）' -f $from.Ref, $x.Ref, (Get-Short $x.Text)) }
+        else { Add-Diff $Sheet $x.Ref $from.Ref '入力規則' '変更' $from.Text $x.Text }
+    }
+    foreach ($x in $oldLeft) { if (-not $matched.Contains($x)) { Add-Diff $Sheet $null $x.Ref '入力規則' '削除' $x.Text $null } }
+
+    # ---- ヘッダー・フッター
+    foreach ($name in @(@($Old.HeaderFooter.Keys) + @($New.HeaderFooter.Keys) | Select-Object -Unique)) {
+        $o = [string]$Old.HeaderFooter[$name]; $n = [string]$New.HeaderFooter[$name]
+        if ([string]::Equals($o, $n, $ordinal)) { continue }
+        $change = '変更'
+        if (-not $o) { $change = '追加' } elseif (-not $n) { $change = '削除' }
+        Add-Diff $Sheet $null $null 'ヘッダー・フッター' $change $o $n -Label $name
+    }
+
+    # ---- リンク先。セルのリンクは動いた先のセルと、図形のリンクは同じ名前の図形と比べる
+    $cells = @{}; $shapes = @{}
+    foreach ($x in $New.Links) { if ($x.Shape) { $shapes[$x.Shape] = $x } else { $cells[$x.Ref] = $x } }
+    foreach ($x in $Old.Links) {
+        $to = $null
+        if ($x.Shape) { if ($shapes.ContainsKey($x.Shape)) { $to = $shapes[$x.Shape]; $shapes.Remove($x.Shape) } }
+        else {
+            $box = ConvertTo-RangeBox $x.Ref $map.RemovedRows $map.RemovedCols
+            if ($box -and $box.Inside) { continue }
+            $refs = @()
+            if ($box) { $refs = @(Get-MovedKeys $box $map | ForEach-Object { $n = $_ -split ','; $s = (ConvertTo-ColumnName ([int]$n[0])) + $n[1]; $e = (ConvertTo-ColumnName ([int]$n[2])) + $n[3]; if ($s -eq $e) { $s } else { "${s}:$e" } }) }
+            foreach ($r in $refs + @($x.Ref)) { if ($cells.ContainsKey($r)) { $to = $cells[$r]; $cells.Remove($r); break } }
+        }
+        $label = ''
+        if ($x.Shape) { $label = '図形「{0}」のリンク先' -f $x.Shape }
+        if (-not $to) { Add-Diff $Sheet $null $x.Ref 'リンク先' '削除' (Get-LinkText $x) $null -Label $label }
+        elseif (-not (Test-SameLink $x $to $Sheet $OldDir $NewDir)) { Add-Diff $Sheet $to.Ref $x.Ref 'リンク先' '変更' (Get-LinkText $x) (Get-LinkText $to) -Label $label }
+    }
+    foreach ($x in $New.Links) {
+        if ($x.Shape) { if ($shapes[$x.Shape] -eq $x) { Add-Diff $Sheet $x.Ref $null 'リンク先' '追加' $null (Get-LinkText $x) -Label ('図形「{0}」のリンク先' -f $x.Shape) }; continue }
+        if ($cells[$x.Ref] -ne $x) { continue }
+        $box = ConvertTo-RangeBox $x.Ref $map.AddedRows $map.AddedCols
+        if (-not ($box -and $box.Inside)) { Add-Diff $Sheet $x.Ref $null 'リンク先' '追加' $null (Get-LinkText $x) }
+    }
+}
+
+function Compare-DefinedNames {
+    #     名前の定義と、印刷範囲・印刷タイトルを比べる。シートに限った名前はそのシート、ブック全体の名前は参照しているシート（分からなければ最初のシート）の差分にする
+    param($OldNames, $NewNames, $OldBook, $NewBook, [hashtable] $NewNameOf)
+    $key = { param([string] $Scope, [string] $Name) $Scope + '!' + $Name }
+    $old = @{}
+    foreach ($x in $OldNames) { if (-not $x.Scope -or $NewNameOf.ContainsKey($x.Scope)) { $old[(& $key $(if ($x.Scope) { $NewNameOf[$x.Scope] } else { '' }) $x.Name)] = $x } }
+    $firstSheet = @($NewBook.Keys)[0]
+    $add = {
+        param($O, $N)
+        $x = $N
+        if (-not $x) { $x = $O }
+        $kind = '名前の定義'; $label = '名前「{0}」' -f $x.Name; $sheet = ''
+        if ($N) { $sheet = $N.Scope } elseif ($O.Scope) { $sheet = $NewNameOf[$O.Scope] }
+        $show = { param($Item) if ($Item) { '=' + $Item.Formula } else { $null } }
+        if ($x.Name -like '_xlnm.Print_*') {
+            $kind = '印刷範囲'; $label = '印刷範囲'
+            if ($x.Name -like '*Titles') { $label = '印刷タイトル' }
+            # 範囲は、そのシートの中なので、シート名と $ を除いて書く
+            $show = { param($Item) if ($Item) { ([regex]::Replace($Item.Formula, '(?:''(?:[^'']|'''')+''|[^\s'',!]+)!', '') -replace '\$', '') } else { $null } }
+        }
+        elseif ($x.Name -like '_xlnm.*') { $label = '名前「{0}」' -f $x.Name.Substring(6) }
+        if (-not $sheet) {
+            foreach ($m in $script:SettingRefRx.Matches($x.Formula)) {
+                $s = $m.Groups['s'].Value
+                if (-not $s) { continue }
+                $s = $s.Substring(0, $s.Length - 1).Trim("'").Replace("''", "'")
+                if (-not $N -and $NewNameOf.ContainsKey($s)) { $s = $NewNameOf[$s] }
+                if ($NewBook.Contains($s)) { $sheet = @($NewBook.Keys | Where-Object { $_ -eq $s })[0]; break }
+            }
+            if (-not $sheet) { $sheet = $firstSheet }
+        }
+        $script:OldSheetName = $sheet
+        foreach ($k in $NewNameOf.Keys) { if ($NewNameOf[$k] -eq $sheet) { $script:OldSheetName = $k } }
+        $change = '変更'
+        if (-not $O) { $change = '追加' } elseif (-not $N) { $change = '削除' }
+        Add-Diff $sheet $null $null $kind $change (& $show $O) (& $show $N) -Label $label
+        $script:OldSheetName = $null
+    }
+    $kept = @($NewNameOf.Values)
+    foreach ($x in $NewNames) {
+        # 足したシートの名前は、シートの追加に含まれる
+        if ($x.Scope -and $kept -notcontains $x.Scope) { continue }
+        $k = & $key $x.Scope $x.Name
+        $o = $old[$k]
+        $old.Remove($k)
+        if (-not $o -or -not (Test-SameReference $o.Formula $x.Formula $x.Scope)) { & $add $o $x }
+    }
+    foreach ($x in $OldNames) { if ($old.ContainsValue($x)) { & $add $x $null } }
+}
+
+function Compare-BookSettings {
+    #     セルの中身ではない設定（Read-BookSettings）を比べ、差分をシートの順に入れる。シートの中身を比べたあとに呼ぶ（行・列の対応付けを使う）
+    param($Old, $New, $OldBook, $NewBook, [hashtable] $NewNameOf, [int] $First)
+    $from = $script:Diffs.Count
+    foreach ($oldName in $OldBook.Keys) {
+        if (-not $NewNameOf.ContainsKey($oldName)) { continue }
+        $sheet = $NewNameOf[$oldName]
+        $a = $Old.Sheets[$oldName]; $b = $New.Sheets[$sheet]
+        if (-not $a -or -not $b) { continue }
+        $script:OldSheetName = $oldName
+        $states = @(foreach ($x in $a, $b) { switch ($x.State) { 'hidden' { '非表示' } 'veryHidden' { '非表示（「再表示」に出ない）' } default { '表示' } } })
+        if ($states[0] -ne $states[1]) { Add-Diff $sheet $null $null 'シートの表示' '変更' $states[0] $states[1] }
+        if (-not [string]::Equals($a.Signature, $b.Signature, $ordinal)) { Compare-SheetSettings $sheet (Get-SheetSettings $a) (Get-SheetSettings $b) $Old.Dir $New.Dir }
+        $script:OldSheetName = $null
+    }
+    Compare-DefinedNames $Old.Names $New.Names $OldBook $NewBook $NewNameOf
+    if ($script:Diffs.Count -eq $from) { return }
+
+    # 足した差分を、そのシートの差分の中の、セルの順の位置に入れる
+    $orderOf = @{}
+    foreach ($s in @($NewBook.Keys) + @($OldBook.Keys)) { if (-not $orderOf.ContainsKey($s)) { $orderOf[$s] = $orderOf.Count } }
+    $all = $script:Diffs.GetRange($First, $script:Diffs.Count - $First)
+    $script:Diffs.RemoveRange($First, $script:Diffs.Count - $First)
+    $groups = @{}
+    foreach ($d in $all) { $k = [int]$orderOf[$d.Sheet]; if (-not $groups.ContainsKey($k)) { $groups[$k] = New-Object System.Collections.Generic.List[object] }; $groups[$k].Add($d) }
+    foreach ($k in @($groups.Keys | Sort-Object)) {
+        $at = $script:Diffs.Count
+        $script:Diffs.AddRange($groups[$k])
+        Sort-SheetDiff -From $at
+    }
+}
+
 function Sort-SheetDiff {
     #     シートの中の差分を、上の行から順（同じ行なら左の列から）に並べ替える。
     #     削除した行・セルは旧の行番号の位置に置く。同じ位置どうしは見つけた順のまま
@@ -2023,6 +2723,19 @@ function Compare-Book {
     $oldBook = Read-Book $OldPath
     $newBook = Read-Book $NewPath
     $firstDiff = $script:Diffs.Count
+    $script:SheetAligns = @{}
+    # セルの中身ではない設定。Word の文書は、リンク先だけ
+    $oldSettings = $null; $newSettings = $null
+    if ((Test-WordPath $OldPath) -and (Test-WordPath $NewPath)) {
+        # ヘッダーや脚注を足した・無くしたときも、シートではなく行の追加・削除にする
+        foreach ($s in @($oldBook.Keys)) { if (-not $newBook.Contains($s)) { $newBook[$s] = New-SheetData } }
+        foreach ($s in @($newBook.Keys)) { if (-not $oldBook.Contains($s)) { $oldBook[$s] = New-SheetData } }
+        $oldSettings = Get-WordSettings $oldBook $OldPath; $newSettings = Get-WordSettings $newBook $NewPath
+    }
+    else {
+        try { $oldSettings = Read-BookSettings $OldPath; $newSettings = Read-BookSettings $NewPath }
+        catch { $oldSettings = $null; Write-Warning ('{0}: 入力規則・ヘッダー・リンク先などを読めませんでした（セルと図形だけを比べます）: {1}' -f [System.IO.Path]::GetFileName($NewPath), $_.Exception.Message) }
+    }
     # グラフィカルな差分（-OutHtml）は、シートの中身も使う（ConvertTo-BookHtmlPart）
     if ($OutHtml) { $script:HtmlBooks = @{ Old = $oldBook; New = $newBook } }
 
@@ -2059,6 +2772,11 @@ function Compare-Book {
     foreach ($sheet in $oldBook.Keys) {
         if (-not $newBook.Contains($sheet) -and -not $renamedOld.ContainsKey($sheet)) { Add-Diff $sheet $null $null 'シート' '削除' ("{0} 行" -f $oldBook[$sheet].Rows.Count) $null }
     }
+    if ($oldSettings -and $newSettings) {
+        $newNameOf = @{}   # 旧のシート名 → 対応する新のシート名
+        foreach ($s in $newBook.Keys) { if ($oldBook.Contains($s)) { $newNameOf[$s] = $s } elseif ($renamed.ContainsKey($s)) { $newNameOf[$renamed[$s]] = $s } }
+        Compare-BookSettings $oldSettings $newSettings $oldBook $newBook $newNameOf $firstDiff
+    }
     Set-DiffTags -OldBook $oldBook -NewBook $newBook -First $firstDiff
     # 改訂履歴との突き合わせには、改訂履歴のシートの変更（版情報）も要る。外す表記だけの変更は、記載漏れとして扱わない
     $diffs = @($script:Diffs.GetRange($firstDiff, $script:Diffs.Count - $firstDiff).ToArray() | Where-Object { -not ($_.Tag -eq '表記' -and $Ignore -contains '表記') })
@@ -2090,8 +2808,9 @@ function ConvertTo-NotationKey {
 
 function Set-DiffTags {
     #     First 番目からの差分に分類（Tag）を付ける
-    #       表記    値・数式・コメント・図形の変更のうち、全角・半角、空白・改行、英字の大文字・小文字だけが違うもの
-    #       版情報  改訂履歴のシートの変更と、版数・更新日・更新者などの欄（左隣の見出しで判断。表の中の行は除く）の値の変更
+    #       表記    値・数式・コメント・図形・ヘッダーなどの変更のうち、全角・半角、空白・改行、英字の大文字・小文字だけが違うもの
+    #       版情報  改訂履歴のシートの変更と、版数・更新日・更新者などの欄（左隣の見出しで判断。表の中の行は除く）の値の変更、
+    #               ヘッダー・フッターの版数・日付だけの変更
     param($OldBook, $NewBook, [int] $First)
     for ($i = $First; $i -lt $script:Diffs.Count; $i++) {
         $d = $script:Diffs[$i]
@@ -2099,7 +2818,8 @@ function Set-DiffTags {
         if ($d.Kind -ne 'シート' -and $d.Sheet -match $HistorySheet) { $tag = '版情報' }
         elseif (@('値', '数式') -contains $d.Kind -and (($d.NewCell -and $NewBook.Contains($d.Sheet) -and (Test-BookkeepingCell $NewBook[$d.Sheet] $d.NewCell)) -or
                 ($d.OldCell -and $OldBook.Contains($d.OldSheet) -and (Test-BookkeepingCell $OldBook[$d.OldSheet] $d.OldCell)))) { $tag = '版情報' }
-        elseif ($d.Change -eq '変更' -and @('値', '数式', 'コメント', '図形') -contains $d.Kind -and -not [string]::Equals($d.Old, $d.New, $ordinal) -and
+        elseif ($d.Change -eq '変更' -and ($d.Kind -eq 'ヘッダー・フッター' -or ($d.Kind -eq '値' -and @('ヘッダー', 'フッター') -contains $d.Sheet -and (Test-WordPath $d.Path))) -and (Test-VersionTextOnly $d.Old $d.New)) { $tag = '版情報' }
+        elseif ($d.Change -eq '変更' -and @('値', '数式', 'コメント', '図形', 'ヘッダー・フッター', '入力規則') -contains $d.Kind -and -not [string]::Equals($d.Old, $d.New, $ordinal) -and
                 [string]::Equals((ConvertTo-NotationKey $d.Old), (ConvertTo-NotationKey $d.New), $ordinal)) { $tag = '表記' }
         if (-not $tag) { continue }
         $d.Tag = $tag
@@ -2107,15 +2827,24 @@ function Set-DiffTags {
     }
 }
 
+function Test-VersionTextOnly {
+    #     2 つの文字が、版数（第1.0版・Ver.1.0・版数 1.0 など）と日付のほかは同じか
+    param([string] $Old, [string] $New)
+    $bare = { param([string] $Text) [regex]::Replace($Text.Normalize([System.Text.NormalizationForm]::FormKC), '\d{4}\s*[/\-.年]\s*\d{1,2}\s*[/\-.月]\s*\d{1,2}\s*日?|(?:第\s*)?\d+(?:\.\d+)*\s*版|版数?\s*:?\s*\d+(?:\.\d+)*|(?<![A-Za-z])(?:Version|Ver|Rev|V)[.:\s]*\d+(?:\.\d+)*', '#', 'IgnoreCase') }
+    return [string]::Equals((& $bare $Old), (& $bare $New), $ordinal)
+}
+
 function Remove-IgnoredDiffs {
-    #     First 番目からの差分のうち、-Ignore の分類のものを外す
+    #     First 番目からの差分のうち、-Ignore の分類のもの（「設定」は、入力規則・ヘッダー・フッターなどの種類のもの）を外す
     param([int] $First)
     if (-not $Ignore) { return }
     for ($i = $script:Diffs.Count - 1; $i -ge $First; $i--) {
-        if ($Ignore -contains $script:Diffs[$i].Tag) {
-            $script:IgnoredCounts[$script:Diffs[$i].Tag]++
-            $script:Diffs.RemoveAt($i)
-        }
+        $tag = ''
+        if ($Ignore -contains $script:Diffs[$i].Tag) { $tag = $script:Diffs[$i].Tag }
+        elseif ($Ignore -contains '設定' -and $script:SettingKinds -contains $script:Diffs[$i].Kind) { $tag = '設定' }
+        if (-not $tag) { continue }
+        $script:IgnoredCounts[$tag]++
+        $script:Diffs.RemoveAt($i)
     }
 }
 
@@ -2202,7 +2931,7 @@ function Test-TableRow {
 }
 
 function Get-ChangeGroups {
-    #     改訂履歴のシート以外の変更（値・数式・行・列・シートと、図形・画像）を、行（列・シートの変更はそれぞれ 1 件、図形・画像はシートごとに 1 件）ごとにまとめ、
+    #     改訂履歴のシート以外の変更（値・数式・行・列・シートと、図形・画像・入力規則・ヘッダーなど）を、行（列・シートの変更はそれぞれ 1 件、図形・画像・入力規則などはシートごとに 1 件）ごとにまとめ、
     #     行を表す語（改訂履歴と突き合わせる語）と、改訂履歴に書く文をつくる。版数・更新日などの欄の変更は除く。
     #     返り値: [ordered] キー → @{ Sheet; OldSheet; NewCell; OldCell; Terms; Label; Texts }
     param($OldBook, $NewBook, $Diffs)
@@ -2210,7 +2939,7 @@ function Get-ChangeGroups {
     $hist = @($NewBook.Keys | Where-Object { $_ -match $HistorySheet })[0]
     $groups = [ordered]@{}
     foreach ($d in $Diffs) {
-        if ($d.Sheet -eq $hist -or @('値', '数式', '行', '列', 'シート', '画像', '図形') -notcontains $d.Kind) { continue }
+        if ($d.Sheet -eq $hist -or $d.Tag -eq '版情報' -or @('値', '数式', '行', '列', 'シート', '画像', '図形', '入力規則', 'ヘッダー・フッター', 'リンク先', 'シートの表示') -notcontains $d.Kind) { continue }
         $useOld = $d.Change -eq '削除' -and $d.Kind -ne '値' -and $d.Kind -ne '数式'
         $sheetName = $d.Sheet
         $book = $NewBook
@@ -2228,12 +2957,13 @@ function Get-ChangeGroups {
                 else { $text = 'シートを{0}' -f $d.Change }
                 $label = ''
             }
-            { $_ -eq '画像' -or $_ -eq '図形' } {
+            { @('画像', '図形', '入力規則', 'ヘッダー・フッター', 'リンク先', 'シートの表示') -contains $_ } {
                 # 画面レイアウトのスクリーンショットの貼り替えなど。シート名を、改訂履歴と突き合わせる語にする
                 $key = 'D|{0}|{1}' -f $useOld, $sheetName
                 $terms = @($sheetName | Where-Object { Test-HistoryTerm $_ })
                 $label = ''
                 $text = '{0}を{1}' -f $d.Kind, $d.Change
+                if ($d.Kind -eq 'シートの表示') { $text = 'シートを{0}に変更' -f ($d.New -replace '（.*$', '') }
             }
             '列' {
                 $key = 'C|{0}|{1}|{2}' -f $useOld, $sheetName, $col
@@ -3405,7 +4135,7 @@ function Get-PairResult {
     if ($Ahead -and @(@($Item.Old, $Item.New) | Where-Object { [System.IO.Path]::GetExtension($_) -match '^\.xlsb?$' }).Count -gt 0) { return @{ Later = $true } }
     $kept = @($script:Diffs, $script:IgnoredCounts, $script:HistoryDrafts)
     $result = @{
-        File = $Item.File; Diffs = New-Object System.Collections.Generic.List[object]; Ignored = @{ '表記' = 0; '版情報' = 0 }; Drafts = New-Object System.Collections.Generic.List[object]
+        File = $Item.File; Diffs = New-Object System.Collections.Generic.List[object]; Ignored = @{ '表記' = 0; '版情報' = 0; '設定' = 0 }; Drafts = New-Object System.Collections.Generic.List[object]
         HtmlPart = $null; Warnings = New-Object System.Collections.Generic.List[string]; Error = $null; Later = $false
     }
     $script:Diffs = $result.Diffs; $script:IgnoredCounts = $result.Ignored; $script:HistoryDrafts = $result.Drafts; $script:HtmlBooks = $null; $script:HtmlAlign = @{}
@@ -3610,7 +4340,7 @@ foreach ($p in $pairs) {
         }
         elseif (-not $p.New) { Add-Diff '' $null $null 'ファイル' '削除' $p.Relative $null; $state = '削除' }
         else {
-            $ignoredBefore = @{ '表記' = $script:IgnoredCounts['表記']; '版情報' = $script:IgnoredCounts['版情報'] }
+            $ignoredBefore = $script:IgnoredCounts.Clone()
             $result = Get-ToolResult $work $itemIndex $readPair
             $itemIndex++
             Add-PairResult $result
@@ -3624,7 +4354,7 @@ foreach ($p in $pairs) {
             if ($p.Label -and $null -ne $oldVersion -and $null -ne $newVersion -and $oldVersion -ne $newVersion) {
                 $added = @($script:Diffs.GetRange($before, $script:Diffs.Count - $before).ToArray())
                 $versionInfo = @($added | Where-Object { $_.Tag -eq '版情報' }).Count + $script:IgnoredCounts['版情報'] - $ignoredBefore['版情報']
-                $others = @($added | Where-Object { $_.Tag -ne '版情報' }).Count + $script:IgnoredCounts['表記'] - $ignoredBefore['表記']
+                $others = @($added | Where-Object { $_.Tag -ne '版情報' }).Count + $script:IgnoredCounts['表記'] - $ignoredBefore['表記'] + $script:IgnoredCounts['設定'] - $ignoredBefore['設定']
                 if ($versionInfo -gt 0 -and $others -eq 0) { $overwritten.Add(('{0} → {1}' -f [System.IO.Path]::GetFileName($p.Old), [System.IO.Path]::GetFileName($p.New))) }
             }
         }
@@ -3744,7 +4474,7 @@ $states = $summary | Group-InOrder State | ForEach-Object { '{0} {1}' -f $_.Name
 $line = "{0} ファイル: {1} / 差分 {2} 件" -f $summary.Count, ($states -join ' / '), $script:Diffs.Count
 $tagged = @(@('表記', '表記のみ'), @('版情報', '版情報') | ForEach-Object { $n = @($script:Diffs | Where-Object Tag -eq $_[0]).Count; if ($n -gt 0) { '{0} {1} 件' -f $_[1], $n } })
 if ($tagged.Count -gt 0) { $line += '（うち ' + ($tagged -join '・') + '）' }
-$dropped = @(@('表記', '表記のみ'), @('版情報', '版情報') | ForEach-Object { if ($script:IgnoredCounts[$_[0]] -gt 0) { '{0} {1} 件' -f $_[1], $script:IgnoredCounts[$_[0]] } })
+$dropped = @(@('表記', '表記のみ'), @('版情報', '版情報'), @('設定', '設定') | ForEach-Object { if ($script:IgnoredCounts[$_[0]] -gt 0) { '{0} {1} 件' -f $_[1], $script:IgnoredCounts[$_[0]] } })
 if ($dropped.Count -gt 0) { $line += ' / 除いた差分: ' + ($dropped -join '・') }
 Write-Host $line
 $moved = @($pairs | Where-Object { $_.OldName })
@@ -3775,7 +4505,9 @@ if ($OutHistory) {
 #     -CompareFormat を付けると、文字の書式（太字・斜体・下線・取り消し線・文字色）と塗りつぶし、文字列の一部だけの書式も比べます。
 #     全角・半角などの表記だけの変更と、版数・更新日・改訂履歴の変更には分類（表記・版情報）を付け、-Ignore で外せます。
 #
-#     Word（.docx / .docm）は、本文の段落と表の行を文書の順に 1 つのシート「本文」の行として読み、同じ方法で比べます（書式・図・コメントは比べません）。
+#     入力規則・ヘッダーとフッター・リンク先・セルの結合・シートの表示/非表示・印刷範囲・名前の定義の変更も出します（.xlsx / .xlsm。-Ignore 設定 で外せます）。
+#     Word（.docx / .docm）は、本文の段落と表の行を文書の順に 1 つのシート「本文」の行として読み、同じ方法で比べます。
+#     ヘッダー・フッター・脚注は別のシートとして比べ、コメントとリンク先の変更も出します（書式・図は比べません）。
 #
 #     フォルダどうしを指定すると、同じ相対パスのファイルを比べ、片方にしかないファイルは追加・削除として出力します。
 #     片方にしかないファイルどうしで中身がよく似ていれば、名前か場所が変わった同じファイルとみなして中身を比べ、「名前変更」「移動」も出力します。
@@ -3835,8 +4567,10 @@ if ($OutHistory) {
 # .PARAMETER Ignore
 #     結果から外す差分の分類（複数可）。
 #       表記    全角・半角、空白・改行、英字の大文字・小文字だけが違う変更（表記ゆれを直したときなど）
-#       版情報  改訂履歴のシートの変更と、版数・更新日・更新者などの欄の変更（版を上げるたびに変わるもの。表の中の行は除く）
-#     指定しなくても、これらの差分は分類（Tag。一覧の「分類」の列）を付けて出力し、HTML では絞り込みで隠せます。
+#       版情報  改訂履歴のシートの変更と、版数・更新日・更新者などの欄の変更（版を上げるたびに変わるもの。表の中の行は除く）と、
+#               ヘッダー・フッターの版数・日付だけの変更
+#       設定    入力規則・ヘッダーとフッター・リンク先・セルの結合・シートの表示・印刷範囲・名前の定義の変更
+#     指定しなくても、表記・版情報の差分は分類（Tag。一覧の「分類」の列）を付けて出力し、HTML では絞り込みで隠せます。
 #
 # .PARAMETER OutHistory
 #     改訂履歴に書く文の下書きを CSV（ファイル・改訂箇所・改訂内容・場所。UTF-8 BOM 付き）に保存します。
@@ -3906,4 +4640,5 @@ if ($OutHistory) {
 #
 # .NOTES
 #     要件: PowerShell 5.1 以降。.xlsx / .xlsm は Excel 不要。同じフォルダに ExcelTools.psm1 と Search-Excel.ps1 が必要です。
+#     条件付き書式・列幅と行の高さ・行や列の非表示・シートの保護・マクロは比べません。
 #     列の挿入・削除は、列ごとの値の集まりが似ている列どうしを対応付けて見つけます（値の少ない列は見つけにくい）。

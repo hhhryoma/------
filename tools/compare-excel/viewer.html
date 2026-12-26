@@ -182,7 +182,7 @@
       <div class="group" id="review"><span id="progress" class="muted"></span><label title="確認（OK・指摘）を付けた差分を、下の一覧に出さない"><input type="checkbox" id="onlyOpen">未確認だけ</label><button id="saveCsv" title="「指摘」にした差分を、指摘管理表の形の CSV に保存します（Measure-ReviewQuality.ps1 でそのまま集計できます）">指摘を CSV に保存</button><button id="saveNotes" title="確認・指摘の記録をファイルに書き出します。ほかのレビュアーに渡したり、別の PC で続けたりできます">記録を書き出す</button><button id="loadNotes" title="書き出した記録を読み込み、この画面の記録とまとめます（指摘は OK より優先し、指摘の内容はつなげます）">記録を読み込む</button><input type="file" id="notesFile" accept=".json,application/json" hidden></div>
       <div class="group"><label title="差分のある行と、その前後 2 行だけを表示（大きなシートで便利）"><input type="checkbox" id="compact">変わった行だけ</label><label title="図形・画像・グラフをシートの上に重ねて表示"><input type="checkbox" id="showShapes" checked>図形を重ねる</label></div>
       <div class="group" id="kinds"></div>
-      <div class="group legend"><span style="background:var(--chg)">変更</span><span style="background:var(--add)">追加</span><span style="background:var(--del)">削除</span><span style="background:var(--mov)">移動</span><span style="background:var(--fmt)">書式</span><span class="gapchip" id="gapLegend" title="片方にしか無い行・列の、もう片方の側">対応なし</span></div>
+      <div class="group legend"><span style="background:var(--chg)">変更</span><span style="background:var(--add)">追加</span><span style="background:var(--del)">削除</span><span style="background:var(--mov)">移動</span><span style="background:var(--fmt)" title="書式・入力規則・セルの結合・リンク先">書式・設定</span><span class="gapchip" id="gapLegend" title="片方にしか無い行・列の、もう片方の側">対応なし</span></div>
     </div>
     <div class="panes" id="panes"></div>
     <div class="list" id="list"></div>
@@ -218,7 +218,7 @@ var DATA = /*DIFF_DATA*/null;
   };
   var each = function (list, fn) { Array.prototype.forEach.call(list, fn); };
   var cls = function (d, side) {
-    if (d.k === '書式') return 'fmt';
+    if (d.k === '書式' || d.k === '入力規則' || d.k === 'セルの結合' || d.k === 'リンク先') return 'fmt';
     if (d.k === '改訂履歴') return 'hist';
     if (d.ch === '追加') return side === 'old' ? 'chg' : 'add';
     if (d.ch === '削除') return side === 'new' ? 'chg' : 'del';
