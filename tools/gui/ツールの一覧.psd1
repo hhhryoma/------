@@ -26,6 +26,8 @@
 #       ConfirmArguments  確認で「はい」を選んだときに付ける引数（ツールの確認を省くため）
 #       Console      PowerShell の画面で実行する（Copilot とのやり取りなど、途中で入力が要るもの）
 #       Image        イメージ図（gui\images の PNG のファイル名）。書くと「イメージ図」のボタンを出し、「ツールの説明」でも見られる
+#       BackupName   書き換える前のファイルを自動で残すフォルダの名前の先頭（省略時は「書き換える前」）
+#       LatestBackup いちばん新しい「書き換える前_日時」のフォルダを、最初から入れておく引数（元に戻す処理）
 #       Keywords     探すときの言葉
 #
 #     いくつもの処理にある同じ意味の欄は、Common に 1 回だけ書く（書き方は Details と同じ）。処理の Labels・Notes・Details に書いたものがあれば、そちらを使う
@@ -101,7 +103,7 @@
                 Path = 'フォルダを入れると、中のフォルダも全部置き換えます。いくつでも入れられます。'
                 SimpleMatch = 'ふだんはチェックを入れたままにします。外すと、正規表現で置き換えます（置き換えた後の文字を \L$0 にすると小文字、\U$0 にすると大文字になります）。'
                 ListPath = 'いくつもの言葉を一度に置き換えるときに使います。「置換前」「置換後」の列がある CSV です。'
-                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えても、そこから元に戻せます。'; OutXlsx = ''
+                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'; OutXlsx = ''
             }
             Required = @('Path'); Hide = @('Force'); Defaults = @{ SimpleMatch = $true }; Verbatim = @('Pattern', 'Replacement'); AllowEmpty = @('Replacement')
             Output = @('OutXlsx'); OutputName = '置換'
@@ -110,6 +112,22 @@
             Details = @{
                 Target = '置き換えるところ', '選ばなければ、数式のほかを全部置き換えます。Value はセルの文字、Formula は数式、Comment はコメント、Shape は図形やグラフの文字、HeaderFooter はヘッダーとフッター、Validation は入力規則です。'
             }
+        }
+        @{
+            Id = 'Restore'; Label = '書き換えたファイルを元に戻す'; Group = '設計書を作る・直す'; Tool = 'Restore-ExcelBackup.ps1'
+            Summary = '間違えて置き換えたときなどに、書き換える前のファイルを元の場所に戻します。最初は「試しに実行」で、戻るファイルを確かめてください。'
+            Image = 'restore-excelbackup.png'
+            Main = @('Path', 'File', 'IncludeChanged', 'BackupDir')
+            Labels = @{ Path = '書き換える前のファイルのあるフォルダ'; File = '戻すファイルの名前'; IncludeChanged = 'あとから直したファイルも戻す'; BackupDir = '元に戻す前のファイルの保存先' }
+            Notes = @{
+                Path = '最後に書き換えたときのフォルダが、最初から入っています。その前に戻すときは「ドキュメント\Excel ツールの結果」の「書き換える前_日時」を選びます。'
+                File = '空欄なら、全部戻します。一部だけ戻すときに、「画面設計書.xlsx, *一覧*」のように入れます。'
+                IncludeChanged = 'ふだんは外したままにします。書き換えたあとに直したファイルは戻さずに知らせます。チェックを入れると、直した内容も消えます。'
+                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。'
+            }
+            Kinds = @{ Path = 'Folder'; File = 'Text' }; Hide = @('Force'); BackupName = '元に戻す前'; LatestBackup = 'Path'
+            WhatIf = $true; Confirm = 'ファイルを、書き換える前の中身に戻します。よろしいですか？'; ConfirmArguments = @{ Force = $true }
+            Keywords = '元に戻す 取り消し 取り消す やり直す 復元 間違えた 失敗 バックアップ 控え 置換 アンドゥ Undo'
         }
         @{
             Id = 'Terms'; Label = '表記ゆれを見つける'; Group = '設計書を作る・直す'; Tool = 'Test-ExcelTerms.ps1'
@@ -222,7 +240,7 @@
                 TemplateSheet = 'コピーするシートの名前です。埋めたいところに {{テーブルID}} のように書いておきます。非表示のシートでもかまいません。'
                 List = 'テーブル一覧などの Excel か CSV です。{{ }} の中と同じ見出しの列を読みます。'
                 SheetName = '例: {{テーブルID}}。一覧の見出しを {{ }} で囲んで入れます。'
-                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えても、そこから元に戻せます。'
+                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'
             }
             Open = @('Book'); WhatIf = $true; Confirm = 'ブックにシートを足して上書きします。よろしいですか？'; Keywords = '雛形 シート'
         }
@@ -380,7 +398,7 @@
                 Path = 'フォルダを入れると、中のフォルダも全部直します。いくつでも入れられます。'
                 Zoom = '空欄なら、100% にします。'
                 NormalView = 'チェックを入れないと、改ページプレビューのまま残します。'
-                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えても、そこから元に戻せます。'
+                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'
             }
             WhatIf = $true; Confirm = 'ファイルの表示の状態を書き換えます。よろしいですか？'; Keywords = '体裁 A1 倍率'
             Details = @{

@@ -154,6 +154,7 @@ $copies = Join-Path $data '書き換え用'
 New-Item -ItemType Directory -Force -Path $copies | Out-Null
 Copy-Item -LiteralPath (Join-Path $fixtures 'deliverable/bad.xlsx') -Destination (Join-Path $copies '表示を整える.xlsx')
 Copy-Item -LiteralPath (Join-Path $fixtures 'replace/table.xlsx') -Destination (Join-Path $copies '置換.xlsx')
+Copy-Item -LiteralPath (Join-Path $fixtures 'replace/table.xlsx') -Destination (Join-Path $copies '元に戻す.xlsx')
 # 設計書の新版（SCR002 の支払方法の初期値と E0004 の文言を変えたもの。再テストするケースを選ぶ）
 $designV2 = Join-Path $data '設計書_新版'
 New-Item -ItemType Directory -Force -Path $designV2 | Out-Null
@@ -251,6 +252,12 @@ Invoke-Step 'Invoke-DesignReview（AI レビューの依頼）' '18_AIレビュ�
 # 書き換えるツール（写しに対して）
 Invoke-Step 'Reset-ExcelView（表示を整える）' '資料/書き換え用/表示を整える.xlsx' 'Excel で開いたとき、先頭シートの A1 が倍率 100% で表示される' { param($o) & (& $t 'Reset-ExcelView.ps1') -Path (Join-Path $copies '表示を整える.xlsx') -Force }
 Invoke-Step 'Replace-Excel（置換）' '19_置換.xlsx' '置換した箇所の一覧と、書き換えた写し（資料/書き換え用/置換.xlsx）が Excel で開ける' { param($o) & (& $t 'Replace-Excel.ps1') -Pattern 'TODO' -Replacement '対応済み' -SimpleMatch -Path (Join-Path $copies '置換.xlsx') -Force -OutXlsx $o }
+Invoke-Step 'Restore-ExcelBackup（元に戻す）' '資料/書き換え用/元に戻す.xlsx' '置換して元に戻した写しが、Excel で元のとおりに開ける（TODO が「対応済み」になっていない）' {
+    param($o)
+    $kept = Join-Path $OutDir '19b_書き換える前'
+    $null = & (& $t 'Replace-Excel.ps1') -Pattern 'TODO' -Replacement '対応済み' -Path $o -Force -BackupDir $kept
+    & (& $t 'Restore-ExcelBackup.ps1') -Path $kept -Force
+}
 Invoke-Step 'Export-ExcelToPdf（PDF）' '20_PDF' 'PDF の向き・はみ出し' { param($o) & (& $t 'Export-ExcelToPdf.ps1') -Path (Join-Path $design "$scr1.xlsx") -OutputRoot $o } -NeedsExcel
 Invoke-Step 'Merge-Excel（1 つにまとめる）' '21_まとめ.xlsx' 'Excel で開いたときに修復を求められない。「目次」のリンクで各シートが開き、元のファイル・元のシートが合っている。画面レイアウトの図形・列の幅が元の設計書と同じ' { param($o) & (& $t 'Merge-Excel.ps1') -Path $design -OutXlsx $o }
 Invoke-Step 'Join-ExcelTable（一覧をつなげる）' '21b_一覧のまとめ.xlsx' '4 つの画面の画面項目定義が 1 つの表につながっている。元ファイルのリンクで、設計書のその行が開く' { param($o) & (& $t 'Join-ExcelTable.ps1') -Path $design -OutXlsx $o }

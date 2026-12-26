@@ -1106,17 +1106,6 @@ function Repair-Deliverable {
     return , $done
 }
 
-function Test-FileLocked {
-    # Excel で開いているファイルは書き換えられないので、先に確かめる
-    param([string] $FilePath)
-    try {
-        $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-        $fs.Dispose()
-        return $false
-    }
-    catch { return $true }
-}
-
 # ---------------------------------------------------------------- 対象ファイルの列挙と実行
 
 
@@ -1215,6 +1204,7 @@ foreach ($entry in $files) {
             if ($numbered) { $renamed.Add($numbered) }
         }
         $done = Repair-Deliverable $entry $fixable
+        if ($BackupDir) { Complete-BackupRecord $BackupDir $path }
         # 直したあとの状態でチェックし直す（出力するのは残っている指摘）
         $keep = @($script:Issues | Where-Object { $_.Path -ne $path })
         $script:Issues.Clear()

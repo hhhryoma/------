@@ -183,17 +183,6 @@ function Repair-Workbook {
     return $changes.Count
 }
 
-function Test-FileLocked {
-    # Excel で開いているファイルは書き換えられないので、先に確かめる
-    param([string] $FilePath)
-    try {
-        $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-        $fs.Dispose()
-        return $false
-    }
-    catch { return $true }
-}
-
 # ---------------------------------------------------------------- 実行
 
 
@@ -272,6 +261,7 @@ foreach ($entry in $files) {
                     if ($numbered) { $renamed.Add($numbered) }
                 }
                 $null = Repair-Workbook -FilePath $file.FullName
+                if ($BackupDir) { Complete-BackupRecord $BackupDir $file.FullName }
                 if ($KeepTimestamp) { [System.IO.File]::SetLastWriteTimeUtc($file.FullName, $lastWrite) }
                 $result = '修正'
             }

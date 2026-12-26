@@ -99,7 +99,7 @@ Test-Case 'Reset-ExcelView: -KeepTimestamp で更新日時を保ち、-BackupDir
     Assert-Equal $old (Get-Item -LiteralPath $bad).LastWriteTimeUtc '更新日時'
     Assert-True ((Get-FileHash -LiteralPath $bad).Hash -ne $hash) '中身は直っている'
     Assert-Equal $hash (Get-FileHash -LiteralPath (Join-Path $backup 'bad.xlsx')).Hash 'バックアップは元のまま'
-    Assert-Equal @('bad.xlsx', '書き換える前のファイル.txt') @(Get-ChildItem -LiteralPath $backup -File | ForEach-Object { $_.Name } | Sort-Object) '直したファイルだけをバックアップ（と印のファイル）'
+    Assert-Equal @('bad.xlsx', '書き換える前のファイル.txt', '元の場所.csv' | Sort-Object) @(Get-ChildItem -LiteralPath $backup -File | ForEach-Object { $_.Name } | Sort-Object) '直したファイルだけをバックアップ（と、印と記録のファイル）'
 }
 
 Test-Case 'Reset-ExcelView: 見出しを固定したシートはスクロール領域の左上に戻す' {
