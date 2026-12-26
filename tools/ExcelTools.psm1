@@ -5201,6 +5201,76 @@ function Get-WordTextBoxes {
     }
 }
 
+function Get-WordFields {
+    #     文書のフィールド。Code は種類と引数（HYPERLINK "一覧.xlsx" \l "一覧!A1" など）、Nodes は引数を分けて持つ w:instrText、
+    #     Attribute は 1 つの要素で書いたフィールド（w:fldSimple）の w:instr、Node はフィールドの始まり
+    param($Doc)
+    $wordNs = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+    $open = New-Object System.Collections.Generic.List[object]
+    foreach ($n in $Doc.SelectNodes("//*[local-name()='fldChar' or local-name()='instrText' or local-name()='fldSimple']")) {
+        if ($n.LocalName -eq 'fldSimple') {
+            $a = $n.SelectSingleNode("@*[local-name()='instr']")
+            if ($a) { [pscustomobject]@{ Code = $a.Value; Nodes = $null; Attribute = $a; Node = $n } }
+            continue
+        }
+        if ($n.LocalName -eq 'instrText') { if ($open.Count -gt 0) { $open[$open.Count - 1].Nodes.Add($n) }; continue }
+        $type = $n.GetAttribute('fldCharType', $wordNs)
+        if ($type -eq 'begin') { $open.Add([pscustomobject]@{ Code = ''; Nodes = (New-Object System.Collections.Generic.List[object]); Attribute = $null; Node = $n }) }
+        elseif ($type -eq 'end' -and $open.Count -gt 0) {
+            $field = $open[$open.Count - 1]
+            $open.RemoveAt($open.Count - 1)
+            $field.Code = -join @($field.Nodes | ForEach-Object { $_.InnerText })
+            if ($field.Code) { $field }
+        }
+    }
+}
+
+function Read-WordFieldCode {
+    #     フィールドの種類と引数を分ける。Words は言葉の並び（Text・Quoted（" で囲んである）・Escaped（\ を \\ と書いてある）・場所の Index と Length）、Kind は種類、
+    #     Book・Item・Anchor は、リンク先のファイル・ファイルの中の場所・\l の値の番号（無ければ -1）
+    param([string] $Code)
+    # フィールドの中では \ を \\ と書く。空白が無ければ " で囲まないこともある
+    $words = @(foreach ($t in [regex]::Matches($Code, '"(?<q>(?:[^"\\]|\\.)*)"|(?<s>[^\s"]+)')) {
+            [pscustomobject]@{ Text = ($t.Groups['q'].Value + $t.Groups['s'].Value).Replace('\\', '\'); Quoted = $t.Groups['q'].Success; Escaped = $t.Value.Contains('\\'); Raw = $t.Value; Index = $t.Index; Length = $t.Length }
+        })
+    $result = [pscustomobject]@{ Kind = ''; Words = $words; Book = -1; Item = -1; Anchor = -1 }
+    if ($words.Count -eq 0) { return $result }
+    $result.Kind = $words[0].Text.ToUpperInvariant()
+    # スイッチ（\l など）でも、その値でもない引数
+    $plain = New-Object System.Collections.Generic.List[int]
+    for ($i = 1; $i -lt $words.Count; $i++) {
+        if ($words[$i].Raw -notmatch '^\\[^\\]') { $plain.Add($i); continue }
+        if ($words[$i].Raw -notmatch '^\\[lotcf*#@]$') { continue }
+        if ($result.Kind -eq 'HYPERLINK' -and $words[$i].Raw -eq '\l' -and $i + 1 -lt $words.Count) { $result.Anchor = $i + 1 }
+        $i++
+    }
+    if ($result.Kind -eq 'LINK') { $first = 1 } elseif (@('HYPERLINK', 'INCLUDETEXT', 'INCLUDEPICTURE') -contains $result.Kind) { $first = 0 } else { return $result }
+    if ($plain.Count -gt $first) { $result.Book = $plain[$first] }
+    if ($plain.Count -gt $first + 1 -and $result.Kind -ne 'HYPERLINK' -and $result.Kind -ne 'INCLUDEPICTURE') { $result.Item = $plain[$first + 1] }
+    return $result
+}
+
+function Get-LinkedFile {
+    #     リンク先のファイルのパス。同じ PC・共有フォルダのファイルでなければ空
+    param([string] $Target, [string] $Dir)
+    $path = ($Target -replace '#.*$', '')
+    if (-not $path) { return '' }
+    try {
+        if ($path -match '^file:') {
+            # file:///C:\設計書\一覧.xlsx、file:///\\server\share\一覧.xlsx、file://server/share/一覧.xlsx など
+            $path = [uri]::UnescapeDataString($path.Substring(5)).Replace('\', '/').TrimStart('/')
+            if ($path -notmatch '^[A-Za-z]:/') { $path = $(if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { '//' } else { '/' }) + $path }
+        }
+        elseif ($path -match '^[A-Za-z][A-Za-z0-9+.\-]+:') { return '' }   # https: など
+        else { $path = [uri]::UnescapeDataString($path) }
+        $path = $path.Replace('\', [string][System.IO.Path]::DirectorySeparatorChar).Replace('/', [string][System.IO.Path]::DirectorySeparatorChar)
+        # 「\設計書\一覧.xlsx」は、このブックと同じドライブの中
+        if ($path -match '^[\\/](?![\\/])' -and [System.IO.Path]::GetPathRoot($Dir).Length -gt 1) { $path = [System.IO.Path]::GetPathRoot($Dir).TrimEnd('\', '/') + $path }
+        return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($Dir, $path))
+    }
+    catch { return '' }
+}
+
 function Get-WordGraphics {
     #     文書の中のグラフと SmartArt（互換用の写し mc:Fallback は除く）。Name は「グラフ n」「SmartArt n」、Node は a:graphic
     param($Doc)

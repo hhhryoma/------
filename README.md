@@ -36,7 +36,7 @@
 
 | やりたいこと | 左の一覧で選ぶもの | どうなるか |
 | --- | --- | --- |
-| 消し忘れ・体裁の乱れ・個人名を見つける | **提出前チェック** | [図](tools/gui/images/test-exceldeliverable.png) |
+| 消し忘れ・体裁の乱れ・個人名・リンク切れを見つける | **提出前チェック** | [図](tools/gui/images/test-exceldeliverable.png) |
 | 設計書どうしの食い違いを見つける | **設計書の整合性チェック** | [図](tools/gui/images/test-designconsistency.png) |
 | AI にレビューさせる | **AI（Copilot）にレビューさせる** | [図](tools/gui/images/invoke-designreview.png) |
 

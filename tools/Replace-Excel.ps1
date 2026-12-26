@@ -1015,27 +1015,6 @@ function Get-WorkbookPart {
     return 'xl/workbook.xml'
 }
 
-function Get-LinkedFile {
-    #     リンク先のファイルのパス。同じ PC・共有フォルダのファイルでなければ空
-    param([string] $Target, [string] $Dir)
-    $path = ($Target -replace '#.*$', '')
-    if (-not $path) { return '' }
-    try {
-        if ($path -match '^file:') {
-            # file:///C:\設計書\一覧.xlsx、file:///\\server\share\一覧.xlsx、file://server/share/一覧.xlsx など
-            $path = [uri]::UnescapeDataString($path.Substring(5)).Replace('\', '/').TrimStart('/')
-            if ($path -notmatch '^[A-Za-z]:/') { $path = $(if ([System.IO.Path]::DirectorySeparatorChar -eq '\') { '//' } else { '/' }) + $path }
-        }
-        elseif ($path -match '^[A-Za-z][A-Za-z0-9+.\-]+:') { return '' }   # https: など
-        else { $path = [uri]::UnescapeDataString($path) }
-        $path = $path.Replace('\', [string][System.IO.Path]::DirectorySeparatorChar).Replace('/', [string][System.IO.Path]::DirectorySeparatorChar)
-        # 「\設計書\一覧.xlsx」は、このブックと同じドライブの中
-        if ($path -match '^[\\/](?![\\/])' -and [System.IO.Path]::GetPathRoot($Dir).Length -gt 1) { $path = [System.IO.Path]::GetPathRoot($Dir).TrimEnd('\', '/') + $path }
-        return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($Dir, $path))
-    }
-    catch { return '' }
-}
-
 function Get-LinkedBook {
     #     リンク先のブックのパス。同じ PC・共有フォルダのブックでなければ空
     param([string] $Target, [string] $Dir)
@@ -1479,30 +1458,16 @@ function Update-FileLinks {
 function Convert-WordFieldCode {
     #     Word のフィールド（HYPERLINK "一覧.xlsx" \l "一覧!A1"・LINK Excel.Sheet.12 "C:\\設計書\\一覧.xlsx" "一覧!R1C1" など）にあるファイルの名前（-Sheet ならブックのシート名と名前の定義）を直す
     param([string] $Code, [string] $Dir, [switch] $Sheet)
-    # フィールドの中では \ を \\ と書く。空白が無ければ " で囲まないこともある
-    $tokens = @([regex]::Matches($Code, '"(?<q>(?:[^"\\]|\\.)*)"|(?<s>[^\s"]+)'))
-    if ($tokens.Count -lt 2) { return $Code }
-    $text = @($tokens | ForEach-Object { ($_.Groups['q'].Value + $_.Groups['s'].Value).Replace('\\', '\') })
+    $field = Read-WordFieldCode $Code
+    if ($field.Words.Count -lt 2) { return $Code }
+    $text = @($field.Words | ForEach-Object { $_.Text })
     $new = @($text)
-    $kind = $text[0].ToUpperInvariant()
-    # スイッチ（\l など）でも、その値でもない引数
-    $plain = New-Object System.Collections.Generic.List[int]
-    $anchor = -1
-    for ($i = 1; $i -lt $text.Count; $i++) {
-        if ($tokens[$i].Value -notmatch '^\\[^\\]') { $plain.Add($i); continue }
-        if ($tokens[$i].Value -notmatch '^\\[lotcf*#@]$') { continue }
-        if ($kind -eq 'HYPERLINK' -and $tokens[$i].Value -eq '\l') { $anchor = $i + 1 }
-        $i++
-    }
-    $book = -1; $item = -1
-    if ($kind -eq 'HYPERLINK' -and $plain.Count -gt 0) { $book = $plain[0] }
-    elseif ($kind -eq 'LINK' -and $plain.Count -gt 1) { $book = $plain[1]; if ($plain.Count -gt 2) { $item = $plain[2] } }
-    elseif ($kind -eq 'INCLUDETEXT' -and $plain.Count -gt 0) { $book = $plain[0]; if ($plain.Count -gt 1) { $item = $plain[1] } }
+    $book = $field.Book; $item = $field.Item; $anchor = $field.Anchor
 
     if ($Sheet) {
         if ($book -lt 0) { return $Code }
         $new[$book] = Convert-LinkedPlace $text[$book] $Dir
-        if ($anchor -gt 0 -and $anchor -lt $text.Count) { $new[$anchor] = Convert-LinkLocation $text[$anchor] ([pscustomobject]@{ Names = @{}; Dir = $Dir }) $text[$book] }
+        if ($anchor -gt 0) { $new[$anchor] = Convert-LinkLocation $text[$anchor] ([pscustomobject]@{ Names = @{}; Dir = $Dir }) $text[$book] }
         if ($item -gt 0) { $new[$item] = Convert-LinkItem $text[$item] $text[$book] $Dir }
     }
     else {
@@ -1514,12 +1479,13 @@ function Convert-WordFieldCode {
         }
     }
     $result = $Code
-    for ($i = $tokens.Count - 1; $i -ge 1; $i--) {
+    for ($i = $text.Count - 1; $i -ge 1; $i--) {
         if ($new[$i] -ceq $text[$i]) { continue }
+        $word = $field.Words[$i]
         $value = $new[$i]
-        if ($tokens[$i].Value.Contains('\\')) { $value = $value.Replace('\', '\\') }
-        if ($tokens[$i].Groups['q'].Success -or $value -match '\s') { $value = '"' + $value + '"' }
-        $result = $result.Substring(0, $tokens[$i].Index) + $value + $result.Substring($tokens[$i].Index + $tokens[$i].Length)
+        if ($word.Escaped) { $value = $value.Replace('\', '\\') }
+        if ($word.Quoted -or $value -match '\s') { $value = '"' + $value + '"' }
+        $result = $result.Substring(0, $word.Index) + $value + $result.Substring($word.Index + $word.Length)
     }
     return $result
 }
@@ -1569,27 +1535,13 @@ function Convert-LinkedPlace {
 function Update-WordFieldLinks {
     #     Word のフィールド（HYPERLINK・LINK・INCLUDETEXT など）にあるファイルの名前（-Sheet ならシート名と名前の定義）を直す。戻り値: @(前, 後) の並び
     param([System.Xml.XmlDocument] $Doc, [string] $Dir, [switch] $Sheet)
-    $open = New-Object System.Collections.Generic.List[object]
-    $fields = New-Object System.Collections.Generic.List[object]
-    foreach ($n in $Doc.SelectNodes("//*[local-name()='fldChar' or local-name()='instrText']")) {
-        if ($n.LocalName -eq 'instrText') { if ($open.Count -gt 0) { $open[$open.Count - 1].Add($n) }; continue }
-        $type = $n.GetAttribute('fldCharType', $wordNs)
-        if ($type -eq 'begin') { $open.Add((New-Object System.Collections.Generic.List[object])) }
-        elseif ($type -eq 'end' -and $open.Count -gt 0) { $fields.Add($open[$open.Count - 1]); $open.RemoveAt($open.Count - 1) }
-    }
-    foreach ($nodes in $fields) {
-        $old = -join @($nodes | ForEach-Object { $_.InnerText })
-        $new = Convert-WordFieldCode $old $Dir -Sheet:$Sheet
-        if ($new -ceq $old) { continue }
+    foreach ($field in @(Get-WordFields $Doc)) {
+        $new = Convert-WordFieldCode $field.Code $Dir -Sheet:$Sheet
+        if ($new -ceq $field.Code) { continue }
         # いくつもの部分に分かれているときは、先頭にまとめる
-        for ($i = 0; $i -lt $nodes.Count; $i++) { $nodes[$i].InnerText = $(if ($i -eq 0) { $new } else { '' }) }
-        , @($old.Trim(), $new.Trim())
-    }
-    foreach ($a in @($Doc.SelectNodes("//*[local-name()='fldSimple']/@*[local-name()='instr']"))) {
-        $new = Convert-WordFieldCode $a.Value $Dir -Sheet:$Sheet
-        if ($new -ceq $a.Value) { continue }
-        , @($a.Value.Trim(), $new.Trim())
-        $a.Value = $new
+        if ($field.Attribute) { $field.Attribute.Value = $new }
+        else { for ($i = 0; $i -lt $field.Nodes.Count; $i++) { $field.Nodes[$i].InnerText = $(if ($i -eq 0) { $new } else { '' }) } }
+        , @($field.Code.Trim(), $new.Trim())
     }
 }
 
