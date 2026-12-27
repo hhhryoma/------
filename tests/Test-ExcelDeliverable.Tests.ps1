@@ -109,6 +109,15 @@ Test-Case 'Test-ExcelDeliverable: -Words で探す文言を変えられる' {
     Assert-Equal '表紙!D1' $issues[0].Location
 }
 
+Test-Case 'Test-ExcelDeliverable: 雛形の消し忘れ（○○・〇〇・●●・ここに記入など）を、入力の仕方が違っても見つけ、ふつうの記号や年は見つけない' {
+    $dir = New-TestDir
+    $found = @('〇〇システム', '株式会社○○', '◯◯◯会社', '●●', '××', '△△部', 'ＸＸＸ', 'ＴＢＤ', '調整中', '＜ここに記入＞', '桁数は？？')
+    $clean = @('○', '●', '○×', '△', '二〇〇五年', '一〇〇〇件', '○：必須、●：主キー', '何か？', 'a ?? b', '記入する')
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ 'S' = @($found + $clean | ForEach-Object { , @($_, '') }) })
+    $cells = @(Invoke-Check @{ Path = $dir } | ForEach-Object { $_ } | Where-Object Item -eq '残っている文言' | ForEach-Object { $_.Location })
+    Assert-Equal @(1..$found.Count | ForEach-Object { "S!A$_" }) $cells
+}
+
 Test-Case 'Test-ExcelDeliverable: -FileNamePattern に合わないファイル名を警告する' {
     $issues = Invoke-Check @{ Path = $delivDir; Check = 'Macro'; FileNamePattern = '^(good|bad)\.xlsx$' }
     $named = @($issues | Where-Object Item -eq 'ファイル名' | ForEach-Object { $_.File } | Sort-Object)
