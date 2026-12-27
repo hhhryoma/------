@@ -76,7 +76,8 @@ function New-ReplaceRule {
         }
         if ($pos -lt $To.Length) { $parts.Add(@('', $To.Substring($pos))) }
     }
-    return [pscustomobject]@{ Find = $Find; Rx = $rx; To = $To; Literal = $Literal; Protect = $protect; Parts = $parts }
+    # Hit: 一致する文字があった。HitOriginal: 上の行で置き換える前の文字に一致した（置換リストの知らせに使う）
+    return [pscustomobject]@{ Find = $Find; Rx = $rx; To = $To; Literal = $Literal; Protect = $protect; Parts = $parts; Hit = $false; HitOriginal = $false }
 }
 
 function Get-RuleReplacement {
@@ -99,17 +100,28 @@ if ($ListPath) {
     if ($PSBoundParameters.ContainsKey('Pattern')) { throw '-Pattern と -ListPath は同時に指定できません。' }
     $ListPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ListPath)
     if (-not (Test-Path -LiteralPath $ListPath)) { throw "置換リストが見つかりません: $ListPath" }
+    if ([System.IO.Path]::GetExtension($ListPath) -match '^\.xls') { throw "置換リストには CSV を指定してください。Excel で作ったときは、「名前を付けて保存」で「CSV UTF-8 (コンマ区切り)」を選んで保存し直します: $ListPath" }
     $line = 1
-    foreach ($row in @(Read-TextFile $ListPath | ConvertFrom-Csv)) {
+    $listText = @(Read-TextFile $ListPath)
+    foreach ($row in @($listText | ConvertFrom-Csv)) {
         $line++
         $names = @($row.PSObject.Properties | ForEach-Object { $_.Name })
-        if ($names -notcontains '置換前' -or $names -notcontains '置換後') { throw "置換リストには「置換前」「置換後」の列が必要です: $ListPath" }
+        if ($names -notcontains '置換前' -or $names -notcontains '置換後') {
+            $head = @(($listText -join "`n") -split "`r?`n")[0]
+            if ($head.Length -gt 80) { $head = $head.Substring(0, 80) + '…' }
+            $why = '1 行目を「置換前,置換後」の見出しにしてください'
+            if ($head.IndexOf("`t") -ge 0 -and $head.IndexOf(',') -lt 0) { $why = '列の区切りがタブです。コンマで区切った CSV にしてください' }
+            throw ('置換リストには「置換前」「置換後」の列が必要です。{0}（いまの 1 行目: {1}）: {2}' -f $why, $head.Replace("`t", ' '), $ListPath)
+        }
         if (-not $row.'置換前') { continue }
         $isRegex = $names -contains '正規表現' -and @('○', '〇', '1', 'true', 'yes', 'はい') -contains ([string]$row.'正規表現').Trim().ToLowerInvariant()
         try { $script:Rules.Add((New-ReplaceRule $row.'置換前' ([string]$row.'置換後') (-not $isRegex))) }
         catch { throw ("置換リストの {0} 行目: {1}" -f $line, $_.Exception.Message) }
     }
     if ($script:Rules.Count -eq 0) { throw "置換リストに置換の規則がありません: $ListPath" }
+    # 前後の空白は、書いた人が気づいていないことが多い（「受注番号 」は、後ろに空白のある箇所だけに一致する）
+    $spaced = @($script:Rules | Where-Object { $_.Literal -and ($_.Find -ne $_.Find.Trim() -or $_.To -ne $_.To.Trim()) } | ForEach-Object { '「{0}」→「{1}」' -f $_.Find, $_.To })
+    if ($spaced.Count -gt 0) { Write-Warning ('置換リストに、前か後ろに空白のある文字があります。空白も含めて置換します（{0} 件）: {1}' -f $spaced.Count, (Join-FileName $spaced)) }
 }
 else {
     if (-not $Pattern) { throw '置換する文字（-Pattern）と置換後の文字（-Replacement）、または置換リスト（-ListPath）を指定してください。' }
@@ -204,9 +216,18 @@ function Invoke-TextReplace {
     # どの規則にも一致しなければ、順に当てても何も変わらない
     if (-not (Test-AnyRuleMatch $text)) { return $null }
     $changed = $false
+    $original = $text
+    $done = @()
     foreach ($rule in $script:Rules) {
         if (-not $rule.Rx.IsMatch($text)) { continue }
-        if (Invoke-RuleReplace $nodes $rule -PreserveSpace:$PreserveSpace -Escaped:$Escaped) { $changed = $true; $text = Get-NodeText $nodes -Escaped:$Escaped }
+        $rule.Hit = $true
+        if (-not $rule.HitOriginal -and (-not $changed -or $rule.Rx.IsMatch($original))) { $rule.HitOriginal = $true }
+        if (Invoke-RuleReplace $nodes $rule -PreserveSpace:$PreserveSpace -Escaped:$Escaped) {
+            $changed = $true
+            $text = Get-NodeText $nodes -Escaped:$Escaped
+            foreach ($d in $done) { Add-RuleChain $d $rule }
+            $done += $rule
+        }
     }
     if (-not $changed) { return $null }
     $after = Get-NodeText $nodes
@@ -292,6 +313,32 @@ function Invoke-StringReplace {
     #     文字列に置換の規則を当てる。返り値: 置換したら @(置換前, 置換後)、一致しなければ $null
     param([string] $Text)
     return Invoke-TextReplace @([pscustomobject]@{ InnerText = $Text })
+}
+
+$script:Chains = [ordered]@{}   # 上の行で置き換えた文字を、下の行がもう一度置き換えた組（Add-RuleChain）
+
+function Add-RuleChain {
+    #     First の後に Then が同じ文字を置き換えたとき、First の置換後の文字そのものを Then が置き換えるなら、組を覚える。
+    #     「A → B」の後の「B → A」（入れ替えるつもりの行）や、「01 → 02」の後の「02 → 03」（番号をずらすつもりの行）は、思った結果にならない
+    param($First, $Then)
+    $key = '{0}|{1}' -f $script:Rules.IndexOf($First), $script:Rules.IndexOf($Then)
+    if ($script:Chains.Contains($key)) { return }
+    $script:Chains[$key] = $null
+    if (-not $First.To -or -not ($First.Literal -or $First.To.IndexOf('$') -lt 0)) { return }
+    $node = [pscustomobject]@{ InnerText = $First.To }
+    if (Invoke-RuleReplace @($node) $Then) { $script:Chains[$key] = [pscustomobject]@{ Then = $Then; Text = ('{0} → {1} → {2}' -f $First.Find, $First.To, $node.InnerText) } }
+}
+
+function Write-ListNotice {
+    #     置換リストの行のうち、もう一度置き換えた組と、置き換える箇所の無かった行を知らせる
+    if (-not $ListPath) { return }
+    # 「A → ★1」「B → A」「★1 → B」のように、間に使うだけの文字（★1）は、もとの文書に無いので知らせない
+    $chains = @($script:Chains.Values | Where-Object { $_ -and $_.Then.HitOriginal } | ForEach-Object { $_.Text })
+    if ($chains.Count -gt 0) {
+        Write-Warning ('置換リストは上の行から順に置き換えるので、上の行で置き換えた文字を、下の行がもう一度置き換えています（{0} 組）: {1}。2 つの語を入れ替えるときは「A → ★1」「B → A」「★1 → B」の順に、番号をずらすときは「02 → 03」「01 → 02」のように後の番号から書いてください' -f $chains.Count, (Join-FileName $chains))
+    }
+    $unused = @($script:Rules | Where-Object { -not $_.Hit } | ForEach-Object { '「{0}」' -f $_.Find })
+    if ($unused.Count -gt 0) { Write-Host ('置換リストのうち、置き換える箇所が無かった行（{0} 件。上の行で先に置き換わったものも含みます）: {1}' -f $unused.Count, (Join-FileName $unused)) }
 }
 
 function Test-AnyRuleMatch {
@@ -766,16 +813,22 @@ function Invoke-LinesReplace {
     if (-not $before) { return $null }
     $changed = $false
     $texts = $null
+    $original = $null
+    $done = @()
     foreach ($rule in $script:Rules) {
         # 一致する行も、改行をまたぐ一致も無い規則は飛ばす（置換リストが長いときのため）
-        if ($null -eq $texts) { $texts = @($lines | ForEach-Object { -join @($_.Nodes | ForEach-Object { $_.InnerText }) }); $texts += (-join $texts) }
+        if ($null -eq $texts) { $texts = @($lines | ForEach-Object { -join @($_.Nodes | ForEach-Object { $_.InnerText }) }); $texts += (-join $texts); if ($null -eq $original) { $original = $texts } }
         $any = $false
         foreach ($t in $texts) { if ($rule.Rx.IsMatch($t)) { $any = $true; break } }
         if (-not $any) { continue }
+        $rule.Hit = $true
+        if (-not $rule.HitOriginal) { foreach ($t in $original) { if ($rule.Rx.IsMatch($t)) { $rule.HitOriginal = $true; break } } }
         $r = Invoke-LinesRuleReplace $lines $rule
         if (-not $r.Changed) { continue }
         $changed = $true
         $texts = $null
+        foreach ($d in $done) { Add-RuleChain $d $rule }
+        $done += $rule
         # 後ろの行から消す。全部の行が空になったときは、1 行は残す（文字の入れ物には段落が 1 つ要る）
         foreach ($i in @($r.Emptied | Sort-Object -Descending)) { if ($lines.Count -gt 1) { & $Remove $lines $i } }
     }
@@ -3006,6 +3059,7 @@ $total = 0
 $references = 0
 foreach ($p in $plans) { $total += $p.Plan.Items.Count; if ($p.Plan.References) { $references += $p.Plan.References } }
 Write-Host ''
+Write-ListNotice
 if ($total -eq 0) {
     Write-Host ("{0} ファイルを調べました。置換する箇所はありません。" -f $files.Count)
     $results

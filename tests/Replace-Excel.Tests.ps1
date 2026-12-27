@@ -144,6 +144,48 @@ Test-Case 'Replace-Excel: 共有数式（コピーした数式）は写しのセ
     Assert-WellFormed $file
 }
 
+function Get-ListNotice {
+    #     置換リスト（CSV の行）で試しに実行したときの、警告と画面の文
+    param([string] $Path, [string[]] $Lines, [string] $Extension = '.csv')
+    $list = Join-Path (New-TestDir) ('list' + $Extension)
+    $Lines | Set-Content -LiteralPath $list -Encoding UTF8
+    return (@(& $ReplaceExcel -ListPath $list -Path $Path -IncludeWord -WhatIf 3>&1 6>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] -or $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { "$_" }) -join "`n")
+}
+
+Test-Case 'Replace-Excel: 置換リストの、二重に置き換わる行・使われなかった行・前後の空白を知らせる' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '項目.xlsx') ([ordered]@{ '項目' = @(@('No', '項目名'), @('1', '受注番号'), @('2', '出荷番号'), @('3', 'SCR001')) })
+    New-WordDoc (Join-Path $dir '手順.docx') @('SCR002 を開く', '納品書')
+
+    $text = Get-ListNotice $dir @('置換前,置換後', '受注番号,出荷番号', '出荷番号,受注番号')
+    Assert-Match $text '下の行がもう一度置き換えています（1 組）: 受注番号 → 出荷番号 → 受注番号。' '入れ替えるつもりの行'
+    Assert-NotMatch $text '置き換える箇所が無かった行'
+    $text = Get-ListNotice $dir @('置換前,置換後', 'SCR001,SCR002', 'SCR002,SCR003')
+    Assert-Match $text 'もう一度置き換えています（1 組）: SCR001 → SCR002 → SCR003。' '番号をずらすつもりの行（もとの SCR002 は Word にある）'
+
+    # 知らせに書いたとおりの直し方なら、警告は出ない
+    Assert-NotMatch (Get-ListNotice $dir @('置換前,置換後', '受注番号,★1', '出荷番号,受注番号', '★1,出荷番号')) 'もう一度|箇所が無かった'
+    Assert-NotMatch (Get-ListNotice $dir @('置換前,置換後', 'SCR002,SCR003', 'SCR001,SCR002')) 'もう一度|箇所が無かった'
+    # 置換後の文字の一部に一致するだけの行は、置き換えないので知らせない
+    Assert-NotMatch (Get-ListNotice $dir @('置換前,置換後', '受注番号,受注番号ID', '受注番号I,受注番号ID')) 'もう一度'
+
+    $text = Get-ListNotice $dir @('置換前,置換後,正規表現', '受注,販売,', '受注番号,注文番号,', '納品書 ,納品書類,', '無い語,別の語,', '納(品)書,$1名,○')
+    Assert-Match $text '置き換える箇所が無かった行（3 件。上の行で先に置き換わったものも含みます）: ' 'Word で使われた行は含めない'
+    foreach ($w in '「受注番号」', '「納品書 」', '「無い語」') { Assert-Match $text $w }
+    Assert-NotMatch $text '「受注」|「納\(品\)書」'
+    Assert-Match $text '前か後ろに空白のある文字があります。空白も含めて置換します（1 件）: 「納品書 」→「納品書類」'
+    Assert-Match (Get-ListNotice $dir @('置換前,置換後', '無い語,別の語')) '置き換える箇所が無かった行（1 件' '置換する箇所が 1 つも無いとき'
+    Assert-NotMatch (Get-HostText { & $ReplaceExcel -Pattern 無い語 -Replacement 別の語 -Path $dir -WhatIf }) '置換リスト' 'リストを使わないとき'
+}
+
+Test-Case 'Replace-Excel: 置換リストの見出しや形式が違うときは、直し方を知らせる' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '項目.xlsx') ([ordered]@{ '項目' = @(@('No', '項目名'), @('1', '受注番号')) })
+    Assert-Throws { Get-ListNotice $dir @('受注番号,販売番号', '出荷番号,配送番号') } '1 行目を「置換前,置換後」の見出しにしてください（いまの 1 行目: 受注番号,販売番号）'
+    Assert-Throws { Get-ListNotice $dir @("置換前`t置換後", "受注番号`t販売番号") '.txt' } '列の区切りがタブです'
+    Assert-Throws { Get-ListNotice $dir @('置換前,置換後') '.xlsx' } '置換リストには CSV を指定してください'
+}
+
 Test-Case 'Replace-Excel: ヘッダー・フッターと入力規則のリスト・メッセージも置換する（書式・ページ番号などはそのまま）' {
     $dir = Copy-Fixture 'formula'
     $file = Join-Path $dir '明細.xlsx'
