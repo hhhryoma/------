@@ -317,7 +317,8 @@ function ConvertTo-DiffText {
         $notes[$Sheet].Add($Text)
     }
     $removedSheets = New-Object System.Collections.Generic.List[string]
-    foreach ($d in $Diffs) {
+    # 表に足した列は、セルごとの差分にして使う（足した列の値がある行だけを ★ にする）
+    foreach ($d in @($Diffs | ForEach-Object { if ($_.Cells) { $_.Cells } else { $_ } })) {
         $sheet = [string]$d.Sheet
         if (-not $changed.ContainsKey($sheet)) { $changed[$sheet] = @{}; $old[$sheet] = @{} }
         if (@('値', '数式') -contains $d.Kind) {

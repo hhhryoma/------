@@ -611,6 +611,23 @@ Test-Case 'Invoke-DesignReview: -Baseline で、シートを足した設計書�
     }
 }
 
+Test-Case 'Invoke-DesignReview: -Baseline で、表の右端に列を足した設計書は、シート全体ではなく、足した値のある行に ★ を付ける' {
+    $dir = New-TestDir
+    $old = Join-Path $dir 'v1'; $new = Join-Path $dir 'v2'
+    New-Item -ItemType Directory -Path $old, $new | Out-Null
+    $rows = @(@('コード', '名称'), @('01', '現金'), @('02', '振込'), @('03', '代引'), @('04', 'その他'))
+    $note = @(@($null, $null), @('■ 注意', $null), @('変更しないこと', $null))
+    New-SheetsBook (Join-Path $old 'DD04_コード定義書.xlsx') ([ordered]@{ '支払方法' = $rows + $note })
+    $n = 0
+    New-SheetsBook (Join-Path $new 'DD04_コード定義書.xlsx') ([ordered]@{ '支払方法' = @($rows | ForEach-Object { , ($_ + $(if ($n++) { "並び$n" } else { '表示順' })) }) + $note })
+    $out = Join-Path $dir 'review'
+    $null = & $Review -Path $new -Baseline $old -OutDir $out -PromptOnly 6>$null
+    $p = [System.IO.File]::ReadAllText((Join-Path $out 'prompts/R001.txt'))
+    Assert-Match $p '★3\| A:02 \| B:振込 \| C:並び3' '足した値のある行'
+    Assert-NotMatch $p '★8\|' '変わっていない行'
+    Assert-NotMatch $p '前の版から大きく変わったため、全体'
+}
+
 Test-Case 'Invoke-DesignReview: 回答のあとで観点を無効にしても -ImportOnly でき、対応要否の「要対応」「不要（誤指摘）」なども採用率に数える' {
     $dir = New-TestDir
     $design = Join-Path $dir 'design'
