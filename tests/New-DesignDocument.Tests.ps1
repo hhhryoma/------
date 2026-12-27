@@ -434,6 +434,58 @@ Test-Case 'New-DesignDocument: -WhatIf では、作るファイル・足すシ�
     Assert-Equal 1 @(Get-ChildItem -LiteralPath $dir -Filter 'DD03_*.xlsx').Count '新しい版のファイルを作らない'
 }
 
+Test-Case 'New-DesignDocument: 差し込み欄の書き間違い・値が空の欄・一覧に無い見出しを知らせる' {
+    $dir = New-TestDir
+    $template = Join-Path $dir '雛形.xlsx'
+    New-SheetsBook $template ([ordered]@{ '表紙' = @(@('{画面名} 画面設計書', '{{画面ID}'), @('｛｛画面ID｝｝', '{{ 画面ID }}'), @('GET /orders/{id}', '{{画面名}}'), @('担当', '{{担当者}}')) })
+    $list = Join-Path $dir '一覧.xlsx'
+    New-SheetsBook $list ([ordered]@{ '画面一覧' = @(@('画面ID', '画面名', '担当者'), @('S01', '受注一覧', '佐藤'), @('S02', '受注登録', '')) })
+    $create = @{ Template = $template; List = $list; FileName = '画面_{{画面ID}}'; OutDir = (Join-Path $dir 'out') }
+    foreach ($o in @{ WhatIf = $true }, @{}) {
+        $w = $null
+        $r = @(& $NewDocTool @create @o -WarningVariable w -WarningAction SilentlyContinue 6>$null)
+        $expected = '作成'; if ($o.WhatIf) { $expected = '作成予定' }
+        Assert-Equal @("画面_S01.xlsx|$expected|", "画面_S02.xlsx|$expected|値が空の欄: 担当者") @($r | ForEach-Object { '{0}|{1}|{2}' -f $_.File, $_.Status, $_.Detail })
+        $text = (@($w) | ForEach-Object { $_.Message }) -join "`n"
+        Assert-True $text.Contains('（{画面名}・{{画面ID}・｛｛画面ID｝｝）。そのまま残るので、{{画面ID}} のように半角の { } を 2 つずつ書いてください') $text
+        Assert-NotMatch $text '\{id\}|差し込み欄がありません'
+    }
+    # シートを足すとき
+    $r = @(& $NewDocTool -Book $template -TemplateSheet '表紙' -List $list -SheetName '{{画面ID}}' -WarningVariable w -WarningAction SilentlyContinue 6>$null)
+    Assert-Equal @('S01|雛形のシート「表紙」から作りました', 'S02|雛形のシート「表紙」から作りました。値が空の欄: 担当者') @($r | ForEach-Object { '{0}|{1}' -f $_.File, $_.Detail })
+    Assert-Match (@($w) | ForEach-Object { $_.Message }) '^雛形のシート「表紙」に、差し込み欄の書き間違い'
+    # 差し込み欄が 1 つも無い雛形（ファイル名だけが変わる）
+    $create.Template = $list; $create.OutDir = Join-Path $dir 'none'
+    $null = & $NewDocTool @create -WhatIf -WarningVariable w -WarningAction SilentlyContinue 6>$null
+    Assert-Equal @('雛形に {{画面ID}} のような差し込み欄がありません。作るものは、どれも同じ中身になります') @($w | ForEach-Object { $_.Message })
+    # 一覧に無い見出し
+    New-SheetsBook $list ([ordered]@{ '画面一覧' = @(@('画面ID', '名称'), @('S01', '受注一覧')) })
+    $create.Template = $template
+    Assert-Throws { & $NewDocTool @create 6>$null 3>$null } '見出し（画面ID・画面名・担当者）がそろった表が見つかりません。一覧に無い見出し: 画面名・担当者: '
+}
+
+Test-Case 'New-DesignDocument: -Bump は、改訂履歴・表紙・ファイル名のいちばん大きい版数から上げ、食い違いを知らせる' {
+    $dir = New-TestDir
+    $history = @(@('版数', '改訂日', '改訂内容', '改訂者'), @('1.0', '2026/11/01', '初版', '佐藤'), @('1.9', '2026/11/02', '修正', '佐藤'))
+    $make = { param($Name, $Cover) New-SheetsBook (Join-Path $dir $Name) ([ordered]@{ '表紙' = @(, @('版数', $Cover)); '改訂履歴' = $history }) }
+    & $make 'A.xlsx' '1.10'
+    & $make 'B_v2.0.xlsx' '1.9'
+    & $make 'C_第1.9版.xlsx' '第1.9版'
+    $w = $null
+    $r = @(& $NewDocTool -Bump -Path $dir -Description 'x' -WhatIf -WarningVariable w -WarningAction SilentlyContinue 6>$null)
+    Assert-Equal @('A.xlsx|版数 1.10 → 1.11', 'B_v2.0.xlsx → B_v2.1.xlsx|版数 2.0 → 2.1', 'C_第1.9版.xlsx → C_第1.10版.xlsx|版数 1.9 → 1.10') @($r | ForEach-Object { '{0}|{1}' -f $_.File, ($_.Detail -replace '（.*', '') })
+    Assert-Equal @(
+        'A.xlsx: 版数が食い違っています（改訂履歴 1.9・表紙 1.10）。1.11 にします。抜けている版の行などを確かめてください',
+        'B_v2.0.xlsx: 版数が食い違っています（改訂履歴 1.9・表紙 1.9・ファイル名 2.0）。2.1 にします。抜けている版の行などを確かめてください') @($w | ForEach-Object { $_.Message })
+    # -Version がいまの版数より大きくないとき。「1」と「1.0」は同じ版数
+    $null = & $NewDocTool -Bump -Path (Join-Path $dir 'C_第1.9版.xlsx') -Description 'x' -Version 1.9 -WhatIf -WarningVariable w -WarningAction SilentlyContinue 6>$null
+    Assert-Match (@($w) | ForEach-Object { $_.Message }) '新しい版数（1\.9）が、いまの版数（1\.9）より大きくありません'
+    New-SheetsBook (Join-Path $dir 'D.xlsx') ([ordered]@{ '表紙' = @(, @('版数', '1')); '改訂履歴' = @($history[0], $history[1]) })
+    $r = @(& $NewDocTool -Bump -Path (Join-Path $dir 'D.xlsx') -Description 'x' -WhatIf -WarningVariable w -WarningAction SilentlyContinue 6>$null)
+    Assert-Match $r[0].Detail '版数 1\.0 → 1\.1'
+    Assert-Equal 0 @($w).Count
+}
+
 Test-Case 'New-DesignDocument: Get-Help でヘルプが表示される' {
     $h = Get-Help $NewDocTool
     Assert-Match $h.Synopsis '雛形'

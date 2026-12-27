@@ -104,6 +104,32 @@ function Get-Placeholders {
     return , $names
 }
 
+function Write-PlaceholderNotice {
+    #     雛形の差し込み欄が 1 つも無いときと、書き間違いに見える文字（{画面ID}・{{画面ID}・｛｛画面ID｝｝）があるときに知らせる
+    #     （作ったすべての設計書に、そのまま残ってしまうため）。Known: 差し込み欄の名前
+    param([string[]] $Texts, $InTemplate, [string[]] $Known, [string] $What)
+    $broken = New-Object System.Collections.Generic.List[string]
+    foreach ($t in $Texts) {
+        $rest = [regex]::Replace([string]$t, '\{\{[^{}]+\}\}', '')
+        foreach ($m in [regex]::Matches($rest, '([{｛]+)\s*([^{}｛｝↵]{1,30}?)\s*([}｝]+)')) {
+            # { } が 1 つずつのもの（/orders/{id} など）は、差し込み欄の名前と同じときだけ
+            $single = $m.Groups[1].Value -eq '{' -and $m.Groups[3].Value -eq '}'
+            if (($single -and $Known -notcontains $m.Groups[2].Value) -or $broken.Contains($m.Value)) { continue }
+            $broken.Add($m.Value)
+        }
+    }
+    if ($broken.Count -gt 0) { Write-Warning ('{0}に、差し込み欄の書き間違いに見える文字があります（{1}）。そのまま残るので、{{{{画面ID}}}} のように半角の {{ }} を 2 つずつ書いてください' -f $What, (@($broken | Select-Object -First 5) -join '・')) }
+    if ($InTemplate.Count -eq 0) { Write-Warning ('{0}に {{{{画面ID}}}} のような差し込み欄がありません。作るものは、どれも同じ中身になります' -f $What) }
+}
+
+function Get-EmptyNote {
+    #     値が空の差し込み欄を、結果の内容に書く形にする（無ければ空）
+    param($Names, [hashtable] $Values)
+    $empty = @($Names | Where-Object { -not $Values[$_] })
+    if ($empty.Count -eq 0) { return '' }
+    return '値が空の欄: ' + ($empty -join '・')
+}
+
 function Read-ListRows {
     #     一覧（CSV、または画面一覧などの Excel）の行。返り値: @{ Values = 名前 → 値; Where = 一覧の場所 }
     param([string] $ListPath, [string] $Sheet, $Names)
@@ -120,9 +146,11 @@ function Read-ListRows {
     if ($Sheet) { $searchArgs['SheetNamePattern'] = $Sheet }
     $books = ConvertTo-DesignBooks @(& $searchScript @searchArgs 6>$null)
     $labels = @($Names | ForEach-Object { ConvertTo-Label $_ })
+    $seen = @{}   # 一覧にあった見出し（見つからないときに、どれが無いかを知らせる）
     foreach ($b in $books.Values) {
         foreach ($sn in $b.Sheets.Keys) {
             $grid = $b.Sheets[$sn]
+            foreach ($r in $grid.Rows) { foreach ($cell in $grid.Cells[$r].Values) { $seen[(ConvertTo-Label $cell)] = $true } }
             foreach ($t in (Find-DesignTables $grid $labels $labels[0])) {
                 foreach ($dr in $t.Rows) {
                     # セル内の改行は、Search-Excel では ↵ なので、改行に戻す
@@ -133,7 +161,12 @@ function Read-ListRows {
             }
         }
     }
-    if ($rows.Count -eq 0) { throw ("一覧に、見出し（{0}）がそろった表が見つかりません: {1}" -f ($Names -join '・'), $ListPath) }
+    if ($rows.Count -eq 0) {
+        $missing = @(for ($i = 0; $i -lt $Names.Count; $i++) { if (-not $seen.ContainsKey($labels[$i])) { $Names[$i] } })
+        $note = ''
+        if ($missing.Count -gt 0) { $note = '。一覧に無い見出し: ' + ($missing -join '・') }
+        throw ("一覧に、見出し（{0}）がそろった表が見つかりません{1}: {2}" -f ($Names -join '・'), $note, $ListPath)
+    }
     return , $rows
 }
 
@@ -174,13 +207,14 @@ if ($PSCmdlet.ParameterSetName -eq 'Create') {
     else { $FileName += $templateExt }
 
     # 雛形とファイル名の差し込み欄
-    $tplHits = @(& $searchScript -Pattern '\{\{[^{}]+\}\}' -Path ([System.Management.Automation.WildcardPattern]::Escape($Template)) -Target Value, Comment, Shape, HeaderFooter -NoExcel 6>$null)
+    $tplHits = @(& $searchScript -Pattern '[{｛]' -Path ([System.Management.Automation.WildcardPattern]::Escape($Template)) -Target Value, Comment, Shape, HeaderFooter -NoExcel 6>$null)
     $inTemplate = Get-Placeholders @($tplHits | ForEach-Object { $_.Text })
     $inName = Get-Placeholders @($FileName)
     if ($inName.Count -eq 0) { throw 'ファイル名に {{画面ID}} のような差し込み欄を入れてください（-FileName）。同じ名前のファイルになってしまうためです' }
     $listNames = New-Object System.Collections.Generic.List[string]
     foreach ($n in @($inName) + @($inTemplate)) { if (-not $builtin.ContainsKey($n) -and -not $listNames.Contains($n)) { $listNames.Add($n) } }
     $rows = Read-ListRows $List $ListSheet $listNames
+    Write-PlaceholderNotice @($tplHits | ForEach-Object { $_.Text }) $inTemplate @(@($listNames) + @($builtin.Keys)) '雛形'
 
     if (-not $WhatIfPreference -and -not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
     $invalid = [regex]::Escape(-join [System.IO.Path]::GetInvalidFileNameChars())
@@ -200,7 +234,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Create') {
         if (Test-Path -LiteralPath $target) { New-Result $outName '既存' '同じ名前のファイルがあるため作りません' $target; continue }
         if (-not $PSCmdlet.ShouldProcess($outName, '雛形から作成')) {
             # -WhatIf（画面の「試しに実行」）では、作るファイルを結果の行で知らせる（画面の記録の欄には What if: の行が出ないため）
-            if ($WhatIfPreference) { $planned++; New-Result $outName '作成予定' '' $target }
+            if ($WhatIfPreference) { $planned++; New-Result $outName '作成予定' (Get-EmptyNote $inTemplate $values) $target }
             continue
         }
 
@@ -210,7 +244,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Create') {
         if ($inTemplate.Count -gt 0) { $problem = Invoke-Fill $target $inTemplate $values }
         if ($problem) { New-Result $outName '失敗' ('差し込み欄を置き換えられませんでした（{0}）' -f $problem) $target; continue }
         $created++
-        New-Result $outName '作成' '' $target
+        New-Result $outName '作成' (Get-EmptyNote $inTemplate $values) $target
     }
     Write-Host ''
     if ($WhatIfPreference) { Write-Host ('{0} ファイルを作る予定です（一覧の {1} 行。-WhatIf のため、まだ作っていません）: {2}' -f $planned, $rows.Count, $OutDir) }
@@ -360,13 +394,14 @@ if ($PSCmdlet.ParameterSetName -eq 'AddSheet') {
     # 大文字・小文字の違う指定（template と Template）でも雛形のシートを参照する名前（印刷範囲など）を付け替えられるよう、ブックのシート名にする
     $TemplateSheet = @($existing | Where-Object { $_ -eq $TemplateSheet })[0]
 
-    $tplHits = @(& $searchScript -Pattern '\{\{[^{}]+\}\}' -Path ([System.Management.Automation.WildcardPattern]::Escape($Book)) -Target Value, Comment, Shape, HeaderFooter -SheetNamePattern ('^' + [regex]::Escape($TemplateSheet) + '$') -NoExcel 6>$null)
+    $tplHits = @(& $searchScript -Pattern '[{｛]' -Path ([System.Management.Automation.WildcardPattern]::Escape($Book)) -Target Value, Comment, Shape, HeaderFooter -SheetNamePattern ('^' + [regex]::Escape($TemplateSheet) + '$') -NoExcel 6>$null)
     $inTemplate = Get-Placeholders @($tplHits | ForEach-Object { $_.Text })
     $inName = Get-Placeholders @($SheetName)
     if ($inName.Count -eq 0) { throw 'シート名に {{テーブルID}} のような差し込み欄を入れてください（-SheetName）。同じ名前のシートになってしまうためです' }
     $listNames = New-Object System.Collections.Generic.List[string]
     foreach ($n in @($inName) + @($inTemplate)) { if (-not $builtin.ContainsKey($n) -and -not $listNames.Contains($n)) { $listNames.Add($n) } }
     $rows = Read-ListRows $List $ListSheet $listNames
+    Write-PlaceholderNotice @($tplHits | ForEach-Object { $_.Text }) $inTemplate @(@($listNames) + @($builtin.Keys)) ('雛形のシート「{0}」' -f $TemplateSheet)
 
     $planned = New-Object System.Collections.Generic.List[object]
     $taken = @{}
@@ -394,7 +429,7 @@ if ($PSCmdlet.ParameterSetName -eq 'AddSheet') {
             $problem = ''
             if ($inTemplate.Count -gt 0) { $problem = Invoke-Fill $Book $inTemplate $p.Values ('^' + [regex]::Escape($p.Name) + '$') }
             if ($problem) { New-Result $p.Name '失敗' ('雛形のシート「{0}」から作りましたが、差し込み欄を置き換えられませんでした（{1}）' -f $TemplateSheet, $problem) $Book; continue }
-            New-Result $p.Name '作成' ('雛形のシート「{0}」から作りました' -f $TemplateSheet) $Book
+            New-Result $p.Name '作成' ((@(('雛形のシート「{0}」から作りました' -f $TemplateSheet), (Get-EmptyNote $inTemplate $p.Values)) | Where-Object { $_ }) -join '。') $Book
         }
         if ($BackupDir) { Complete-BackupRecord $BackupDir $info.FullName }
         Write-Host ''
@@ -403,7 +438,7 @@ if ($PSCmdlet.ParameterSetName -eq 'AddSheet') {
     }
     elseif ($planned.Count -gt 0 -and $WhatIfPreference) {
         # -WhatIf（画面の「試しに実行」）では、足すシートを結果の行で知らせる（画面の記録の欄には What if: の行が出ないため）
-        foreach ($p in $planned) { New-Result $p.Name '作成予定' ('雛形のシート「{0}」から作ります' -f $TemplateSheet) $Book }
+        foreach ($p in $planned) { New-Result $p.Name '作成予定' ((@(('雛形のシート「{0}」から作ります' -f $TemplateSheet), (Get-EmptyNote $inTemplate $p.Values)) | Where-Object { $_ }) -join '。') $Book }
         Write-Host ''
         Write-Host ('{0} シートを足す予定です（-WhatIf のため、まだ足していません）: {1}' -f $planned.Count, $Book)
     }
@@ -420,6 +455,22 @@ function ConvertTo-VersionText {
     $m = [regex]::Match($Text.Normalize($nfkc), '[0-9]+(?:\.[0-9]+)*')
     if (-not $m.Success) { return $null }
     return $m.Value
+}
+
+function Get-FileNameVersionMatch {
+    #     ファイル名の版数（_v1.0・第1.0版 など。「第2期」「第3章」は版数にしない）の場所と文字。2 つあれば後ろのもの。無ければ $null
+    param([string] $Name)
+    $found = [regex]::Matches([System.IO.Path]::GetFileNameWithoutExtension($Name), '(?i)(?<![a-z])v(?:er)?\.?\s*(\d+(?:\.\d+)*)|第\s*(\d+(?:\.\d+)*)\s*版')
+    if ($found.Count -eq 0) { return $null }
+    $g = $found[$found.Count - 1].Groups[1]
+    if (-not $g.Success) { $g = $found[$found.Count - 1].Groups[2] }
+    return $g
+}
+
+function Get-VersionSortKey {
+    #     版数を大きさの順に比べるための文字（1.9 < 1.10、1 と 1.0 は同じ）
+    param([string] $Version)
+    return (@($Version.Split('.') | ForEach-Object { $_.TrimStart('0').PadLeft(12, '0') }) -join '.') -replace '(\.0+)+$', ''
 }
 
 function Get-NextVersion {
@@ -654,13 +705,27 @@ foreach ($f in $files) {
             $lastVersion = Get-ShownVersion $docs[$histName] $entryRow $hist.Cols['Version'] $design.Sheets[$histName].Cells[$entryRow][$hist.Cols['Version']] $decimals
         }
 
+        # いまの版数: 改訂履歴の最後・表紙・ファイル名のうち、いちばん大きいもの（食い違っているときに低いほうから上げると、使った版数をもう一度付けてしまう）
         $current = $null
-        if ($lastVersion) { $current = ConvertTo-VersionText $lastVersion }
-        elseif ($coverVersion) { $current = ConvertTo-VersionText $coverVersion.Text }
+        $versions = [ordered]@{}
+        if ($lastVersion) { $versions['改訂履歴'] = ConvertTo-VersionText $lastVersion }
+        if ($coverVersion) { $versions['表紙'] = ConvertTo-VersionText $coverVersion.Text }
+        $named = Get-FileNameVersionMatch $f.Name
+        if ($named) { $versions['ファイル名'] = $named.Value }
+        foreach ($k in @($versions.Keys)) { if (-not $versions[$k]) { $versions.Remove($k) } }
+        $inBook = @($versions.Keys | Where-Object { $_ -ne 'ファイル名' })
+        if ($inBook.Count -gt 0) { foreach ($v in $versions.Values) { if (-not $current -or [string]::CompareOrdinal((Get-VersionSortKey $v), (Get-VersionSortKey $current)) -gt 0) { $current = $v } } }
+        $conflict = @($versions.Values | ForEach-Object { Get-VersionSortKey $_ } | Select-Object -Unique).Count -gt 1
         if (-not $current -and -not $Version) { New-Result $f.Name 'スキップ' '表紙・改訂履歴に版数が見つかりません' $f.FullName; continue }
         $newVersion = $Version
         if (-not $newVersion) { $newVersion = Get-NextVersion $current }
         $newVersion = ConvertTo-VersionText $newVersion
+        if ($conflict) {
+            Write-Warning ('{0}: 版数が食い違っています（{1}）。{2} にします。抜けている版の行などを確かめてください' -f $f.Name, (@($versions.Keys | ForEach-Object { '{0} {1}' -f $_, $versions[$_] }) -join '・'), $newVersion)
+        }
+        if ($current -and [string]::CompareOrdinal((Get-VersionSortKey $newVersion), (Get-VersionSortKey $current)) -le 0) {
+            Write-Warning ('{0}: 新しい版数（{1}）が、いまの版数（{2}）より大きくありません' -f $f.Name, $newVersion, $current)
+        }
 
         # 改訂履歴に書く行（改訂箇所・改訂内容）。-Description の行と、前の版と比べた下書き
         $entries = New-Object System.Collections.Generic.List[object]
@@ -694,12 +759,9 @@ foreach ($f in $files) {
         # 保存先: ファイル名に版数（_v1.0・第1.0版 など。「第2期」「第3章」は版数にしない）があれば新しい版数の名前で別に保存し、
         # 無ければ上書きする。版数が 2 つあれば後ろのもの
         $baseName = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
-        $fms = [regex]::Matches($baseName, '(?i)(?<![a-z])v(?:er)?\.?\s*(\d+(?:\.\d+)*)|第\s*(\d+(?:\.\d+)*)\s*版')
         $outPath = $null
-        if ($fms.Count -gt 0) {
-            $g = $fms[$fms.Count - 1].Groups[1]
-            if (-not $g.Success) { $g = $fms[$fms.Count - 1].Groups[2] }
-            $outPath = Join-Path $f.DirectoryName ($baseName.Substring(0, $g.Index) + $newVersion + $baseName.Substring($g.Index + $g.Length) + $f.Extension)
+        if ($named) {
+            $outPath = Join-Path $f.DirectoryName ($baseName.Substring(0, $named.Index) + $newVersion + $baseName.Substring($named.Index + $named.Length) + $f.Extension)
             if (Test-Path -LiteralPath $outPath) { New-Result $f.Name 'スキップ' ('新しい版のファイルがすでにあります: {0}' -f [System.IO.Path]::GetFileName($outPath)) $f.FullName; continue }
         }
         $what = '版数 {0} → {1}' -f $current, $newVersion
