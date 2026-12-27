@@ -136,6 +136,20 @@
             Keywords = '元に戻す 取り消し 取り消す やり直す 復元 間違えた 失敗 バックアップ 控え 置換 アンドゥ Undo'
         }
         @{
+            Id = 'ConvertOld'; Label = '古い形式（.xls・.doc）を新しい形式にする'; Group = '設計書を作る・直す'; Tool = 'Convert-OldFormat.ps1'
+            Summary = '.xls・.xlsb・.doc から、.xlsx・.docx のファイルをまとめて作ります。元のファイルは変えません。Excel と Word が必要です。'
+            Image = 'convert-oldformat.png'
+            Main = @('Path', 'OutDir', 'OutXlsx')
+            Labels = @{ Path = '古い形式のファイル・フォルダ'; OutDir = '新しいファイルの保存先'; OutXlsx = '結果の保存先' }
+            Notes = @{
+                Path = 'フォルダを入れると、中のフォルダも全部探します。いくつでも入れられます。'
+                OutDir = '空欄なら、元のファイルと同じ場所に保存します。同じ名前の新しいファイルが先にあれば、上書きせずに残します。'
+                OutXlsx = ''
+            }
+            Output = @('OutXlsx'); OutputName = '新しい形式にした結果'; Open = @('OutDir', 'Path')
+            Keywords = 'xls xlsb doc xlsx docx 変換 旧形式 互換モード 保存し直す 一括 まとめて 97-2003 読めない 扱えない'
+        }
+        @{
             Id = 'Terms'; Label = '表記ゆれを見つける'; Group = '設計書を作る・直す'; Tool = 'Test-ExcelTerms.ps1'
             Summary = '「ユーザ」と「ユーザー」、「ＩＤ」と「ID」のような表記ゆれを見つけます。置換リストも作れば、「文字を置き換える」でまとめて直せます。'
             Image = 'test-excelterms.png'

@@ -60,7 +60,7 @@ function Get-ExcelFilePaths {
                 $ext = $f.Extension.ToLowerInvariant()
                 if ($f.Name.StartsWith('~$') -or $list.Contains($f.FullName)) { continue }
                 if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-                if (@('.xls', '.xlsb') -contains $ext) { Write-Warning ("{0}: {1} は読めません（.xlsx に保存し直すと確かめられます）" -f $f.Name, $ext); continue }
+                if (@('.xls', '.xlsb') -contains $ext) { Write-Warning ("{0}: {1} は読めません（{2}）" -f $f.Name, $ext, (Get-OldFormatHint '.xlsx' '確かめられます')); continue }
                 if (@('.xlsx', '.xlsm') -contains $ext) { $list.Add($f.FullName) }
             }
         }

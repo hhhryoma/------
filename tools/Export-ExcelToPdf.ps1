@@ -38,10 +38,7 @@ $xlTypePDF         = 0
 $xlQualityStandard = 0
 $xlSheetVisible    = -1
 $xlSheetHidden     = 0
-$msoAutomationSecurityForceDisable = 3
 # ---- Word 定数 ----
-$wdAlertsNone            = 0
-$wdDoNotSaveChanges      = 0
 $wdExportFormatPDF       = 17
 $wdExportOptimizeForPrint = 0
 $wdExportAllDocument     = 0
@@ -305,161 +302,19 @@ function Get-SheetPageCount {
     try { return [int]$Sheet.PageSetup.Pages.Count } catch { return $null }
 }
 
-$script:WorkbookOpenMode = 'Full'
-
-function Initialize-WorkbookOpenMode {
-    #     Workbooks.Open の呼び出し形式を起動時に決める。
-    #
-    #     省略可能引数（[Type]::Missing）の扱いは PowerShell と Excel のバージョンで差があり、
-    #     環境によっては「Workbooks クラスの Open プロパティを取得できません」で失敗する。
-    #     自分で作った空ブックで試すので、パスワード入力ダイアログが出る心配はない。
-    param($Excel, [string] $Requested)
-
-    if ($Requested -ne 'Auto') {
-        $script:WorkbookOpenMode = $Requested
-        Write-Verbose "Workbooks.Open の形式: $Requested (指定)"
-        return
-    }
-
-    $probe = Join-Path $env:TEMP ('xl2pdf_probe_{0}.xlsx' -f [guid]::NewGuid().ToString('N'))
-    $mode  = 'Full'
-    try {
-        $tmp = $Excel.Workbooks.Add()
-        try { $tmp.SaveAs($probe, 51) } finally { $tmp.Close($false) }
-
-        try {
-            $wb = $Excel.Workbooks.Open($probe, 0, $true, [Type]::Missing, 'x', 'x', $true)
-            $wb.Close($false)
-            $mode = 'Full'
-        }
-        catch {
-            Write-Verbose ("省略可能引数つきの Open が使えません: {0}" -f $_.Exception.Message)
-            $mode = 'Simple'
-        }
-    }
-    catch {
-        Write-Verbose ("Open 形式を判定できなかったため Full を使います: {0}" -f $_.Exception.Message)
-        $mode = 'Full'
-    }
-    finally {
-        if (Test-Path -LiteralPath $probe) {
-            Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    $script:WorkbookOpenMode = $mode
-    Write-Verbose "Workbooks.Open の形式: $mode (自動判定)"
-    if ($mode -eq 'Simple') {
-        Write-Warning 'この環境では Workbooks.Open の省略可能引数が使えないため、簡易形式で開きます。パスワード保護されたファイルで入力ダイアログが表示される場合があります。'
-    }
-}
-
-function Start-ExcelApplication {
-    #     PDF 出力用の Excel を起動して $script:excel に入れる。PDF を出力するファイルが初めて出てきたときに呼ぶので、
-    #     -WhatIf のときや、-SkipExisting ですべてスキップしたときは起動しない。
-    #     既存の EXCEL プロセスを覚えておき、後始末では自分が起動した分（$script:ownPids）だけを終了させる
-    $pidsBefore = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-    try {
-        $script:excel = New-Object -ComObject Excel.Application
-    }
-    catch {
-        throw "Excel を起動できません。デスクトップ版 Excel がインストールされているか確認してください。 詳細: $($_.Exception.Message)"
-    }
-
-    $pidsAfter = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-    $script:ownPids = @($pidsAfter | Where-Object { $pidsBefore -notcontains $_ })
-
-    $xl = $script:excel
-    $xl.Visible            = $false
-    $xl.DisplayAlerts      = $false
-    $xl.AskToUpdateLinks   = $false
-    $xl.EnableEvents       = $false
-    $xl.ScreenUpdating     = $false
-    try {
-        $xl.AutomationSecurity = $msoAutomationSecurityForceDisable
-    }
-    catch {
-        Write-Warning ("AutomationSecurity を設定できませんでした（マクロが無効化されません）: {0}" -f $_.Exception.Message)
-    }
-
-    Initialize-WorkbookOpenMode -Excel $xl -Requested $OpenMode
-}
-
-function Open-WorkbookReadOnly {
-    param($Excel, [string] $FilePath)
-
-    # Excel はフルパス 218 文字を超えるブックを開けない（OS の 260 文字より手前で失敗する）
-    if ($FilePath.Length -gt 218) {
-        throw ("パスが長すぎます（{0} 文字）。Excel はフルパス 218 文字までしか開けません。" -f $FilePath.Length)
-    }
-    if (-not (Test-Path -LiteralPath $FilePath)) {
-        throw "ファイルが見つかりません（OneDrive のオンライン専用ファイルの可能性があります）: $FilePath"
-    }
-
-    if ($script:WorkbookOpenMode -eq 'Full') {
-        # ダミーのパスワードを渡すことで、保護ファイルは入力待ちにならず例外になる
-        return $Excel.Workbooks.Open($FilePath, 0, $true, [Type]::Missing, 'x', 'x', $true)
-    }
-    return $Excel.Workbooks.Open($FilePath, 0, $true)
-}
-
-function Start-WordApplication {
-    #     PDF 出力用の Word を起動して $script:word に入れる。PDF を出力する Word の文書が初めて出てきたときに呼ぶ。
-    #     起動できなかったときは覚えておき、2 つめからの文書では起動し直さない（Excel の分は続ける）
-    if ($script:wordError) { throw $script:wordError }
-    $pidsBefore = @(Get-Process -Name WINWORD -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-    try {
-        $script:word = New-Object -ComObject Word.Application
-    }
-    catch {
-        $script:wordError = "Word を起動できません。デスクトップ版 Word がインストールされているか確認してください。 詳細: $($_.Exception.Message)"
-        throw $script:wordError
-    }
-    $pidsAfter = @(Get-Process -Name WINWORD -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-    $script:ownWordPids = @($pidsAfter | Where-Object { $pidsBefore -notcontains $_ })
-
-    $script:word.Visible = $false
-    $script:word.DisplayAlerts = $wdAlertsNone
-    try { $script:word.AutomationSecurity = $msoAutomationSecurityForceDisable }
-    catch { Write-Warning ("Word の AutomationSecurity を設定できませんでした（マクロが無効化されません）: {0}" -f $_.Exception.Message) }
-}
-
-function Open-WordDocument {
-    #     文書を読み取り専用で開く。ダミーのパスワードを渡すことで、保護された文書は入力待ちにならず例外になる。
-    #     引数: ファイル、変換の確認、読み取り専用、最近使ったファイルに足す、パスワード（文書・テンプレート）、開き直す、書き込みパスワード
-    param($Word, [string] $FilePath)
-
-    if (-not (Test-Path -LiteralPath $FilePath)) {
-        throw "ファイルが見つかりません（OneDrive のオンライン専用ファイルの可能性があります）: $FilePath"
-    }
-    try { $doc = $Word.Documents.Open($FilePath, $false, $true, $false, 'x', 'x', $false, 'x') }
-    catch {
-        # Office の相互運用アセンブリが入った環境では、参照（[ref]）で渡さないと受け取らないことがある
-        if ($_.Exception.Message -notmatch 'PSReference') { throw }
-        $doc = $Word.Documents.Open([ref]$FilePath, [ref]$false, [ref]$true, [ref]$false, [ref]'x', [ref]'x', [ref]$false, [ref]'x')
-    }
-    if ($null -eq $doc) { throw 'Word で開けませんでした' }
-    return $doc
-}
-
-function Close-WordDocument {
-    param($Document)
-    # 戻り値が呼び出し元の結果に混ざらないよう、捨てる
-    try { $null = $Document.Close($wdDoNotSaveChanges) } catch { try { $null = $Document.Close([ref]$wdDoNotSaveChanges) } catch { } }
-    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($Document) } catch { }
-}
-
 function Export-WordPdf {
     #     Word の文書を PDF にして、結果の行を返す。変更履歴とコメントは出さず、本文だけを出力する（残っていれば件数を知らせる）
     param([System.IO.FileInfo] $File, [string] $PdfPath)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $doc = $null
     try {
-        if ($null -eq $script:word) { Start-WordApplication }
+        # Word は、PDF を出力する文書が初めて出てきたときに起動する。起動できなかったときは覚えておき、2 つめからの文書では起動し直さない（Excel の分は続ける）
+        if ($script:wordError) { throw $script:wordError }
+        if ($null -eq $script:word) { try { $script:word = Start-OfficeApplication Word } catch { $script:wordError = $_.Exception.Message; throw } }
         $outDir = [System.IO.Path]::GetDirectoryName($PdfPath)
         if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
 
-        $doc = Open-WordDocument -Word $script:word -FilePath $File.FullName
+        $doc = Open-OfficeFile $script:word $File.FullName
         # 引数: 保存先、形式、出力後に開く、用途、範囲（全体。開始・終了は使わない）、内容、プロパティを含める
         $null = $doc.ExportAsFixedFormat($PdfPath, $wdExportFormatPDF, $false, $wdExportOptimizeForPrint, $wdExportAllDocument, 1, 1, $wdExportDocumentContent, $true)
 
@@ -477,23 +332,7 @@ function Export-WordPdf {
         Write-Warning ("失敗: {0} : {1}" -f $File.FullName, $_.Exception.Message)
         return New-ResultRecord -SourcePath $File.FullName -PdfPath '' -Status '失敗' -Detail $_.Exception.Message -PageCount $null -Seconds $sw.Elapsed.TotalSeconds
     }
-    finally { if ($null -ne $doc) { Close-WordDocument $doc } }
-}
-
-function Stop-WordApplication {
-    #     自分が起動した Word を終わらせる。実行中に使う人が開いた文書がこの Word に入っていることがあるので、
-    #     そのときは終わらせず、画面に出しておく（終わらせると、書きかけの内容が消える）
-    if ($null -eq $script:word) { return }
-    $open = 0
-    try { $open = [int]$script:word.Documents.Count } catch { }
-    if ($open -gt 0) {
-        try { $script:word.Visible = $true } catch { }
-        $script:ownWordPids = @()
-        Write-Warning "実行中に開かれた Word の文書が $open 件あるので、Word を閉じずに表示しました。"
-    }
-    else { try { $null = $script:word.Quit($wdDoNotSaveChanges) } catch { try { $null = $script:word.Quit([ref]$wdDoNotSaveChanges) } catch { } } }
-    try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($script:word) } catch { }
-    $script:word = $null
+    finally { Close-OfficeFile $script:word $doc }
 }
 
 function Set-FitToOnePageWide {
@@ -741,13 +580,11 @@ foreach ($file in $files) {
 # この実行で出力する PDF（Get-UniquePath）。前の実行で残った PDF は上書きする
 $usedPdfPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
-# Excel は PDF を出力するファイルが初めて出てきたときに起動する（Start-ExcelApplication）
-$excel   = $null
-$ownPids = @()
-# Word も同じ（Start-WordApplication）
+# Excel は PDF を出力するファイルが初めて出てきたときに起動する（-WhatIf のときや、-SkipExisting ですべてスキップしたときは起動しない）
+$excel = $null
+# Word も同じ（Export-WordPdf）
 $word = $null
 $wordError = ''
-$ownWordPids = @()
 
 try {
     $index = 0
@@ -789,7 +626,7 @@ try {
 
         if ($isWord) { $results.Add((Export-WordPdf -File $file -PdfPath $pdfPath)); continue }
 
-        if ($null -eq $excel) { Start-ExcelApplication }
+        if ($null -eq $excel) { $excel = Start-OfficeApplication Excel -OpenMode $OpenMode }
 
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $wb = $null
@@ -802,9 +639,9 @@ try {
                 }
             }
 
-            $wb = Open-WorkbookReadOnly -Excel $excel -FilePath $file.FullName
+            $wb = Open-OfficeFile $excel $file.FullName
 
-            if ($FitToWidth) { Set-FitToOnePageWide -Workbook $wb -Excel $excel }
+            if ($FitToWidth) { Set-FitToOnePageWide -Workbook $wb -Excel $excel.App }
 
             if ($PerSheet) {
                 foreach ($sh in $wb.Sheets) {
@@ -936,11 +773,8 @@ try {
                 -Seconds $sw.Elapsed.TotalSeconds))
         }
         finally {
-            if ($null -ne $wb) {
-                try { $wb.Close($false) } catch { }
-                try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($wb) } catch { }
-                $wb = $null
-            }
+            Close-OfficeFile $excel $wb
+            $wb = $null
             $sw.Stop()
         }
     }
@@ -948,27 +782,8 @@ try {
 finally {
     Write-Progress -Activity 'PDF 出力' -Completed
 
-    if ($null -ne $excel) {
-        try { $excel.Quit() } catch { }
-        try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($excel) } catch { }
-        $excel = $null
-    }
-    Stop-WordApplication
-    [System.GC]::Collect()
-    [System.GC]::WaitForPendingFinalizers()
-
-    # Quit しても残ることがあるため、自分が起動したプロセスだけ確実に落とす
-    foreach ($procId in @($ownPids) + @($ownWordPids)) {
-        $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
-        if ($p) {
-            Start-Sleep -Seconds 2
-            $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
-            if ($p) {
-                Write-Verbose "残存した Excel・Word のプロセスを終了します (PID: $procId)"
-                Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
-            }
-        }
-    }
+    Stop-OfficeApplication $excel
+    Stop-OfficeApplication $word
 }
 
 # ---------------------------------------------------------------- 結果

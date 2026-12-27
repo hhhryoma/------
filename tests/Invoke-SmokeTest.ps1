@@ -258,6 +258,10 @@ Invoke-Step 'Restore-ExcelBackup（元に戻す）' '資料/書き換え用/元�
     $null = & (& $t 'Replace-Excel.ps1') -Pattern 'TODO' -Replacement '対応済み' -Path $o -Force -BackupDir $kept
     & (& $t 'Restore-ExcelBackup.ps1') -Path $kept -Force
 }
+Invoke-Step 'Convert-OldFormat（新しい形式にする）' '20b_新しい形式.xlsx' '古い形式の表（.xls）と、20b_新しい形式 にできた .xlsx の中身が同じ' {
+    param($o)
+    & (& $t 'Convert-OldFormat.ps1') -Path (Join-Path $PSScriptRoot 'fixtures\deliverable\legacy.xls') -OutDir (Join-Path $OutDir '20b_新しい形式') -OutXlsx $o
+} -NeedsExcel
 Invoke-Step 'Export-ExcelToPdf（PDF）' '20_PDF' 'PDF の向き・はみ出し' { param($o) & (& $t 'Export-ExcelToPdf.ps1') -Path (Join-Path $design "$scr1.xlsx") -OutputRoot $o } -NeedsExcel
 Invoke-Step 'Merge-Excel（1 つにまとめる）' '21_まとめ.xlsx' 'Excel で開いたときに修復を求められない。「目次」のリンクで各シートが開き、元のファイル・元のシートが合っている。画面レイアウトの図形・列の幅が元の設計書と同じ' { param($o) & (& $t 'Merge-Excel.ps1') -Path $design -OutXlsx $o }
 Invoke-Step 'Join-ExcelTable（一覧をつなげる）' '21b_一覧のまとめ.xlsx' '4 つの画面の画面項目定義が 1 つの表につながっている。元ファイルのリンクで、設計書のその行が開く' { param($o) & (& $t 'Join-ExcelTable.ps1') -Path $design -OutXlsx $o }

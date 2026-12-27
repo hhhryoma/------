@@ -1390,7 +1390,9 @@ function Invoke-FileChecks {
             return
         }
         if ($ext -eq '.xlsb' -or ($kind -eq 'Ole' -and $ext -eq '.xls') -or $kind -eq 'Unknown') {
-            Add-Issue '情報' 'ファイル' '形式' 'xlsx / xlsm 形式ではないためチェックしていません（xlsx に保存し直すとチェックできます）'
+            $hint = 'xlsx に保存し直すとチェックできます'
+            if (@('.xls', '.xlsb') -contains $ext) { $hint = Get-OldFormatHint '.xlsx' 'チェックできます' }
+            Add-Issue '情報' 'ファイル' '形式' "xlsx / xlsm 形式ではないためチェックしていません（$hint）"
             return
         }
         if ($kind -eq 'Ole') {

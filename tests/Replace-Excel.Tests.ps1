@@ -1132,7 +1132,7 @@ Test-Case 'Replace-Excel: Word の文書は置換していないことを、名�
     # 古い形式（.doc）は、-IncludeWord を付けても置換できない
     $old = New-TestDir
     [System.IO.File]::WriteAllBytes((Join-Path $old '古い.doc'), [byte[]](0xD0, 0xCF, 0x11, 0xE0))
-    Assert-Match @(& $tool 'x' 'y' $old -IncludeWord -WhatIf 6>$null 3>&1 | ForEach-Object { [string]$_ })[0] '（\.doc）は扱えないため、置換していない文書が 1 件あります: 古い\.doc。Word で \.docx に'
+    Assert-Match @(& $tool 'x' 'y' $old -IncludeWord -WhatIf 6>$null 3>&1 | ForEach-Object { [string]$_ })[0] '（\.doc）は扱えないため、置換していない文書が 1 件あります: 古い\.doc。「古い形式.*」（Convert-OldFormat\.ps1）で \.docx に'
 
     # 多いときは 10 件と残りの件数
     $many = New-TestDir
