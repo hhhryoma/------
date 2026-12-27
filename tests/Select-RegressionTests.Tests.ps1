@@ -107,6 +107,19 @@ Test-Case 'Select-RegressionTests: スクリーンショットの貼り替え（
     Assert-Equal ('[中] {0} 画面概要!A4（画像）を変更 ／ [中] {0} 画面概要!F4（図形）を追加 ／ [中] {0} 画面項目定義!C1（列）を追加' -f $file) $r[0].Reason
 }
 
+Test-Case 'Select-RegressionTests: 項目の表の右端に列を足したときも、足した値のある項目の名前でケースを選ぶ' {
+    $dir = New-TestDir
+    New-Item -ItemType Directory -Path (Join-Path $dir 'v1'), (Join-Path $dir 'v2') | Out-Null
+    $items = @(@('1', '受注番号', 'orderNo', '－'), @('2', '支払方法', 'payment', '現金'), @('3', '配送先', 'address', '－'))
+    New-RegressionScreen (Join-Path $dir 'v1/受注登録.xlsx') 'SCR002' $items
+    New-RegressionScreen (Join-Path $dir 'v2/受注登録.xlsx') 'SCR002' @($items | ForEach-Object { , ($_ + '30') }) -Header @('No', '項目名', '項目ID', '初期値', '桁数')
+    $spec = Join-Path $dir 'UT.xlsx'
+    New-RegressionSpec $spec @(@('1', 'SCR002', '正常', '支払方法を選ぶ', '選べる', 'OK'), @('2', 'SCR002', '正常', '登録する', '登録できる', 'OK'))
+    $r = @(& $RegressionTool -Old (Join-Path $dir 'v1') -New (Join-Path $dir 'v2') -TestPath $spec 6>$null)
+    Assert-Equal @('高|1', '中|2') @($r | ForEach-Object { '{0}|{1}' -f $_.Priority, $_.Id })
+    Assert-Match $r[0].Reason '\[高\] 受注登録\.xlsx 画面項目定義!E3（値）「支払方法・payment」の桁数を追加'
+}
+
 Test-Case 'Select-RegressionTests: 削除したセル・シートも、旧版の行の名前・シートの名前で理由を示す' {
     $dir = New-TestDir
     $old = Join-Path $dir 'v1'; $new = Join-Path $dir 'v2'

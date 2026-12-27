@@ -1652,6 +1652,7 @@ function Add-Diff {
         OldCell     = $OldCell
         Tag         = ''
         Shape       = $Shape
+        Cells       = $null   # 表の列の追加・削除（1 件にまとめたもの）の、セルごとの差分
     }
     $d.PSObject.TypeNames.Insert(0, 'CompareExcel.Diff')
     $script:Diffs.Add($d)
@@ -1948,6 +1949,53 @@ function Convert-SheetColumns {
     return [pscustomobject]@{ Rows = $rows; Comments = $Sheet.Comments; Shapes = $Sheet.Shapes }
 }
 
+function Get-TableColumnParts {
+    #     表に足した列（消した列）の範囲。旧（From）の空いていたところに、表の見出しの行から下へ続けて値の入った列を探す（消した列は、旧と新を入れ替えて探す）。
+    #     Partner は To の行 → From の行（対応の付いた行）、Counts は列 → 新しく値の入ったセルの数。
+    #     見出しが前からある列に値を書き足したものと、値が少ない・まばらなものは、列の追加とはみなさない（値を 1 つずつ見せる）。
+    #     返り値: @{ Col; First; Last; Rows（値のある行）; Whole（From では、その列がシート全体で空） } の並び
+    param($From, $To, [hashtable] $Partner, [hashtable] $Counts)
+
+    $columns = @($Counts.Keys | Where-Object { $Counts[$_] -ge 3 } | Sort-Object { Get-ColumnIndex $_ })
+    if ($columns.Count -eq 0) { return }
+    # 空の行で区切った、続いている行のまとまり
+    $areas = New-Object System.Collections.Generic.List[object]
+    $area = $null; $last = -1
+    foreach ($r in @($To.Rows.Keys | Sort-Object { [int]$_ })) {
+        if ($null -eq $area -or [int]$r -ne $last + 1) { $area = New-Object System.Collections.Generic.List[string]; $areas.Add($area) }
+        $area.Add($r); $last = [int]$r
+    }
+    $has = { param($Row, [string] $Column) $Row.V.ContainsKey($Column) -or $Row.F.ContainsKey($Column) }
+    $size = { param($Row) $n = $Row.V.Count; foreach ($c in $Row.F.Keys) { if (-not $Row.V.ContainsKey($c)) { $n++ } }; $n }
+    foreach ($column in $columns) {
+        $whole = $null
+        foreach ($rows in $areas) {
+            $filled = New-Object System.Collections.Generic.List[string]
+            $above = 0; $heading = 0; $span = 0; $blocked = $false
+            foreach ($r in $rows) {
+                $other = $null
+                if ($Partner.ContainsKey($r)) { $other = $From.Rows[$Partner[$r]] }
+                $before = $other -and (& $has $other $column)
+                if ($filled.Count -eq 0) {
+                    # 足した列の見出しは、上の行（表の題名など）よりも、値の並んだ行にある
+                    if ($other -and -not $before -and (& $has $To.Rows[$r] $column)) { $heading = & $size $other; $filled.Add($r); $span = 1; continue }
+                    $basis = $other
+                    if (-not $basis) { $basis = $To.Rows[$r] }
+                    $above = [math]::Max($above, (& $size $basis))
+                    continue
+                }
+                if ($before) { $blocked = $true; break }
+                if (-not $other) { continue }   # 一緒に足した行（行の追加として出す）
+                $span++
+                if (& $has $To.Rows[$r] $column) { $filled.Add($r); $dense = $filled.Count * 2 -ge $span }
+            }
+            if ($blocked -or $filled.Count -lt 3 -or -not $dense -or $heading -lt 2 -or $above -ge $heading) { continue }
+            if ($null -eq $whole) { $whole = @($From.Rows.Values | Where-Object { & $has $_ $column }).Count -eq 0 }
+            [pscustomobject]@{ Col = $column; First = [int]$filled[0]; Last = [int]$filled[$filled.Count - 1]; Rows = $filled; Whole = $whole }
+        }
+    }
+}
+
 function Get-KeyRegions {
     #     キー列の見出し（-KeyColumn の文字と一致するセル）を探し、その下の「キー列に値がある行」を表の範囲とする。
     #     返り値: 見出しの文字と出現順ごとの範囲（行の一覧と、行 → キーの値）
@@ -2136,6 +2184,10 @@ function Compare-Sheet {
     # ---- 対応付けた行のセルを比べる
     $rowMap = @{}
     $kinds = @(@('V', '値'), @('F', '数式'))
+    # 空いていたセルに入れた・空にしたセルは、列ごとに集めておき、表の列の追加・削除にまとめられないものだけを、あとで 1 つずつ出す
+    $fills = @{ '追加' = @{}; '削除' = @{} }
+    $groupColumns = -not $NoColumnAlign -and -not $NoRowAlign
+    $parts = @{ '追加' = @(); '削除' = @() }
     foreach ($p in $pairs) {
         $rowMap[$p[0]] = $p[1]
         if ($sameCells) { continue }
@@ -2153,11 +2205,47 @@ function Compare-Sheet {
                 # 行・列の挿入・削除でセルと一緒にずれただけの相対参照の数式（=B3*C3 → =B4*C4）は、変更にしない
                 if ($kind[0] -eq 'F' -and $null -ne $ov -and $null -ne $nv -and
                     [string]::Equals((Get-RelativeFormula $ov ([int]$p[0]) (Get-ColumnIndex $c)), (Get-RelativeFormula $nv ([int]$p[1]) (Get-ColumnIndex $newCell)), $ordinal)) { continue }
-                if ($null -eq $ov) { Add-Diff $Sheet $newCell $oldCell $kind[1] '追加' $null $nv }
-                elseif ($null -eq $nv) { Add-Diff $Sheet $newCell $oldCell $kind[1] '削除' $ov $null }
-                else { Add-Diff $Sheet $newCell $oldCell $kind[1] '変更' $ov $nv }
+                if ($null -ne $ov -and $null -ne $nv) { Add-Diff $Sheet $newCell $oldCell $kind[1] '変更' $ov $nv; continue }
+                $change = '追加'; $empty = $o
+                if ($null -eq $nv) { $change = '削除'; $empty = $n }
+                if (-not $groupColumns -or $empty.V.ContainsKey($c) -or $empty.F.ContainsKey($c)) { Add-Diff $Sheet $newCell $oldCell $kind[1] $change $ov $nv; continue }
+                if (-not $fills[$change].ContainsKey($c)) { $fills[$change][$c] = New-Object System.Collections.Generic.List[object] }
+                $fills[$change][$c].Add([pscustomobject]@{ NewCell = $newCell; OldCell = $oldCell; Kind = $kind[1]; Old = $ov; New = $nv; OldRow = $p[0]; NewRow = $p[1] })
             }
         }
+    }
+    foreach ($change in @('追加', '削除')) {
+        if ($fills[$change].Count -eq 0) { continue }
+        $from = $oldView; $to = $newView; $fromAt = 0; $toAt = 1; $rowName = 'NewRow'
+        if ($change -eq '削除') { $from = $newView; $to = $oldView; $fromAt = 1; $toAt = 0; $rowName = 'OldRow' }
+        $partner = @{}; $counts = @{}
+        foreach ($p in $pairs) { $partner[$p[$toAt]] = $p[$fromAt] }
+        foreach ($c in $fills[$change].Keys) { $counts[$c] = @($fills[$change][$c] | ForEach-Object { $_.$rowName } | Sort-Object -Unique).Count }
+        # 作成者・更新日・版数などの欄に書いたものは、列ではない（1 つずつ出して、版情報に分ける）
+        $book = $NewSheet; $cellName = 'NewCell'
+        if ($change -eq '削除') { $book = $OldSheet; $cellName = 'OldCell' }
+        $parts[$change] = @(Get-TableColumnParts -From $from -To $to -Partner $partner -Counts $counts | Where-Object {
+                $x = $_
+                @($fills[$change][$x.Col] | Where-Object { $x.Rows.Contains($_.$rowName) -and (Test-BookkeepingCell $book $_.$cellName) }).Count -eq 0
+            })
+        foreach ($x in $parts[$change]) {
+            $inside = @{}
+            foreach ($r in $x.Rows) { $inside[$r] = $true }
+            $at = $script:Diffs.Count
+            foreach ($y in $fills[$change][$x.Col]) { if ($inside.ContainsKey($y.$rowName)) { Add-Diff $Sheet $y.NewCell $y.OldCell $y.Kind $change $y.Old $y.New } }
+            $cells = $script:Diffs.GetRange($at, $script:Diffs.Count - $at).ToArray()
+            $script:Diffs.RemoveRange($at, $cells.Count)
+            $fills[$change][$x.Col] = @($fills[$change][$x.Col] | Where-Object { -not $inside.ContainsKey($_.$rowName) })
+            $texts = @($x.Rows | ForEach-Object { $r = $_; $v = $to.Rows[$r].V[$x.Col]; if ($null -eq $v) { $v = $to.Rows[$r].F[$x.Col] }; $v })
+            $count = $texts.Count
+            if ($count -gt 5) { $texts = $texts[0..2] }
+            if ($change -eq '追加') { $x.Col = & $L $x.Col }
+            $ref = '{0}{1}:{0}{2}' -f $x.Col, $x.First, $x.Last
+            $text = '{0}（{1} 個: {2}）' -f $ref, $count, ($texts -join ', ')
+            if ($change -eq '追加') { Add-Diff $Sheet $ref $null '列' '追加' $null $text } else { Add-Diff $Sheet $null $ref '列' '削除' $text $null }
+            $script:Diffs[$script:Diffs.Count - 1].Cells = $cells
+        }
+        foreach ($list in $fills[$change].Values) { foreach ($x in $list) { Add-Diff $Sheet $x.NewCell $x.OldCell $x.Kind $change $x.Old $x.New } }
     }
     foreach ($r in ($added | Sort-Object { [int]$_ })) {
         Add-Diff $Sheet "A$r" $null '行' '追加' $null (Format-RowContent $NewSheet.Rows[$r])
@@ -2235,7 +2323,7 @@ function Compare-Sheet {
     Merge-Renumbering -From $firstDiff -Numbers $movedNumbers
     Sort-SheetDiff -From $firstDiff
     # 設定（結合・入力規則など）の範囲が、行・列の挿入・削除で動いただけかを調べるのに使う（Get-SheetMap）
-    $script:SheetAligns[$Sheet] = @{ OldName = $script:OldSheetName; Same = $sameCells; Pairs = $pairs; Moved = $moved; Columns = $cm; Added = $added; Removed = $removed; Map = $null }
+    $script:SheetAligns[$Sheet] = @{ OldName = $script:OldSheetName; Same = $sameCells; Pairs = $pairs; Moved = $moved; Columns = $cm; Added = $added; Removed = $removed; AddedParts = $parts['追加']; RemovedParts = $parts['削除']; Map = $null }
     $script:OldSheetName = $null
 }
 
@@ -2601,7 +2689,7 @@ $script:SheetAligns = @{}   # いま比べている組の、新のシート名 �
 
 function Get-SheetMap {
     #     旧のシートの行・列が、新のどこに動いたか。OldName（旧のシート名）、Row・Col（対応の付いた旧と新の番号。@{ Old; New; At }）、
-    #     AddedRows・RemovedRows・AddedCols・RemovedCols（足した・消した行と列の番号）。設定の違うシートでだけ、1 回だけ作る。対応付けの無いシートは $null
+    #     AddedRows・RemovedRows・AddedCols・RemovedCols（足した・消した行と列の番号）、AddedParts・RemovedParts（足した・消した表の列）。設定の違うシートでだけ、1 回だけ作る。対応付けの無いシートは $null
     param([string] $Sheet)
     $a = $script:SheetAligns[$Sheet]
     if (-not $a) { return $null }
@@ -2629,14 +2717,17 @@ function Get-SheetMap {
         $addedCols = @($a.Columns.AddedCols | ForEach-Object { Get-ColumnIndex $_ })
         $removedCols = @($a.Columns.RemovedCols | ForEach-Object { Get-ColumnIndex $_ })
     }
+    # 表の列（Get-TableColumnParts）。シート全体で空だった列は、列全体を足した（消した）ものとして扱う
+    $areas = { param($Items) foreach ($x in $Items) { $p = @{ C = (Get-ColumnIndex $x.Col); R1 = $x.First; R2 = $x.Last }; if ($x.Whole) { $p.R1 = 1; $p.R2 = $maxRow }; $p } }
     $a.Map = @{
         OldName = $a.OldName
+        AddedParts = @(& $areas $a.AddedParts); RemovedParts = @(& $areas $a.RemovedParts)
         Row = & $axis $rowPairs $movedRows; Col = & $axis $colPairs @{}
         AddedRows = & $numbers @($a.Added | ForEach-Object { [int]$_ }); RemovedRows = & $numbers @($a.Removed | ForEach-Object { [int]$_ })
         AddedCols = & $numbers $addedCols; RemovedCols = & $numbers $removedCols
         Still = $false   # 行も列も動いていない
     }
-    $a.Map.Still = $a.Added.Count + $a.Removed.Count + $addedCols.Count + $removedCols.Count -eq 0 -and
+    $a.Map.Still = $a.Added.Count + $a.Removed.Count + $addedCols.Count + $removedCols.Count + $a.Map.AddedParts.Count + $a.Map.RemovedParts.Count -eq 0 -and
         @($rowPairs | Where-Object { $_[0] -ne $_[1] }).Count -eq 0 -and @($colPairs | Where-Object { $_[0] -ne $_[1] }).Count -eq 0
     return $a.Map
 }
@@ -2655,8 +2746,8 @@ function Get-MovedNumber {
 
 function ConvertTo-RangeBox {
     #     「B5:D5」「$A:$B」「3:5」などの範囲を、左の列・上の行・右の列・下の行の番号にする。範囲でなければ $null。
-    #     Rows・Cols（足した・消した行と列）を渡すと、端のその行・列を除く。すべてその中なら Inside を $true にする
-    param([string] $Ref, [hashtable] $Rows, [hashtable] $Cols)
+    #     Rows・Cols（足した・消した行と列）・Parts（足した・消した表の列）を渡すと、端のその行・列を除く。すべてその中なら Inside を $true にする
+    param([string] $Ref, [hashtable] $Rows, [hashtable] $Cols, [object[]] $Parts)
     $m = [regex]::Match($Ref.Replace('$', ''), '^([A-Za-z]{1,3})?(\d{1,7})?(?::([A-Za-z]{1,3})?(\d{1,7})?)?$')
     if (-not $m.Success -or $m.Length -eq 0) { return $null }
     $c1 = 1; $r1 = 1; $c2 = $maxColumn; $r2 = $maxRow
@@ -2667,8 +2758,9 @@ function ConvertTo-RangeBox {
     if ($Rows) {
         while ($r1 -le $r2 -and $Rows.ContainsKey($r1)) { $r1++ }
         while ($r2 -gt $r1 -and $Rows.ContainsKey($r2)) { $r2-- }
-        while ($c1 -le $c2 -and $Cols.ContainsKey($c1)) { $c1++ }
-        while ($c2 -gt $c1 -and $Cols.ContainsKey($c2)) { $c2-- }
+        $gone = { param([int] $Column) if ($Cols.ContainsKey($Column)) { return $true }; foreach ($p in $Parts) { if ($p.C -eq $Column -and $r1 -ge $p.R1 -and $r1 -le $p.R2) { return $true } }; $false }
+        while ($c1 -le $c2 -and (& $gone $c1)) { $c1++ }
+        while ($c2 -gt $c1 -and (& $gone $c2)) { $c2-- }
     }
     return [pscustomobject]@{ C1 = $c1; R1 = $r1; C2 = $c2; R2 = $r2; Inside = ($r1 -gt $r2 -or $c1 -gt $c2) }
 }
@@ -2697,9 +2789,10 @@ function Compare-RangeSet {
     if ($oldRest.Count + $newRest.Count -eq 0) { return $empty }
     if ($Map.Still) { return @{ Old = $oldRest; New = $newRest } }
     $free = @{}
+    $insideNew = @{}; $insideOld = @{}   # 足した・消した行や列の中のもの
     foreach ($x in $NewItems) {
-        $box = ConvertTo-RangeBox $x.Ref $Map.AddedRows $Map.AddedCols
-        if ($box -and $box.Inside) { continue }
+        $box = ConvertTo-RangeBox $x.Ref $Map.AddedRows $Map.AddedCols $Map.AddedParts
+        if ($box -and $box.Inside) { $insideNew[$x.Ref] = $true; continue }
         $key = $x.Ref
         if ($box) { $key = '{0},{1},{2},{3}' -f $box.C1, $box.R1, $box.C2, $box.R2 }
         if (-not $free.ContainsKey($key)) { $free[$key] = New-Object System.Collections.Generic.List[object] }
@@ -2708,8 +2801,8 @@ function Compare-RangeSet {
     $used = New-Object 'System.Collections.Generic.HashSet[object]'
     $left = New-Object System.Collections.Generic.List[object]
     foreach ($x in $OldItems) {
-        $box = ConvertTo-RangeBox $x.Ref $Map.RemovedRows $Map.RemovedCols
-        if ($box -and $box.Inside) { continue }
+        $box = ConvertTo-RangeBox $x.Ref $Map.RemovedRows $Map.RemovedCols $Map.RemovedParts
+        if ($box -and $box.Inside) { $insideOld[$x.Ref] = $true; continue }
         $keys = @($x.Ref)
         if ($box) { $keys = @(Get-MovedKeys $box $Map) }
         $hit = $null
@@ -2722,8 +2815,8 @@ function Compare-RangeSet {
     foreach ($k in $free.Keys) { foreach ($x in $free[$k]) { $rest.Add($x) } }
     $byRef = @{}
     foreach ($x in $rest) { $byRef[$x.Ref] = $x }
-    $oldRest = @(foreach ($x in $left) { if ($byRef.ContainsKey($x.Ref)) { [void]$used.Add($byRef[$x.Ref]); $byRef.Remove($x.Ref) } else { $x } })
-    $newRest = @(foreach ($x in $NewItems) { if ($byRef.ContainsKey($x.Ref) -and -not $used.Contains($x)) { $x } })
+    $oldRest = @(foreach ($x in $left) { if ($byRef.ContainsKey($x.Ref)) { [void]$used.Add($byRef[$x.Ref]); $byRef.Remove($x.Ref) } elseif (-not $insideNew.ContainsKey($x.Ref)) { $x } })
+    $newRest = @(foreach ($x in $NewItems) { if ($byRef.ContainsKey($x.Ref) -and -not $used.Contains($x) -and -not $insideOld.ContainsKey($x.Ref)) { $x } })
     return @{ Old = $oldRest; New = $newRest }
 }
 
@@ -2758,7 +2851,7 @@ function Test-SameReference {
         if ($ra -eq $rb) { continue }
         # $ と : の付け方は同じで、範囲が一緒に動いただけか
         if (-not $map -or ($ra -replace '[A-Za-z]+', 'A' -replace '\d+', '1') -ne ($rb -replace '[A-Za-z]+', 'A' -replace '\d+', '1')) { return $false }
-        $boxA = ConvertTo-RangeBox $ra $map.RemovedRows $map.RemovedCols; $boxB = ConvertTo-RangeBox $rb $map.AddedRows $map.AddedCols
+        $boxA = ConvertTo-RangeBox $ra $map.RemovedRows $map.RemovedCols $map.RemovedParts; $boxB = ConvertTo-RangeBox $rb $map.AddedRows $map.AddedCols $map.AddedParts
         if (-not $boxA -or -not $boxB) { return $false }
         if ($boxA.Inside -and $boxB.Inside) { continue }
         if ($boxA.Inside -or $boxB.Inside -or @(Get-MovedKeys $boxA $map) -notcontains ('{0},{1},{2},{3}' -f $boxB.C1, $boxB.R1, $boxB.C2, $boxB.R2)) { return $false }
@@ -2976,7 +3069,15 @@ function Compare-Hidden {
     #     非表示の行（列）を比べる。範囲は「5:8」の並び。Old・New の Skip は、フィルターで隠れている行の範囲（絞り込みの差分として出すので、行の差分にはしない）
     param([string] $Sheet, [switch] $Column, $Old, $New, $Map)
     if ($Map.Still -and [string]::Equals(($Old.Runs -join ' '), ($New.Runs -join ' '), $ordinal)) { return }
-    if ($Column) { $axis = $Map.Col; $max = $maxColumn; $added = $Map.AddedCols; $removed = $Map.RemovedCols } else { $axis = $Map.Row; $max = $maxRow; $added = $Map.AddedRows; $removed = $Map.RemovedRows }
+    $edges = $null
+    if ($Column) {
+        $axis = $Map.Col; $max = $maxColumn; $added = $Map.AddedCols.Clone(); $removed = $Map.RemovedCols.Clone()
+        # 右端の列を足した・消したとき、その右の列は、ずれた（列の挿入・削除）ことも、ずれていない（空いた列に書いた・値だけを消した）こともある。どちらかで合えばよい
+        $edges = @{ Added = @($Map.AddedParts | Where-Object { $_.R2 -eq $maxRow } | ForEach-Object { $_.C } | Sort-Object); Removed = @($Map.RemovedParts | Where-Object { $_.R2 -eq $maxRow } | ForEach-Object { $_.C }) }
+        foreach ($c in $edges.Added) { $added[$c] = $true }
+        foreach ($c in $edges.Removed) { $removed[$c] = $true }
+    }
+    else { $axis = $Map.Row; $max = $maxRow; $added = $Map.AddedRows; $removed = $Map.RemovedRows }
     $expand = { param([string[]] $Runs) $set = New-Object 'System.Collections.Generic.HashSet[int]'; foreach ($r in $Runs) { $p = $r -split ':'; for ($i = [int]$p[0]; $i -le [math]::Min([int]$p[1], $max); $i++) { [void]$set.Add($i) } }; , $set }
     $in = { param([object[]] $Boxes, [int] $Number) foreach ($b in $Boxes) { if ($Number -gt $b.R1 -and $Number -le $b.R2) { return $true } }; $false }
     $oldSet = & $expand $Old.Runs; $newSet = & $expand $New.Runs
@@ -2989,6 +3090,11 @@ function Compare-Hidden {
         if ($removed.ContainsKey($i)) { continue }
         $to = @($i)
         if (-not $Map.Still) { $to = @(Get-MovedNumber $axis $i $max) }
+        if ($edges -and $edges.Added.Count + $edges.Removed.Count -gt 0) {
+            $shifted = $to[0] - @($edges.Removed | Where-Object { $_ -lt $i }).Count
+            foreach ($c in $edges.Added) { if ($c -le $shifted) { $shifted++ } }
+            if ($shifted -ne $to[0]) { $to += $shifted }
+        }
         $hit = $false
         foreach ($n in $to) { if ($newSet.Contains($n)) { [void]$rest.Remove($n); $hit = $true } }
         if (-not $hit -and $to[0] -le $limit -and -not (& $in $Old.Skip $i)) { $shown.Add($to[0]) }
@@ -3025,7 +3131,7 @@ function Compare-Filter {
         $full = { param($Item) $c = @($Item.Columns.Keys | ForEach-Object { '{0} 列 {1}' -f (ConvertTo-ColumnName ([int]$_)), $Item.Columns[$_] }); if ($c.Count -gt 0) { '{0}（{1}）' -f $Item.Ref, ($c -join '、') } else { $Item.Ref } }
         if (-not $Old) { Add-Diff $Sheet (& $header $New) $null 'フィルター' '追加' $null (& $full $New); return }
         if (-not $New) { Add-Diff $Sheet $null (& $header $Old) 'フィルター' '削除' (& $full $Old) $null; return }
-        $a = ConvertTo-RangeBox $Old.Ref $Map.RemovedRows $Map.RemovedCols; $b = ConvertTo-RangeBox $New.Ref $Map.AddedRows $Map.AddedCols
+        $a = ConvertTo-RangeBox $Old.Ref $Map.RemovedRows $Map.RemovedCols $Map.RemovedParts; $b = ConvertTo-RangeBox $New.Ref $Map.AddedRows $Map.AddedCols $Map.AddedParts
         if ($a -and $b -and -not $a.Inside -and -not $b.Inside) {
             $same = @(Get-MovedNumber $Map.Row $a.R1 $maxRow) -contains $b.R1 -and @(Get-MovedNumber $Map.Col $a.C1 $maxColumn) -contains $b.C1 -and @(Get-MovedNumber $Map.Col $a.C2 $maxColumn) -contains $b.C2
             if (-not $same) { Add-Diff $Sheet (& $header $New) (& $header $Old) 'フィルター' '変更' $Old.Ref $New.Ref }
@@ -3100,7 +3206,7 @@ function Compare-SheetSettings {
         $to = $null
         if ($x.Shape) { if ($shapes.ContainsKey($x.Shape)) { $to = $shapes[$x.Shape]; $shapes.Remove($x.Shape) } }
         else {
-            $box = ConvertTo-RangeBox $x.Ref $map.RemovedRows $map.RemovedCols
+            $box = ConvertTo-RangeBox $x.Ref $map.RemovedRows $map.RemovedCols $map.RemovedParts
             if ($box -and $box.Inside) { continue }
             $refs = @()
             if ($box) { $refs = @(Get-MovedKeys $box $map | ForEach-Object { $n = $_ -split ','; $s = (ConvertTo-ColumnName ([int]$n[0])) + $n[1]; $e = (ConvertTo-ColumnName ([int]$n[2])) + $n[3]; if ($s -eq $e) { $s } else { "${s}:$e" } }) }
@@ -3114,7 +3220,7 @@ function Compare-SheetSettings {
     foreach ($x in $New.Links) {
         if ($x.Shape) { if ($shapes[$x.Shape] -eq $x) { Add-Diff $Sheet $x.Ref $null 'リンク先' '追加' $null (Get-LinkText $x) -Label ('図形「{0}」のリンク先' -f $x.Shape) }; continue }
         if ($cells[$x.Ref] -ne $x) { continue }
-        $box = ConvertTo-RangeBox $x.Ref $map.AddedRows $map.AddedCols
+        $box = ConvertTo-RangeBox $x.Ref $map.AddedRows $map.AddedCols $map.AddedParts
         if (-not ($box -and $box.Inside)) { Add-Diff $Sheet $x.Ref $null 'リンク先' '追加' $null (Get-LinkText $x) }
     }
 }
@@ -3381,6 +3487,7 @@ function Set-DiffTags {
                 [string]::Equals((ConvertTo-NotationKey $d.Old), (ConvertTo-NotationKey $d.New), $ordinal)) { $tag = '表記' }
         if (-not $tag) { continue }
         $d.Tag = $tag
+        foreach ($c in $d.Cells) { $c.Tag = $tag }
         if ($tag -eq '表記') { $d.Detail += '（表記のみ）' } else { $d.Detail += '（版情報）' }
     }
 }
@@ -3524,8 +3631,8 @@ function Get-ChangeGroups {
                 if ($d.Kind -eq 'シートの表示') { $text = 'シートを{0}に変更' -f ($d.New -replace '（.*$', '') }
             }
             '列' {
-                $key = 'C|{0}|{1}|{2}' -f $useOld, $sheetName, $col
-                $first = @($sheet.Rows.Keys | Where-Object { $sheet.Rows[$_].V.ContainsKey($col) } | Sort-Object { [int]$_ })[0]
+                $key = 'C|{0}|{1}|{2}|{3}' -f $useOld, $sheetName, $col, $row
+                $first = @($sheet.Rows.Keys | Where-Object { [int]$_ -ge [int]$row -and $sheet.Rows[$_].V.ContainsKey($col) } | Sort-Object { [int]$_ })[0]
                 $header = $null
                 if ($first) { $header = $sheet.Rows[$first].V[$col] }
                 $terms = @($header | Where-Object { Test-HistoryTerm $_ })
@@ -3585,7 +3692,8 @@ function Test-HistoryCoverage {
         Add-Diff '' $null $null '改訂履歴' '記載なし' $null $null -DetailText ('改訂履歴のシートが見つかりません（-HistorySheet の「{0}」に一致する名前のシート）' -f $HistorySheet)
         return
     }
-    $written = @($Diffs | Where-Object { $_.Sheet -eq $hist -and ($_.Change -eq '追加' -or $_.Change -eq '変更') -and $_.New } | ForEach-Object { $_.New })
+    # 改訂履歴の表に足した列は、省いた値も含めて、セルごとに見る
+    $written = @($Diffs | ForEach-Object { if ($_.Cells) { $_.Cells } else { $_ } } | Where-Object { $_.Sheet -eq $hist -and ($_.Change -eq '追加' -or $_.Change -eq '変更') -and $_.New } | ForEach-Object { $_.New })
     if ($written.Count -eq 0) {
         $count = @($Groups.Values | ForEach-Object { $_.Texts.Count } | Measure-Object -Sum).Sum
         Add-Diff $hist $null $null '改訂履歴' '記載なし' $null $null -DetailText ('改訂履歴に追記がありません（ほかのシートの変更: {0} 件）' -f $count)
@@ -3967,7 +4075,8 @@ function Get-DiffMarks {
     param($Diffs)
 
     $marks = @{}
-    foreach ($d in $Diffs) {
+    # 表から消した列は、消した値のセルごとに印を付ける
+    foreach ($d in @($Diffs | ForEach-Object { if ($_.Cells -and $_.Change -eq '削除') { $_.Cells } else { $_ } })) {
         if (-not $d.Sheet -or -not $d.Cell) { continue }
         if (-not $marks.ContainsKey($d.Sheet)) { $marks[$d.Sheet] = @{ Cells = @{}; Rows = @{}; Cols = @{} } }
         $m = $marks[$d.Sheet]
@@ -3989,6 +4098,9 @@ function Get-DiffMarks {
             '列' {
                 $table = $m.Cols; $keys = @([regex]::Match($d.Cell, '^[A-Z]+').Value)
                 if ($d.Change -eq '追加') { $kind = 'Added'; $line = '追加した列' }
+                # 表の列（AZ5:AZ20）は、その範囲のセルだけ
+                $mm = [regex]::Match($d.Cell, '^([A-Z]+)(\d+):[A-Z]+(\d+)$')
+                if ($mm.Success) { $table = $m.Cells; $keys = @([int]$mm.Groups[2].Value..[int]$mm.Groups[3].Value | ForEach-Object { $mm.Groups[1].Value + $_ }) }
             }
             '連番' {
                 # 範囲（A20:A26）か、移動した行の番号のセル 1 つ（A5）

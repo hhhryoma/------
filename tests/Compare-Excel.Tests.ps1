@@ -930,6 +930,108 @@ function New-ViewBook {
 $redFill = '<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>'
 $boldFont = '<dxf><font><b/><color rgb="FF0070C0"/></font></dxf>'
 
+function New-EdgeRows {
+    #     項目の表の行（見出し + Count 行）。Columns: 列の見出し。Every: 右端の列に値を入れる間隔
+    param([string[]] $Columns, [int] $Count = 10, [int] $Every = 1)
+    , $Columns
+    foreach ($i in 1..$Count) {
+        $row = @($Columns | ForEach-Object { if ($_ -eq 'No') { "$i" } else { "$_$i" } })
+        if ($i % $Every -ne 0) { $row[-1] = $null }
+        , $row
+    }
+}
+
+Test-Case 'Compare-Excel: 表の右端に足した列・消した列は 1 件にまとめ、見出しが前からある列に書き足した値や、まばらな値は 1 つずつ出す' {
+    $dir = New-TestDir
+    $base = @('No', '項目名', '型', '備考'); $more = $base + '初期値'
+    $top = @(@('システム名', '受注管理', '', '', '作成者', '山田'), @('文書名', '画面設計書', '', '', '承認者', '佐藤'), @($null, $null))
+    $pairs = [ordered]@{
+        '足す'     = @(@(New-EdgeRows $base), @(New-EdgeRows $more))
+        '消す'     = @(@(New-EdgeRows $more), @(New-EdgeRows $base))
+        '上に欄'   = @(($top + @(New-EdgeRows $base)), ($top + @(New-EdgeRows $more)))
+        '下の表'   = @(($top + @(New-EdgeRows $base 4) + @(, @($null, $null)) + @(New-EdgeRows $base 6)), ($top + @(New-EdgeRows $base 4) + @(, @($null, $null)) + @(New-EdgeRows $more 6)))
+        '行も足す' = @(@(New-EdgeRows $base 6), (@(New-EdgeRows $more 6) + @(, @('7', '項目名7', '型7', '備考7', '初期値7'))))
+        '書き足し' = @((@(, $more) + @(New-EdgeRows $base 4 | Select-Object -Skip 1)), @(New-EdgeRows $more 4))
+        'まばら'   = @(@(New-EdgeRows $base 10), @(New-EdgeRows $more 10 -Every 5))
+        '記入欄'   = @(@(@('システム名', '受注管理', '作成者', ''), @('文書名', '画面設計書', '更新日', ''), @('分類', '設計', '版数', '')), @(@('システム名', '受注管理', '作成者', '山田'), @('文書名', '画面設計書', '更新日', '2026/12/01'), @('分類', '設計', '版数', '1.1')))
+    }
+    New-Item -ItemType Directory -Path (Join-Path $dir 'v1'), (Join-Path $dir 'v2') | Out-Null
+    foreach ($name in $pairs.Keys) {
+        New-SheetsBook (Join-Path $dir "v1/$name.xlsx") ([ordered]@{ '一覧' = $pairs[$name][0] })
+        New-SheetsBook (Join-Path $dir "v2/$name.xlsx") ([ordered]@{ '一覧' = $pairs[$name][1] })
+    }
+    $html = Join-Path $dir 'diff.html'; $csv = Join-Path $dir 'history.csv'; $mark = Join-Path $dir 'mark'
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2'); Ignore = '設定'; OutHtml = $html; OutHistory = $csv; OutMarkedDir = $mark }
+    $of = { param([string] $Name) @($d | Where-Object File -eq "$Name.xlsx" | ForEach-Object { '{0}|{1}|{2}' -f $_.Location, $_.Kind, $_.Change }) }
+    Assert-Equal @('一覧!E1:E11|列|追加') (& $of '足す') '足した列'
+    Assert-Equal @('一覧!E1:E11|列|削除') (& $of '消す') '消した列'
+    Assert-Equal @('一覧!E4:E14|列|追加') (& $of '上に欄') '上の欄がその列まであっても、表の列とわかる'
+    Assert-Equal @('一覧!E10:E16|列|追加') (& $of '下の表') '上下に並ぶ表の片方だけ'
+    Assert-Equal @('一覧!E1:E7|列|追加', '一覧!A8|行|追加') (& $of '行も足す') '一緒に足した行は、行の追加'
+    Assert-Equal @('一覧!E2|値|追加', '一覧!E3|値|追加', '一覧!E4|値|追加', '一覧!E5|値|追加') (& $of '書き足し') '見出しが前からある列'
+    Assert-Equal @('一覧!E1|値|追加', '一覧!E6|値|追加', '一覧!E11|値|追加') (& $of 'まばら') '値の少ない列'
+    Assert-Equal @('版情報', '版情報', '版情報') @($d | Where-Object File -eq '記入欄.xlsx' | ForEach-Object { $_.Tag }) '作成者・更新日・版数の欄は、版情報のまま'
+
+    $added = @($d | Where-Object File -eq '足す.xlsx')[0]
+    Assert-Equal '列を追加: E1:E11（11 個: 初期値, 初期値1, 初期値2）' $added.Detail
+    Assert-Equal 11 @($added.Cells).Count 'セルごとの差分'
+    Assert-Equal '一覧!E11|値|追加|初期値10' ('{0}|{1}|{2}|{3}' -f $added.Cells[10].Location, $added.Cells[10].Kind, $added.Cells[10].Change, $added.Cells[10].New)
+    Assert-Equal @('初期値: 列を追加') @(Import-Csv -LiteralPath $csv -Encoding UTF8 | Where-Object { $_.'ファイル' -eq '上に欄.xlsx' } | ForEach-Object { $_.'改訂内容' }) '改訂履歴の下書きは、表の見出しで書く'
+
+    $data = [regex]::Match([System.IO.File]::ReadAllText($html), 'var DATA = (\{.*?\});\r?\n').Groups[1].Value | ConvertFrom-Json
+    $cells = @{}
+    foreach ($f in $data.files) { foreach ($x in @($f.diffs)) { if ($x.k -eq '列') { $cells[$f.name] = '{0}|{1}' -f $x.nc, $x.oc } } }
+    Assert-Equal 'E4:E14|' $cells['上に欄.xlsx'] 'HTML は、その範囲に色を付ける'
+    Assert-Equal '|E1:E11' $cells['消す.xlsx'] 'HTML の旧の側'
+    $marked = @(Get-ChildItem -LiteralPath $mark -Recurse -File -Filter '上に欄*.xlsx')[0].FullName
+    $xml = Read-ZipEntryText $marked 'xl/worksheets/sheet1.xml'
+    $style = { param([string] $Cell) [regex]::Match($xml, ('<c r="{0}"[^>]*? s="(\d+)"' -f $Cell)).Groups[1].Value }
+    Assert-True ((& $style 'E5') -ne (& $style 'D5')) '印を付けた写し: 足した列'
+    Assert-Equal (& $style 'D1') (& $style 'E1') '印を付けた写し: 上の欄には付けない'
+
+    # 列や行を対応付けないときは、1 つずつ
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1/足す.xlsx'); New = (Join-Path $dir 'v2/足す.xlsx'); Ignore = '設定'; NoColumnAlign = $true }
+    Assert-Equal 11 $d.Count '-NoColumnAlign'
+    # 改訂履歴に足した列に書いた変更は、記載ありとみなす（値が多くて省いたものも）
+    $rows = @(, @('版数', '日付')) + @(1..8 | ForEach-Object { , @("1.$_", '12/01') }); $n = 0
+    $wide = @($rows | ForEach-Object { , ($_ + $(if ($n++) { "変更$n" } else { '改訂内容' })) }); $wide[8][2] = '出荷日の型を変更'
+    New-SheetsBook (Join-Path $dir 'h1.xlsx') ([ordered]@{ '一覧' = @(@('No', '項目名', '型'), @('1', '出荷日', '文字')); '改訂履歴' = $rows })
+    New-SheetsBook (Join-Path $dir 'h2.xlsx') ([ordered]@{ '一覧' = @(@('No', '項目名', '型'), @('1', '出荷日', '日付')); '改訂履歴' = $wide })
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'h1.xlsx'); New = (Join-Path $dir 'h2.xlsx'); Ignore = '設定'; CheckHistory = $true }
+    Assert-Equal @('一覧!C2|値|', '改訂履歴!C1:C9|列|版情報') @($d | ForEach-Object { '{0}|{1}|{2}' -f $_.Location, $_.Kind, $_.Tag })
+}
+
+Test-Case 'Compare-Excel: 右端に足した列・消した列の分だけ広がった・縮んだ条件付き書式やフィルターの範囲は、差分にしない' {
+    $dir = New-TestDir
+    New-Item -ItemType Directory -Path (Join-Path $dir 'v1'), (Join-Path $dir 'v2') | Out-Null
+    $base = @('No', '項目名', '型', '備考'); $more = $base + '初期値'
+    $save = {
+        #     Last: 表の右端の列、Hide: この列から右をすべて隠す（0 は隠さず、上の欄を足した列まで書く）、Extra: 足した列だけの条件付き書式
+        param([string] $Name, $Columns, [string] $Last, [int] $Hide, [string] $Extra)
+        $path = Join-Path $dir $Name
+        $top = @(@('システム名', '受注管理', '', '', '作成者', '山田'), @($null, $null))
+        if ($Hide) { $top[0][4] = ''; $top[0][5] = '' }
+        New-SheetsBook $path ([ordered]@{ '一覧' = $top + @(New-EdgeRows $Columns) })
+        $xml = [regex]::Replace((Read-ZipEntryText $path 'xl/worksheets/sheet1.xml'), '<autoFilter[^>]*/>|<cols>.*?</cols>', '')
+        if ($Hide) { $xml = $xml.Replace('<sheetData>', ('<cols><col min="{0}" max="16384" width="0" hidden="1" customWidth="1"/></cols><sheetData>' -f $Hide)) }
+        $rule = { param([string] $Ref, [string] $Text) '<conditionalFormatting sqref="{0}"><cfRule type="cellIs" dxfId="0" priority="1" operator="equal"><formula>"{1}"</formula></cfRule></conditionalFormatting>' -f $Ref, $Text }
+        $xml = $xml.Replace('</sheetData>', '</sheetData><autoFilter ref="A3:' + $Last + '13"/>' + (& $rule ('A4:' + $Last + '13') '型1') + (& $rule 'E1:F1' '山田') + $Extra)
+        Set-TestZipParts $path @{ 'xl/worksheets/sheet1.xml' = $xml; 'xl/styles.xml' = [regex]::Replace((Read-ZipEntryText $path 'xl/styles.xml'), '<dxfs.*?</dxfs>|<dxfs[^>]*/>|(?=</styleSheet>)', ('<dxfs>' + $redFill + '</dxfs>')) }
+    }
+    $only = '<conditionalFormatting sqref="E4:E13"><cfRule type="cellIs" dxfId="0" priority="2" operator="equal"><formula>"済"</formula></cfRule></conditionalFormatting>'
+    & $save 'v1/足す.xlsx' $base 'D' 7; & $save 'v2/足す.xlsx' $more 'E' 8 $only
+    & $save 'v1/消す.xlsx' $more 'E' 8 $only; & $save 'v2/消す.xlsx' $base 'D' 7
+    & $save 'v1/ずれない.xlsx' $base 'D' 7; & $save 'v2/ずれない.xlsx' $more 'E' 7
+    & $save 'v1/上に欄.xlsx' $base 'D' 0; & $save 'v2/上に欄.xlsx' $more 'E' 0
+    & $save 'v1/広げない.xlsx' $base 'D' 0 $only; & $save 'v2/広げない.xlsx' $more 'D' 0 $only
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2') }
+    Assert-Equal @(@('足す.xlsx|一覧!E3:E13|列|追加', '消す.xlsx|一覧!E3:E13|列|削除', 'ずれない.xlsx|一覧!E3:E13|列|追加', '上に欄.xlsx|一覧!E3:E13|列|追加', '広げない.xlsx|一覧!E3:E13|列|追加') | Sort-Object) (Get-DiffKeys $d) '列の差分だけ'
+
+    & $save 'v2/足す.xlsx' $more 'C' 0
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1/足す.xlsx'); New = (Join-Path $dir 'v2/足す.xlsx') }
+    Assert-Equal @('条件付き書式', 'フィルター', '列の表示') @('条件付き書式', 'フィルター', '列の表示' | Where-Object { @($d | ForEach-Object { $_.Kind }) -contains $_ }) 'ほかに変えた範囲・非表示は出す'
+}
+
 Test-Case 'Compare-Excel: 条件付き書式・フィルター・行と列の非表示・保護の変更も出し、-Ignore 設定 で外す' {
     $dir = New-TestDir
     $rule = { param([string] $Ref, [string] $Attributes, [string] $Body) '<conditionalFormatting sqref="{0}"><cfRule {1}>{2}</cfRule></conditionalFormatting>' -f $Ref, $Attributes, $Body }

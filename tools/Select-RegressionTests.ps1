@@ -47,7 +47,8 @@ Write-Host '設計書の差分を取っています…'
 $compareArgs = @{ Old = $Old; New = $New; Ignore = '設定' }
 if ($NoRecurse) { $compareArgs['NoRecurse'] = $true }
 if ($NoExcel) { $compareArgs['NoExcel'] = $true }
-$diffs = @(& (Join-Path $PSScriptRoot 'Compare-Excel.ps1') @compareArgs 6>$null)
+# 表に足した列は、どの行の項目かが分かるように、セルごとの差分にして使う
+$diffs = @(& (Join-Path $PSScriptRoot 'Compare-Excel.ps1') @compareArgs 6>$null | ForEach-Object { if ($_.Cells) { $_.Cells } else { $_ } })
 
 function Read-Books {
     #     設計書のフォルダ・ファイルを、パス → シート → 行・列 の形で読む

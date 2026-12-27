@@ -479,7 +479,8 @@ var DATA = /*DIFF_DATA*/null;
       info.markRows[ref.r1] = true;
       if (d.k === '行') { for (var r = ref.r1; r <= ref.r2; r++) { info.rowMarks[r] = cls(d, side); info.markRows[r] = true; } return; }
       info.cols = Math.max(info.cols, ref.c2);
-      if (d.k === '列') { info.colMarks[ref.c1] = d.ch === '削除' ? 'del' : 'add'; info.markCols[ref.c1] = true; return; }
+      // 列全体（AZ5 の形）。表の列（AZ5:AZ20）は、下で範囲のセルに印を付ける
+      if (d.k === '列' && ref.r1 === ref.r2) { info.colMarks[ref.c1] = d.ch === '削除' ? 'del' : 'add'; info.markCols[ref.c1] = true; return; }
       // 範囲（書式・連番の振り直し）は、範囲のセルすべてに印を付ける
       var k = cls(d, side), n = 0;
       for (r = ref.r1; r <= ref.r2; r++) {
