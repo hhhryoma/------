@@ -1490,7 +1490,7 @@ function Get-StateText {
 }
 
 function ConvertTo-IndexSheetXml {
-    #     目次のシート（まとめたシートごとに、元のファイル・元のシート・更新日時・元の場所・備考）
+    #     目次のシート（まとめたシートごとに、元のファイル・元のシート・更新日時・元の場所・備考）。終わりに、まとめなかったファイルと理由
     $font = '<sz val="10"/>{0}<name val="游ゴシック"/><family val="3"/><charset val="128"/>'
     $normal = Add-StyleXml 'fonts' ('<font>' + ($font -f '') + '</font>')
     $bold = Add-StyleXml 'fonts' ('<font><b/>' + ($font -f '') + '</font>')
@@ -1515,6 +1515,12 @@ function ConvertTo-IndexSheetXml {
     $links = New-Object System.Text.StringBuilder
     # ファイル名・場所などは、シートの数だけ同じ文字が続くので、変換したものを使い回す
     $strings = New-KeyTable
+    $dateCell = {
+        param($Row, $Value)
+        $serial = ($Value - [datetime]'1899-12-30').TotalDays
+        if ($script:Date1904) { $serial -= 1462 }
+        '<c r="F{0}" s="{1}"><v>{2}</v></c>' -f $Row, $date, $serial.ToString('R', [System.Globalization.CultureInfo]::InvariantCulture)
+    }
     $r = 1
     foreach ($s in $script:Out.Sheets) {
         $r++
@@ -1534,13 +1540,21 @@ function ConvertTo-IndexSheetXml {
             if (-not $strings.ContainsKey($v[1])) { $strings[$v[1]] = ConvertTo-InlineStringXml $v[1] }
             [void]$sb.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f $v[0], $r, $v[2], $strings[$v[1]]))
         }
-        $serial = ($file.Modified - [datetime]'1899-12-30').TotalDays
-        if ($script:Date1904) { $serial -= 1462 }
-        [void]$sb.Append(('<c r="F{0}" s="{1}"><v>{2}</v></c>' -f $r, $date, $serial.ToString('R', [System.Globalization.CultureInfo]::InvariantCulture)))
+        [void]$sb.Append((& $dateCell $r $file.Modified))
         foreach ($v in @(@('G', $file.Path), @('H', ($s.Sheet.Notes -join "`n")))) {
             if (-not $strings.ContainsKey($v[1])) { $strings[$v[1]] = ConvertTo-InlineStringXml $v[1] }
             $is = $strings[$v[1]]
             if ($is) { [void]$sb.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f $v[0], $r, $text, $is)) } else { [void]$sb.Append(('<c r="{0}{1}" s="{2}"/>' -f $v[0], $r, $text)) }
+        }
+        [void]$sb.Append('</row>')
+    }
+    # まとめなかったファイルも、まとめたブックだけを見て気づけるように書く
+    foreach ($n in $script:NotMerged) {
+        $r++
+        [void]$sb.Append(('<row r="{0}">' -f $r))
+        foreach ($v in @(@('A', ''), @('B', '（まとめていません）'), @('C', $n.Name), @('D', $n.Sheet), @('E', ''), @('F', ''), @('G', $n.Path), @('H', $n.Reason))) {
+            if ($v[0] -eq 'F' -and $n.Modified) { [void]$sb.Append((& $dateCell $r $n.Modified)); continue }
+            if ($v[1]) { [void]$sb.Append(('<c r="{0}{1}" s="{2}" t="inlineStr">{3}</c>' -f $v[0], $r, $text, (ConvertTo-InlineStringXml $v[1]))) } else { [void]$sb.Append(('<c r="{0}{1}" s="{2}"/>' -f $v[0], $r, $text)) }
         }
         [void]$sb.Append('</row>')
     }
@@ -1632,15 +1646,32 @@ function Close-OutputBook {
 # ---------------------------------------------------------------- 入力のファイル
 
 
+function Skip-SourceFile {
+    #     まとめられないファイルを除き、知らせて、目次に書くために覚える
+    param($File, [string] $Reason, [string] $Detail)
+    if ($Detail) { $Detail = "（$Detail）" }
+    $File.ReadPath = $null
+    Write-Warning ('{0}: {1}{2}' -f $Reason, $File.Path, $Detail)
+    $script:NotMerged.Add(@{ Name = $File.Name; Path = $File.Path; Modified = $File.Modified; Reason = $Reason + $Detail })
+}
+
+function Skip-SourceSheet {
+    param($File, [string] $Sheet, [string] $Reason)
+    # 途中で読めないブックが見つかると、ほかのブックを開き直すので、同じシートを 2 回覚えない
+    if (@($script:NotMerged | Where-Object { $_.Path -eq $File.Path -and $_.Sheet -eq $Sheet }).Count -gt 0) { return }
+    Write-Warning ('{0}: {1} の {2}' -f $Reason, $File.Name, $Sheet)
+    $script:NotMerged.Add(@{ Name = $File.Name; Path = $File.Path; Sheet = $Sheet; Modified = $File.Modified; Reason = $Reason })
+}
+
 function Convert-OldBooks {
     #     .xls・.xlsb を、Excel で .xlsx の写しにする（一時フォルダに保存する。元のファイルは変えない）
     param($Files, [string] $TempDir)
     $old = @($Files | Where-Object { @('.xls', '.xlsb') -contains $_.Extension })
     if ($old.Count -eq 0) { return }
-    if ($NoExcel) { foreach ($f in $old) { $f.ReadPath = $null; Write-Warning "$($f.Extension) は Excel が無いと読めないので、まとめません（-NoExcel を指定）: $($f.Path)" }; return }
+    if ($NoExcel) { foreach ($f in $old) { Skip-SourceFile $f "$($f.Extension) は Excel が無いと読めないので、まとめません（-NoExcel を指定）" }; return }
     $excel = $null
     try { $excel = New-Object -ComObject Excel.Application }
-    catch { foreach ($f in $old) { $f.ReadPath = $null; Write-Warning "$($f.Extension) を読むには Excel が必要なので、まとめません（.xlsx で保存し直してください）: $($f.Path)" }; return }
+    catch { foreach ($f in $old) { Skip-SourceFile $f "$($f.Extension) を読むには Excel が必要なので、まとめません（.xlsx で保存し直してください）" }; return }
     try {
         $excel.Visible = $false
         $excel.DisplayAlerts = $false
@@ -1663,7 +1694,7 @@ function Convert-OldBooks {
                 $wb.SaveAs($copy, 51)
                 $f.ReadPath = $copy
             }
-            catch { $f.ReadPath = $null; Write-Warning "Excel で開けないので、まとめません: $($f.Path)（$($_.Exception.Message)）" }
+            catch { Skip-SourceFile $f 'Excel で開けないので、まとめません' $_.Exception.Message }
             finally {
                 if ($null -ne $wb) {
                     try { $wb.Close($false) } catch { }
@@ -1691,33 +1722,30 @@ function Open-SourceBooks {
         if (-not $f.ReadPath) { continue }
         try { $book = Open-SourceBook $f }
         catch {
-            $f.ReadPath = $null
             # ZIP として読めない（パスワード付き・破損）ときの .NET の文（英語）は出さない
-            if ($_.Exception.InnerException -is [System.IO.InvalidDataException]) { Write-Warning "開けないので、まとめません（壊れているか、パスワードが付いています）: $($f.Path)" }
-            else { Write-Warning "開けないので、まとめません: $($f.Path)（$($_.Exception.Message)）" }
+            if ($_.Exception.InnerException -is [System.IO.InvalidDataException]) { Skip-SourceFile $f '開けないので、まとめません（壊れているか、パスワードが付いています）' }
+            else { Skip-SourceFile $f '開けないので、まとめません' $_.Exception.Message }
             continue
         }
         if ($books.Count -gt 0 -and $book.Date1904 -ne $books[0].Date1904) {
-            $f.ReadPath = $null
             $book.Package.Zip.Dispose()
-            Write-Warning "日付の数え方（1904 年から計算する設定）がほかのブックと違い、日付がずれるので、まとめません: $($f.Path)"
+            Skip-SourceFile $f '日付の数え方（1904 年から計算する設定）がほかのブックと違い、日付がずれるので、まとめません'
             continue
         }
         $no = $books.Count + 1
         $selected = 0
         foreach ($s in $book.Sheets) {
             if ($narrow -and -not (Test-SheetSelected $s.Name $s.State)) { continue }
-            if (@('worksheet', 'chartsheet') -notcontains $s.Kind) { Write-Warning "ワークシートでもグラフシートでもないので（マクロシートなど）、まとめません: $($f.Name) の $($s.Name)"; continue }
-            if ($null -eq (Get-PackageEntry -Package $book.Package -PartName $s.Part)) { Write-Warning "シートの中身が無いので、まとめません: $($f.Name) の $($s.Name)"; continue }
+            if (@('worksheet', 'chartsheet') -notcontains $s.Kind) { Skip-SourceSheet $f $s.Name 'ワークシートでもグラフシートでもないので（マクロシートなど）、まとめません'; continue }
+            if ($null -eq (Get-PackageEntry -Package $book.Package -PartName $s.Part)) { Skip-SourceSheet $f $s.Name 'シートの中身が無いので、まとめません'; continue }
             $s.NewName = Get-NewSheetName $no $s.Name $used
             $index++
             $s.OutIndex = $index
             $selected++
         }
         if ($selected -eq 0) {
-            $f.ReadPath = $null
             $book.Package.Zip.Dispose()
-            Write-Warning "まとめるシートが無いので、除きました: $($f.Path)"
+            Skip-SourceFile $f 'まとめるシートが無いので、除きました'
             continue
         }
         $book.No = $no
@@ -1743,12 +1771,13 @@ $script:Ns.AddNamespace('xm', 'http://schemas.microsoft.com/office/excel/2006/ma
 
 $script:Out = $null
 $script:Notes = [ordered]@{}
+$script:NotMerged = New-Object System.Collections.Generic.List[object]   # まとめなかったファイル・シート（目次の終わりに書く）
 $script:Themes = New-KeyTable               # テーマの XML → 色とフォント
 $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ('Merge-Excel_' + [guid]::NewGuid().ToString('N'))
 $tempFile = $script:OutPath + '.~tmp' + [guid]::NewGuid().ToString('N').Substring(0, 8)
 $books = $null
 try {
-    $files = Get-MergeSourceFiles -Paths $Path -OutPath $script:OutPath -SkipTools @([System.IO.Path]::GetFileName($PSCommandPath)) -NoRecurse:$NoRecurse
+    $files = Get-MergeSourceFiles -Paths $Path -OutPath $script:OutPath -SkipTools @([System.IO.Path]::GetFileName($PSCommandPath)) -NoRecurse:$NoRecurse -NotMerged $script:NotMerged
     if ($files.Count -eq 0) { throw 'まとめる Excel のファイルがありません' }
     Convert-OldBooks $files $tempDir
     New-Item -ItemType Directory -Force -Path $script:OutDir | Out-Null
@@ -1771,8 +1800,7 @@ try {
             try { Add-Book $book $base }
             catch {
                 Write-Verbose $_.ScriptStackTrace
-                Write-Warning "読めないところがあるので、まとめません: $($book.File.Path)（$($_.Exception.Message)）"
-                $book.File.ReadPath = $null
+                Skip-SourceFile $book.File '読めないところがあるので、まとめません' $_.Exception.Message
                 $failed = $true
                 break
             }
@@ -1797,7 +1825,7 @@ finally {
 
 $skipped = @($files | Where-Object { -not $_.ReadPath }).Count
 Write-Host ('{0} ファイル・{1} シートを 1 つにまとめました: {2}' -f $books.Count, $sheets.Count, $script:OutPath)
-if ($skipped -gt 0) { Write-Host ('まとめなかったファイル: {0} 件（上の警告を見てください）' -f $skipped) -ForegroundColor DarkYellow }
+if ($skipped -gt 0) { Write-Host ('まとめなかったファイル: {0} 件（「{1}」のシートの終わりに、理由と一緒に書きました）' -f $skipped, $IndexSheetName) }
 $noted = @($sheets | Where-Object { $_.Sheet.Notes.Count -gt 0 }).Count
 if ($noted -gt 0) { Write-Host ('引き継がなかったもの・変えたものがあるシート: {0} 枚（「{1}」のシートの右端の列にあります）' -f $noted, $IndexSheetName) }
 

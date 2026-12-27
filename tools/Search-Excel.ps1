@@ -1590,8 +1590,8 @@ $wordFiles = @{} # Word の文書（-IncludeWord が無いので探さない）
 $unread = @{}    # 中の文字を読めない文書（PowerPoint・PDF など）
 $writeUnread = {
     #     探していないファイルを知らせる（黙って飛ばすと、「見つからない」と「探していない」の区別が付かない）
-    if ($wordFiles.Count -gt 0) { Write-Host ('Word の文書は探していません（{0} 件）: {1}。Word も探すときは、-IncludeWord（画面では「Word の文書も探す」）を付けてください' -f $wordFiles.Count, (Join-FileName $wordFiles.Values)) }
-    if ($unread.Count -gt 0) { Write-Host ('Excel・Word ではないため、探していないファイル {0}' -f (Format-UnreadFile $unread)) }
+    if ($wordFiles.Count -gt 0) { Write-Host ('Word の文書は探していません（{0} 件）: {1}。Word も探すときは、-IncludeWord（画面では「Word の文書も探す」）を付けてください' -f $wordFiles.Count, (Join-FileName $wordFiles.Values)) -ForegroundColor Yellow }
+    if ($unread.Count -gt 0) { Write-Host ('Excel・Word ではないため、探していないファイル {0}' -f (Format-UnreadFile $unread)) -ForegroundColor Yellow }
 }
 
 foreach ($p in $Path) {
@@ -1758,8 +1758,9 @@ if ($OutXlsx) {
 Write-Host ''
 Write-Host ("{0} ファイル中 {1} ファイルで {2} 件ヒット（{3:N1} 秒）" -f $files.Count, $hitFiles, $allHits.Count, $stopwatch.Elapsed.TotalSeconds)
 if ($failures.Count -gt 0) {
-    Write-Host ("読めなかったファイル {0} 件" -f $failures.Count) -ForegroundColor Yellow
-    foreach ($f in $failures) { Write-Host ("  {0} : {1}" -f $f.File, $f.Error) -ForegroundColor Yellow }
+    # 1 件ずつ警告で知らせてあるので、色は付けない（画面の「確かめてほしいこと」で 2 回数えない）
+    Write-Host ("読めなかったファイル {0} 件" -f $failures.Count)
+    foreach ($f in $failures) { Write-Host ("  {0} : {1}" -f $f.File, $f.Error) }
 }
 & $writeUnread
 if ($files.Count -gt 0) {

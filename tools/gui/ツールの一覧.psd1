@@ -25,6 +25,7 @@
 #       Confirm      実際に書き換える前に出す確認の文。ConfirmWhen があれば、そのスイッチを選んだときだけ
 #       ConfirmArguments  確認で「はい」を選んだときに付ける引数（ツールの確認を省くため）
 #       Console      PowerShell の画面で実行する（Copilot とのやり取りなど、途中で入力が要るもの）
+#       NoticeSheet  $false なら、結果の Excel に「知らせ」のシートを足さない（下書き・管理票・報告など、できた Excel をそのまま資料に使う処理）
 #       Image        イメージ図（gui\images の PNG のファイル名）。書くと「イメージ図」のボタンを出し、「ツールの説明」でも見られる
 #       Once         次に開いたときに残さない入力（その回の一覧など、残すと別の実行で間違いのもとになる引数）
 #       BackupName   書き換える前のファイルを自動で残すフォルダの名前の先頭（省略時は「書き換える前」）
@@ -153,7 +154,7 @@
             }
         }
         @{
-            Id = 'Glossary'; Label = '用語集の下書きを作る'; Group = '設計書を作る・直す'; Tool = 'New-GlossaryDraft.ps1'
+            Id = 'Glossary'; Label = '用語集の下書きを作る'; Group = '設計書を作る・直す'; Tool = 'New-GlossaryDraft.ps1'; NoticeSheet = $false
             Summary = '設計書に出てくるカタカナ語や略語、よく使う言葉を集めて、用語集の下書きを作ります。'
             Image = 'new-glossarydraft.png'
             Main = @('Path', 'IncludeWord', 'OutXlsx', 'OutCsv')
@@ -222,7 +223,7 @@
             }
         }
         @{
-            Id = 'NewDoc'; Label = '雛形から設計書を作る'; Group = '設計書を作る・直す'; Tool = 'New-DesignDocument.ps1'; Set = 'Create'
+            Id = 'NewDoc'; Label = '雛形から設計書を作る'; Group = '設計書を作る・直す'; Tool = 'New-DesignDocument.ps1'; NoticeSheet = $false; Set = 'Create'
             Summary = '画面一覧などの 1 行ごとに、雛形の {{画面ID}} のような欄を埋めて、設計書をまとめて作ります。'
             Image = 'new-designdocument.png'
             Main = @('Template', 'List', 'FileName', 'OutDir')
@@ -235,7 +236,7 @@
             Required = @('OutDir'); Open = @('OutDir'); WhatIf = $true; Keywords = '雛形 テンプレート 作成 Excel CSV 名前'
         }
         @{
-            Id = 'AddSheet'; Label = '雛形のシートからシートを足す'; Group = '設計書を作る・直す'; Tool = 'New-DesignDocument.ps1'; Set = 'AddSheet'
+            Id = 'AddSheet'; Label = '雛形のシートからシートを足す'; Group = '設計書を作る・直す'; Tool = 'New-DesignDocument.ps1'; NoticeSheet = $false; Set = 'AddSheet'
             Summary = '一覧の 1 行ごとに、雛形のシートをコピーして、ブックにシートを足します。最初は「試しに実行」で確かめてください。'
             Image = 'new-designdocument-addsheet.png'
             Main = @('Book', 'TemplateSheet', 'List', 'SheetName', 'BackupDir')
@@ -250,7 +251,7 @@
             Open = @('Book'); WhatIf = $true; Confirm = 'ブックにシートを足して上書きします。よろしいですか？'; Keywords = '雛形 シート'
         }
         @{
-            Id = 'Bump'; Label = '版を上げる'; Group = '設計書を作る・直す'; Tool = 'New-DesignDocument.ps1'; Set = 'Bump'
+            Id = 'Bump'; Label = '版を上げる'; Group = '設計書を作る・直す'; Tool = 'New-DesignDocument.ps1'; NoticeSheet = $false; Set = 'Bump'
             Summary = '設計書の表紙の版数・更新日と、改訂履歴、ファイル名を、まとめて新しい版にします。最初は「試しに実行」で、変わるところを確かめてください。'
             Image = 'new-designdocument-bump.png'
             Main = @('Path', 'CompareWith', 'Description', 'Version')
@@ -289,7 +290,7 @@
             }
         }
         @{
-            Id = 'Diagram'; Label = '画面遷移図・ER 図を作る'; Group = '設計書を作る・直す'; Tool = 'Export-DesignDiagram.ps1'
+            Id = 'Diagram'; Label = '画面遷移図・ER 図を作る'; Group = '設計書を作る・直す'; Tool = 'Export-DesignDiagram.ps1'; NoticeSheet = $false
             Summary = '設計書から、画面遷移図と ER 図を作ります。遷移先や参照先の書き間違いも見つけます。'
             Image = 'export-designdiagram.png'
             Main = @('Path', 'Kind', 'OutXlsx', 'OutMarkdown')
@@ -449,7 +450,7 @@
             Required = @('Path'); Output = @('OutFile'); OutputName = '設計書のまとめ'; Keywords = 'Copilot AI 添付 1 ファイル まとめる 結合 テキスト txt 文字 Word ワード Markdown 複数'
         }
         @{
-            Id = 'Merge'; Label = '1 つの Excel にまとめる'; Group = 'レビュー・提出'; Tool = 'Merge-Excel.ps1'
+            Id = 'Merge'; Label = '1 つの Excel にまとめる'; Group = 'レビュー・提出'; Tool = 'Merge-Excel.ps1'; NoticeSheet = $false
             Summary = 'いくつもの Excel を、1 つのブックにまとめます。先頭の「目次」で、どのファイルのどのシートだったかが分かります。元のファイルは変えません。'
             Image = 'merge-excel.png'
             Main = @('Path', 'OutXlsx', 'SheetNameExclude', 'SkipHiddenSheets')
@@ -523,7 +524,7 @@
             }
         }
         @{
-            Id = 'Register'; Label = '成果物一覧を作る'; Group = 'レビュー・提出'; Tool = 'New-DocumentRegister.ps1'
+            Id = 'Register'; Label = '成果物一覧を作る'; Group = 'レビュー・提出'; Tool = 'New-DocumentRegister.ps1'; NoticeSheet = $false
             Summary = '成果物の表紙と改訂履歴から、文書番号・版数・更新日などの一覧を作ります。古い版や、版数の食い違いも見つけます。'
             Image = 'new-documentregister.png'
             Main = @('Path', 'Planned', 'OutXlsx')
@@ -544,7 +545,7 @@
 
         # ---------------------------------------------------------------- テスト
         @{
-            Id = 'TestDraft'; Label = 'テスト仕様書の下書きを作る'; Group = 'テスト'; Tool = 'New-TestSpecDraft.ps1'
+            Id = 'TestDraft'; Label = 'テスト仕様書の下書きを作る'; Group = 'テスト'; Tool = 'New-TestSpecDraft.ps1'; NoticeSheet = $false
             Summary = '画面設計書の必須・桁数・入力チェック・イベントから、単体テストの仕様書の下書きを作ります。'
             Image = 'new-testspecdraft.png'
             Main = @('DesignPath', 'Screen', 'OutXlsx')
@@ -559,7 +560,7 @@
             }
         }
         @{
-            Id = 'ITDraft'; Label = '結合テスト仕様書の下書きを作る'; Group = 'テスト'; Tool = 'New-IntegrationTestDraft.ps1'
+            Id = 'ITDraft'; Label = '結合テスト仕様書の下書きを作る'; Group = 'テスト'; Tool = 'New-IntegrationTestDraft.ps1'; NoticeSheet = $false
             Summary = '画面の遷移先・使うテーブル・IF 定義書から、画面や IF のつながりを確かめるテストケースの下書きを作ります。'
             Image = 'new-integrationtestdraft.png'
             Main = @('DesignPath', 'Target', 'OutXlsx')
@@ -764,7 +765,7 @@
             }
         }
         @{
-            Id = 'WbsDraft'; Label = 'WBS の下書きを作る'; Group = '見積もり・進捗'; Tool = 'New-WbsDraft.ps1'
+            Id = 'WbsDraft'; Label = 'WBS の下書きを作る'; Group = '見積もり・進捗'; Tool = 'New-WbsDraft.ps1'; NoticeSheet = $false
             Summary = '設計書の規模から工数を見積もって、担当者と予定日まで入れた WBS の下書きを作ります。'
             Image = 'new-wbsdraft.png'
             Main = @('Path', 'Start', 'Members', 'Holidays', 'OutXlsx')
@@ -809,7 +810,7 @@
             }
         }
         @{
-            Id = 'Gantt'; Label = 'ガントチャートの進捗管理票を作る'; Group = '見積もり・進捗'; Tool = 'Measure-Progress.ps1'
+            Id = 'Gantt'; Label = 'ガントチャートの進捗管理票を作る'; Group = '見積もり・進捗'; Tool = 'Measure-Progress.ps1'; NoticeSheet = $false
             Summary = 'WBS から、ガントチャートの付いた進捗管理票（Excel）を作ります。実績を入れると、バーと状態がその場で変わります。'
             Image = 'measure-progress-gantt.png'
             Main = @('Path', 'Holidays', 'GanttUnit', 'OutGantt')
@@ -862,7 +863,7 @@
             Required = @('Path'); Output = @('OutXlsx'); OutputName = '議事録の宿題'; Keywords = '議事録 宿題 課題 課題管理表'
         }
         @{
-            Id = 'Weekly'; Label = '週次報告を作る'; Group = '見積もり・進捗'; Tool = 'New-WeeklyReport.ps1'
+            Id = 'Weekly'; Label = '週次報告を作る'; Group = '見積もり・進捗'; Tool = 'New-WeeklyReport.ps1'; NoticeSheet = $false
             Summary = 'WBS・指摘管理表・障害管理表などから、週次報告を作ります。メールに貼れる文章と Excel ができます。'
             Image = 'new-weeklyreport.png'
             Main = @('Config', 'Wbs', 'Findings', 'BugList', 'AsOf', 'OutDir')
@@ -1010,7 +1011,7 @@
 
         # ---------------------------------------------------------------- 品質会議・基準値
         @{
-            Id = 'Quality'; Label = '品質評価を作る'; Group = '品質会議・基準値'; Tool = 'New-QualityReport.ps1'
+            Id = 'Quality'; Label = '品質評価を作る'; Group = '品質会議・基準値'; Tool = 'New-QualityReport.ps1'; NoticeSheet = $false
             Summary = 'レビューやテストの集計をまとめて行い、工程の完了判定に使う品質評価のブックを作ります。指標ごとに ○△× が付きます。'
             Image = 'new-qualityreport.png'
             Main = @('Config', 'OutDir', 'AsOf')
@@ -1041,7 +1042,7 @@
             }
         }
         @{
-            Id = 'Analysis'; Label = '品質評価の定性分析を書く（Copilot）'; Group = '品質会議・基準値'; Tool = 'Invoke-QualityAnalysis.ps1'
+            Id = 'Analysis'; Label = '品質評価の定性分析を書く（Copilot）'; Group = '品質会議・基準値'; Tool = 'Invoke-QualityAnalysis.ps1'; NoticeSheet = $false
             Summary = '品質評価の × と △ の原因と対策の下書きを、Copilot に書かせます。「PowerShell の画面で実行」を押し、案内に沿って進めてください。'
             Image = 'invoke-qualityanalysis.png'
             Main = @('Path')

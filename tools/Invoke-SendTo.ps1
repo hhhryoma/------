@@ -20,7 +20,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 #     「送る」メニューの項目。Label はショートカットの名前（Install-SendTo.ps1 が使う）、File は結果のファイル名。
-#     Literal はツールが -Path をワイルドカードとして扱わない（そのまま渡す）もの
+#     Literal はツールが -Path をワイルドカードとして扱わない（そのまま渡す）もの、Document はできた Excel をそのまま資料に使うもの（「知らせ」のシートを足さない）
 $actions = [ordered]@{
     Gui         = @{ Label = 'ツールの画面で開く'; Tool = 'Start-ExcelTools.ps1'; Literal = $true; Detail = '選んだファイル・フォルダを入れた状態で、ツールの画面を開きます（やりたいことは画面で選びます）' }
     Check       = @{ Label = '提出前チェック'; File = '提出前チェック'; Tool = 'Test-ExcelDeliverable.ps1'; Detail = '体裁・消し忘れ・情報漏れ・印刷のはみ出し（Word は変更履歴・コメント・隠し文字の残り）などを確かめ、結果の Excel を開きます' }
@@ -30,14 +30,14 @@ $actions = [ordered]@{
     Search      = @{ Label = '検索'; File = '検索'; Tool = 'Search-Excel.ps1'; Detail = '入力した文字を、値・数式・コメント・図形など（Word の文書も）から探し、結果の Excel を開きます' }
     Terms       = @{ Label = '表記ゆれ'; File = '表記ゆれ'; Tool = 'Test-ExcelTerms.ps1'; Detail = '表記ゆれ（ユーザ／ユーザー など）を Excel・Word の文書から見つけ、結果の Excel を開きます' }
     Consistency = @{ Label = '設計書の整合性チェック'; File = '整合性チェック'; Tool = 'Test-DesignConsistency.ps1'; Detail = '設計書どうしの参照の食い違いを見つけ、結果の Excel を開きます' }
-    TestDraft   = @{ Label = 'テスト仕様書の下書き'; File = 'テスト仕様書の下書き'; Tool = 'New-TestSpecDraft.ps1'; Literal = $true; Detail = '画面設計書（とコード定義書・メッセージ一覧）のフォルダかファイルを選ぶと、必須・桁数・型・コード値・イベントのテストケースの下書きを作り、Excel を開きます' }
+    TestDraft   = @{ Label = 'テスト仕様書の下書き'; Document = $true; File = 'テスト仕様書の下書き'; Tool = 'New-TestSpecDraft.ps1'; Literal = $true; Detail = '画面設計書（とコード定義書・メッセージ一覧）のフォルダかファイルを選ぶと、必須・桁数・型・コード値・イベントのテストケースの下書きを作り、Excel を開きます' }
     Size        = @{ Label = '規模の見積もり'; File = '規模'; Tool = 'Measure-DesignSize.ps1'; Detail = '設計書の規模を数えて工数の目安を出し、結果の Excel を開きます' }
     Estimate    = @{ Label = '見積書の検算'; File = '見積書の検算'; Tool = 'Test-ExcelEstimate.ps1'; Detail = '見積書の合計の範囲漏れ・手入力の合計などを見つけ、結果の Excel を開きます' }
-    Quality     = @{ Label = '品質評価'; Tool = 'New-QualityReport.ps1'; Literal = $true; Detail = '案件のフォルダ（品質評価の設定.csv を置いたもの）を選ぶと、品質の各ツールを実行して品質評価のブックを作り、開きます' }
-    Analysis    = @{ Label = '品質評価の定性分析'; Tool = 'Invoke-QualityAnalysis.ps1'; Literal = $true; Detail = '品質評価のブック（またはそのフォルダ）を選ぶと、× と △ の指標の定性分析・対策の下書きを Copilot とクリップボードでやり取りして書き込み、開きます' }
-    Weekly      = @{ Label = '週次報告'; Tool = 'New-WeeklyReport.ps1'; Literal = $true; Detail = '案件のフォルダ（週次報告の設定.csv を置いたもの）を選ぶと、WBS・指摘管理表・障害管理表から週次報告（進捗・指摘・障害と担当者ごとのやること）を作って開き、報告の文章をクリップボードに写します' }
+    Quality     = @{ Label = '品質評価'; Document = $true; Tool = 'New-QualityReport.ps1'; Literal = $true; Detail = '案件のフォルダ（品質評価の設定.csv を置いたもの）を選ぶと、品質の各ツールを実行して品質評価のブックを作り、開きます' }
+    Analysis    = @{ Label = '品質評価の定性分析'; Document = $true; Tool = 'Invoke-QualityAnalysis.ps1'; Literal = $true; Detail = '品質評価のブック（またはそのフォルダ）を選ぶと、× と △ の指標の定性分析・対策の下書きを Copilot とクリップボードでやり取りして書き込み、開きます' }
+    Weekly      = @{ Label = '週次報告'; Document = $true; Tool = 'New-WeeklyReport.ps1'; Literal = $true; Detail = '案件のフォルダ（週次報告の設定.csv を置いたもの）を選ぶと、WBS・指摘管理表・障害管理表から週次報告（進捗・指摘・障害と担当者ごとのやること）を作って開き、報告の文章をクリップボードに写します' }
     Actions     = @{ Label = '議事録の宿題'; File = '議事録の宿題'; Tool = 'Export-ActionItems.ps1'; Detail = '議事録（Word・Excel・テキスト）かそのフォルダを選ぶと、宿題（担当・期限付き）と決定事項を抜き出し、課題管理表の形の Excel を開きます' }
-    Merge       = @{ Label = '1 つにまとめる'; File = 'まとめ'; Tool = 'Merge-Excel.ps1'; Detail = '選んだ Excel（またはフォルダの中の Excel）のシートを、元のファイルとシートが分かる目次を付けて 1 つのブックにまとめ、開きます' }
+    Merge       = @{ Label = '1 つにまとめる'; Document = $true; File = 'まとめ'; Tool = 'Merge-Excel.ps1'; Detail = '選んだ Excel（またはフォルダの中の Excel）のシートを、元のファイルとシートが分かる目次を付けて 1 つのブックにまとめ、開きます' }
     JoinTable   = @{ Label = '一覧を 1 つの表につなげる'; File = '一覧のまとめ'; Tool = 'Join-ExcelTable.ps1'; Detail = '選んだ Excel（またはフォルダの中の Excel）にある同じ形の一覧の行を、元のファイル・シート・行の列を付けて 1 つの表につなげ、開きます' }
     Pdf         = @{ Label = 'PDF にする'; Tool = 'Export-ExcelToPdf.ps1'; Literal = $true; Detail = 'Excel・Word を PDF にして、元のファイルと同じフォルダに保存します（Excel・Word が必要）' }
 }
@@ -81,10 +81,31 @@ function Get-ResultPath {
     return $candidate
 }
 
+function Invoke-ActionTool {
+    #     ツールを実行し、出力と文字の色はそのまま、知らせ（警告と黄色の行）を $notices に集める
+    param([string] $ToolPath, [hashtable] $Arguments)
+    # 色を付けない Write-Host の記録には、その画面のふだんの文字の色が入る（色の決まっていない画面では -1）
+    $base = -1
+    try { $base = [int]$Host.UI.RawUI.ForegroundColor } catch { }
+    & $ToolPath @Arguments 3>&1 6>&1 | ForEach-Object {
+        if ($_ -is [System.Management.Automation.WarningRecord]) { Write-Warning $_.Message; Add-RunNotice $notices $_.Message 'DarkYellow' }
+        elseif ($_ -is [System.Management.Automation.InformationRecord]) {
+            $data = $_.MessageData
+            if ($data -isnot [System.Management.Automation.HostInformationMessage]) { Write-Host $data; return }
+            $color = @{}
+            if ($null -ne $data.ForegroundColor -and [int]$data.ForegroundColor -ge 0 -and [int]$data.ForegroundColor -ne $base) { $color['ForegroundColor'] = $data.ForegroundColor }
+            Write-Host $data.Message -NoNewline:([bool]$data.NoNewLine) @color
+            Add-RunNotice $notices $data.Message ([string]$color['ForegroundColor'])
+        }
+        else { $_ }
+    }
+}
+
 # ---------------------------------------------------------------- 実行
 
 
 $def = $actions[$Action]
+$notices = New-Object System.Collections.Generic.List[string]
 try { $Host.UI.RawUI.WindowTitle = 'Excel ツール - ' + $def.Label } catch { }
 
 $failure = $null
@@ -109,6 +130,7 @@ try {
     foreach ($t in $targets) { Write-Host "  $t" }
     Write-Host ''
 
+    Import-Module (Join-Path $PSScriptRoot 'ExcelTools.psm1') -Force -DisableNameChecking
     $tool = Join-Path $PSScriptRoot $def.Tool
     # ほとんどのツールは -Path にワイルドカードを使えるため、[ ] を含む名前がそのまま通るようにする
     $toolPaths = $targets
@@ -134,7 +156,7 @@ try {
                 # 3 つ以上か、版数の付いたファイルを置いたフォルダ 1 つなら、版を続けて比べる（v1.0 → v1.1 → v1.2）
                 Write-Host '版を続けて比べます（版数の順。版数が無ければ選んだ順）'
                 Write-Host ''
-                $null = & $tool -Versions $targets -OutXlsx $out -OutHtml $html
+                $null = Invoke-ActionTool $tool @{ Versions = $targets; OutXlsx = $out; OutHtml = $html }
             }
             else {
                 if ($targets.Count -ne 2) { throw "比べるファイル（またはフォルダ）を 2 つ選んでください（$($targets.Count) 件選ばれています。版を続けて比べるときは 3 つ以上か、版数の付いたファイルを置いたフォルダを 1 つ）" }
@@ -142,9 +164,13 @@ try {
                 Write-Host "旧: $($pair.Old)"
                 Write-Host "新: $($pair.New)"
                 Write-Host ('（旧・新は{0}で決めました）' -f $pair.Rule)
-                if ($pair.ByTime) { Write-Warning '版数で旧・新を決められないため、更新日時で決めました。逆のときは、ツールの画面（「ツールの画面で開く」）で旧と新を入れ替えて比べてください' }
+                if ($pair.ByTime) {
+                    $byTime = '版数で旧・新を決められないため、更新日時で決めました。逆のときは、ツールの画面（「ツールの画面で開く」）で旧と新を入れ替えて比べてください'
+                    Write-Warning $byTime
+                    Add-RunNotice $notices $byTime 'DarkYellow'
+                }
                 Write-Host ''
-                $null = & $tool -Old $pair.Old -New $pair.New -OutXlsx $out -OutHtml $html
+                $null = Invoke-ActionTool $tool @{ Old = $pair.Old; New = $pair.New; OutXlsx = $out; OutHtml = $html }
             }
             Write-Host "差分の一覧（Excel）: $out"
             $out = $html
@@ -155,23 +181,23 @@ try {
             $spArgs = @{ Path = $targets[0]; NoOpen = [bool]$NoOpen }
             if ($Text) { $spArgs['Version'] = $Text }
             if ($OutDir) { $spArgs['OutDir'] = $OutDir }
-            $null = & $tool @spArgs
+            $null = Invoke-ActionTool $tool $spArgs
         }
         'TestDraft' {
-            $null = & $tool -DesignPath $targets -OutXlsx $out
+            $null = Invoke-ActionTool $tool @{ DesignPath = $targets; OutXlsx = $out }
         }
         'Search' {
             if (-not $Text) { $Text = Read-Host '探す文字を入力してください' }
             if (-not $Text) { throw '探す文字が入力されていません' }
-            $null = & $tool -Pattern $Text -SimpleMatch -Path $toolPaths -IncludeWord -OutXlsx $out
+            $null = Invoke-ActionTool $tool @{ Pattern = $Text; SimpleMatch = $true; Path = $toolPaths; IncludeWord = $true; OutXlsx = $out }
         }
         'ResetView' {
-            $results = @(& $tool -Path $toolPaths)
+            $results = @(Invoke-ActionTool $tool @{ Path = $toolPaths })
             $changed = @($results | Where-Object { $_.Result -ne '変更なし' })
             if ($changed.Count -gt 0) { $changed | Format-Table File, Result, Detail -AutoSize -Wrap | Out-Host }
         }
         'Pdf' {
-            foreach ($t in $toolPaths) { & $tool -Path $t -IncludeWord | Out-Host }
+            foreach ($t in $toolPaths) { Invoke-ActionTool $tool @{ Path = $t; IncludeWord = $true } | Out-Host }
         }
         'Quality' {
             if ($targets.Count -ne 1) { throw "案件のフォルダ（品質評価の設定.csv を置いたフォルダ）か、設定ファイルを 1 つ選んでください（$($targets.Count) 件選ばれています）" }
@@ -182,7 +208,7 @@ try {
             if ($OutDir) { $reportArgs['OutDir'] = $OutDir; $dir = $OutDir }
             $title = '品質評価'
             if ($settings.Contains('Title')) { $title = $settings.Title }
-            $null = & $tool @reportArgs
+            $null = Invoke-ActionTool $tool $reportArgs
             $out = Join-Path $dir ('{0}_{1}.xlsx' -f $title, (Get-Date).ToString('yyyyMMdd', [System.Globalization.CultureInfo]::InvariantCulture))
         }
         'Weekly' {
@@ -197,7 +223,7 @@ try {
             # 報告の日: 設定の基準日（金曜日のような曜日なら、今日か、その前のいちばん近いその曜日）。無ければ今日
             $asOf = Get-Date
             if ($settings.Contains('AsOf')) { $asOf = $settings.AsOf }
-            $null = & $tool @reportArgs
+            $null = Invoke-ActionTool $tool $reportArgs
             $name = '{0}_{1}' -f $title, $asOf.ToString('yyyyMMdd', [System.Globalization.CultureInfo]::InvariantCulture)
             $out = Join-Path $dir ($name + '.xlsx')
             # 報告の文章は、メールやチャットにそのまま貼れるようにクリップボードに写す
@@ -213,7 +239,7 @@ try {
         }
         'Analysis' {
             if ($targets.Count -ne 1) { throw "品質評価のブックか、それを置いたフォルダを 1 つ選んでください（$($targets.Count) 件選ばれています）" }
-            & $tool -Path $targets[0] | Format-Table No, Judgement, Name, Cause -AutoSize -Wrap | Out-Host
+            Invoke-ActionTool $tool @{ Path = $targets[0] } | Format-Table No, Judgement, Name, Cause -AutoSize -Wrap | Out-Host
             # 書き込んだブック（フォルダなら、Invoke-QualityAnalysis.ps1 と同じく、品質評価のブックのうち名前の日付が一番新しいもの）
             $out = $targets[0]
             if (Test-Path -LiteralPath $out -PathType Container) {
@@ -223,22 +249,27 @@ try {
         }
         { $_ -in 'Merge', 'JoinTable' } {
             # 「送る」は、右クリックしたファイルを先頭にして渡すため、名前の順に並べ直す
-            $null = & $tool -Path @($toolPaths | Sort-Object) -OutXlsx $out
+            $null = Invoke-ActionTool $tool @{ Path = @($toolPaths | Sort-Object); OutXlsx = $out }
         }
         'Terms' {
-            $null = & $tool -Path $toolPaths -IncludeWord -OutXlsx $out
+            $null = Invoke-ActionTool $tool @{ Path = $toolPaths; IncludeWord = $true; OutXlsx = $out }
         }
         default {
-            $null = & $tool -Path $toolPaths -OutXlsx $out
+            $null = Invoke-ActionTool $tool @{ Path = $toolPaths; OutXlsx = $out }
         }
     }
 
     if ($out) {
         if (-not (Test-Path -LiteralPath $out)) { throw "結果のファイルを保存できませんでした: $out" }
+        # 結果だけを見ても気づけるように書き足す。差分は、画面（HTML）と一覧（Excel）の両方
+        $noted = $false
+        if (-not $def.Document) { foreach ($f in @($out, [System.IO.Path]::ChangeExtension($out, '.xlsx') | Select-Object -Unique)) { if (Add-ResultNotice $f $notices) { $noted = $true } } }
         Write-Host ''
         Write-Host "結果: $out"
+        if ($notices.Count -gt 0) { Write-Host ('確かめてほしいことが {0} 件あります（上の黄色の行{1}）' -f $notices.Count, $(if ($noted) { '。結果のファイルにも書き足しました' })) -ForegroundColor Yellow }
         if (-not $NoOpen) { Invoke-Item -LiteralPath $out }
     }
+    elseif ($notices.Count -gt 0) { Write-Host ''; Write-Host ('確かめてほしいことが {0} 件あります（上の黄色の行）' -f $notices.Count) -ForegroundColor Yellow }
 }
 catch {
     $failure = $_

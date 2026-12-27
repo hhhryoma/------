@@ -478,6 +478,69 @@ Test-Case 'Start-ExcelTools: ツールを別の実行空間で動かし、Write-
     Assert-True (Wait-GuiToolRun $run -TimeoutSeconds 10).Stopped '中止'
 }
 
+Test-Case 'Start-ExcelTools: 知らせ（警告と黄色の行）を集め、結果の Excel の「知らせ」のシートと差分の画面に書き足す。資料に使う Excel には足さない' {
+    $dir = New-TestDir
+    $books = Join-Path $dir '設計書'
+    New-Item -ItemType Directory -Path $books | Out-Null
+    New-SheetsBook (Join-Path $books '一覧.xlsx') ([ordered]@{ '一覧' = @(, @('受注')) + @(, @("受`n注")) })
+    foreach ($n in '旧資料.doc', 'メモ.csv', '説明.pptx') { [System.IO.File]::WriteAllText((Join-Path $books $n), 'x') }
+    $run = {
+        param([string] $Id, [string] $Out)
+        $entry = Get-TestEntry $Id
+        $values = @{ Path = @($books); OutXlsx = $Out }
+        if ($Id -eq 'Search') { $values += @{ Pattern = '受注'; SimpleMatch = $true; IncludeWord = $true } }
+        $built = ConvertTo-GuiArguments $entry (Get-GuiFields $entry) $values
+        $since = (Get-Date).AddSeconds(-2)
+        $r = Wait-GuiToolRun (Start-GuiToolRun $entry.ToolPath $built.Arguments) -TimeoutSeconds 120
+        Assert-True $r.Succeeded $r.Error
+        $notices = New-Object System.Collections.Generic.List[string]
+        Add-GuiNotice $notices $r.Messages
+        @{ Notices = $notices; Targets = @(Get-GuiNoticeTarget $entry $built.Arguments $Out $since); Late = @(Get-GuiNoticeTarget $entry $built.Arguments $Out (Get-Date).AddMinutes(1)) }
+    }
+    $out = Join-Path $dir '検索.xlsx'
+    $r = & $run 'Search' $out
+    Assert-Equal @('古い形式（.doc）は扱えないため', 'Excel・Word ではないため、探していないファイル', 'セルの中で、途中に改行や空白が入った') @($r.Notices | ForEach-Object { ($_ -replace '(、探していない文書| 2 件|文字は見つけて).*$', '') })
+    Assert-Equal @($out) $r.Targets
+    Assert-Equal 0 $r.Late.Count '今回の実行で書いていないファイルには足さない'
+
+    Import-Module (Join-Path $script:ToolsDir 'ExcelTools.psm1') -DisableNameChecking
+    Assert-True (Add-ResultNotice $out $r.Notices)
+    $sheet = Read-XlsxSheet $out 2
+    Assert-Equal @('検索結果', '知らせ') $sheet.Sheets
+    Assert-Equal 'No|確かめてほしいこと' ('{0}|{1}' -f $sheet.Rows[1]['A'], $sheet.Rows[1]['B'])
+    Assert-Equal $r.Notices.ToArray() @(2..4 | ForEach-Object { $sheet.Rows[$_]['B'] -replace '\r', '' })
+    Assert-True ((Read-XlsxSheet $out 1).Rows[2].Values -contains '一覧.xlsx') '結果のシートは変わらない'
+    Assert-True (-not (Add-ResultNotice $out $r.Notices)) '2 回は足さない'
+    Assert-True (-not (Add-ResultNotice (Join-Path $books '一覧.xlsx') $r.Notices)) 'ツールが書いた結果ではないブックには足さない'
+    Assert-True (-not (Add-ResultNotice (Join-Path $books 'メモ.csv') $r.Notices))
+
+    # できた Excel をそのまま資料に使う処理には足さない
+    Assert-Equal @('AddSheet', 'Analysis', 'Bump', 'Diagram', 'Gantt', 'Glossary', 'ITDraft', 'Merge', 'NewDoc', 'Quality', 'Register', 'TestDraft', 'WbsDraft', 'Weekly') @((Get-GuiCatalog).Tools | Where-Object { -not $_.NoticeSheet } | ForEach-Object { $_.Id } | Sort-Object)
+    Assert-Equal 0 (& $run 'Merge' (Join-Path $dir 'まとめ.xlsx')).Targets.Count
+
+    # 差分の画面は、見出しの下に出す。データの中の同じ文字には触らない
+    $old = Join-Path $dir '旧.xlsx'; $new = Join-Path $dir '新.xlsx'; $html = Join-Path $dir '差分.html'
+    New-SheetsBook $old ([ordered]@{ '一覧' = @(, @('</header>')) + @(, @('a')) })
+    New-SheetsBook $new ([ordered]@{ '一覧' = @(, @('</header>')) + @(, @('b')) })
+    $null = & (Join-Path $script:ToolsDir 'Compare-Excel.ps1') $old $new -OutHtml $html 6>$null 3>$null
+    $before = [System.IO.File]::ReadAllText($html)
+    Assert-True (Add-ResultNotice $html @('古い形式 <.doc> は比べていません'))
+    $after = [System.IO.File]::ReadAllText($html)
+    Assert-Match $after '</header>\s*<details class="notices" open [^>]*><summary[^>]*>確かめてほしいこと 1 件</summary><ul[^>]*><li>古い形式 &lt;\.doc&gt; は比べていません</li></ul></details>'
+    Assert-Equal $before ($after -replace '\n<details class="notices".*?</details>', '')
+}
+
+Test-Case 'Start-ExcelTools: 知らせは同じものを 1 回だけ数え、字下げの行は前の知らせの続きにする。記録の欄では長い文を区切り、多ければ 10 件までにする' {
+    Import-Module (Join-Path $script:ToolsDir 'ExcelTools.psm1') -DisableNameChecking
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($m in @(@('残っています', 'Yellow'), @('  一覧.xlsx', 'Yellow'), @('終わり', ''), @('失敗', 'Red'), @(' ', 'Yellow'), @('注意', 'DarkYellow'), @('注意', 'DarkYellow'))) { Add-RunNotice $list $m[0] $m[1] }
+    Assert-Equal @("残っています`n  一覧.xlsx", '注意') $list.ToArray()
+    Assert-Equal @('・残っています', '    一覧.xlsx', '・注意') @(Format-GuiNotice $list)
+    Assert-Equal @('・あいうえお', '  かき') @(Format-GuiNotice @('あいうえおかき') 5)
+    $many = @(1..12 | ForEach-Object { "知らせ $_" })
+    Assert-Equal '11|・ほか 2 件（上の黄色の行を見てください）' ('{0}|{1}' -f @(Format-GuiNotice $many).Count, @(Format-GuiNotice $many)[-1])
+}
+
 Test-Case 'Start-ExcelTools: ツールが中で呼んだツールの、6>$null・3>$null で捨てた Write-Host・警告は記録の欄に出さない' {
     $dir = New-TestDir
     $utf8 = New-Object System.Text.UTF8Encoding($true)
@@ -664,6 +727,28 @@ Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行する
         Copy-GuiSupport
         foreach ($p in '選んでいる処理: 文字を探す（検索）', '最後の実行: 文字を探す（検索）.+ → 終わりました', '・探す文字: TODO', 'ツールの版: \d{4}/', '記録:\r\n■ 文字を探す（検索）[\s\S]+件ヒット') { Assert-Match $s.LastSupport $p }
         if ($s.CanDrop) { Assert-Equal $s.LastSupport ([System.Windows.Forms.Clipboard]::GetText()) 'クリップボード' }
+
+        # 知らせがあれば、緑の「終わりました」だけにしないで、件数と中身を最後に黄色で出し、結果の Excel にも書き足す
+        Assert-NotMatch $s.Log.Text '確かめてほしいこと' '知らせの無いとき'
+        Assert-Equal '終わりました|True' ('{0}|{1}' -f $s.Status.Text, ($s.Status.BackColor -eq $s.Status.Parent.BackColor))
+        $books = Join-Path $dir '設計書'
+        New-Item -ItemType Directory -Path $books | Out-Null
+        Copy-Item -LiteralPath (Join-Path $script:Fixtures 'grep/sample.xlsx') -Destination $books
+        foreach ($n in '旧資料.doc', 'メモ.csv') { [System.IO.File]::WriteAllText((Join-Path $books $n), 'x') }
+        Set-GuiValue 'Path' @($books)
+        $noted = Join-Path $dir '検索_知らせ.xlsx'
+        Set-GuiValue 'OutXlsx' $noted
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.Log.Text '出力 \d+ 件:[\s\S]+確かめてほしいこと 2 件:\s+・古い形式（\.doc）[\s\S]+・Excel・Word ではないため、[\s\S]+結果のファイルにも書き足しました。\s+終わりました（[\d.]+ 秒）。確かめてほしいこと 2 件\s*$'
+        Assert-Equal '終わりました。確かめてほしいこと 2 件|False' ('{0}|{1}' -f $s.Status.Text, ($s.Status.BackColor -eq $s.Status.Parent.BackColor))
+        Assert-Equal @('検索結果', '知らせ') (Read-XlsxSheet $noted 1).Sheets
+        Copy-GuiSupport
+        Assert-Match $s.LastSupport '終わりました（[\d.]+ 秒）。確かめてほしいこと 2 件'
+        Set-GuiValue 'Path' @((Join-Path $script:Fixtures 'grep/sample.xlsx'))
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Equal '終わりました|True' ('{0}|{1}' -f $s.Status.Text, ($s.Status.BackColor -eq $s.Status.Parent.BackColor)) '次の実行には残さない'
 
         # 結果の保存先は空欄でよいので、ツールでは必ず要る引数でも、必ず入れる印を付けない
         Select-GuiTool 'Merge'

@@ -440,6 +440,13 @@ Test-Case 'Merge-Excel: 読めないファイル・前にまとめたブック�
     Assert-Match $first.Warnings '\.xls は Excel が無いと読めないので'
     $book = Read-MergedBook $out
     Assert-Equal 11 $book.Sheets.Count '壊れたブックの書きかけのシートを残さない'
+    # まとめなかったファイルは、目次の終わりに理由と一緒に書く
+    $skipped = @(12..15 | ForEach-Object { $r = $_; @('B', 'C', 'H' | ForEach-Object { (Get-MergedCell $book '目次' "$_$r").InnerText }) -join '|' })
+    Assert-Match $skipped[0] '^（まとめていません）\|old\.xls\|\.xls は Excel が無いと読めないので'
+    Assert-Match $skipped[1] '^（まとめていません）\|パスワード\.xlsx\|開けないので、まとめません（壊れているか'
+    Assert-Match $skipped[2] '^（まとめていません）\|B壊れたシート\.xlsx\|読めないところがあるので'
+    Assert-Equal '||' $skipped[3]
+    Assert-Equal (Get-MergedCell $book '目次' 'F2').GetAttribute('s') (Get-MergedCell $book '目次' 'F12').GetAttribute('s') '更新日時の書式'
     Assert-Equal @() @(Get-ChildItem -LiteralPath $dir -Filter '*~tmp*') '途中のファイル'
 
     # もう一度: 保存先のブックは入れない。別の名前で残っている、前にまとめたブックも入れない

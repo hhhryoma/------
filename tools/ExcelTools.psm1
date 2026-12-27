@@ -3603,7 +3603,99 @@ function Write-SkippedNotice {
     #     $Undone: 「チェックしていない」のように、していないこと、$Hint: 続けて書く、どうすればよいか
     param([hashtable] $Files, [string] $Undone, [string] $Hint)
     if ($Files.Count -eq 0) { return }
-    Write-Host (('{0}ファイル {1}' -f $Undone, (Format-UnreadFile $Files)) + $(if ($Hint) { "。$Hint" }))
+    Write-Host (('{0}ファイル {1}' -f $Undone, (Format-UnreadFile $Files)) + $(if ($Hint) { "。$Hint" })) -ForegroundColor Yellow
+}
+
+# ---------------------------------------------------------------- 知らせを見落とさないようにする（画面と「送る」から使う）
+
+
+function Add-RunNotice {
+    #     ツールの出した行のうち、知らせ（警告と、黄色の行）を一覧に足す。字下げした行は、すぐ前の知らせの続き。同じ知らせは 1 回だけ
+    #     ツールは、確かめてほしいことだけを警告か黄色で出す（結果の件数などは色を付けない）
+    param($Notices, [string] $Text, [string] $Color)
+    if (@('Yellow', 'DarkYellow') -notcontains $Color -or -not $Text.Trim()) { return }
+    if ($Notices.Count -gt 0 -and [char]::IsWhiteSpace($Text[0])) { $Notices[$Notices.Count - 1] += "`n" + $Text.TrimEnd(); return }
+    if (-not $Notices.Contains($Text.Trim())) { $Notices.Add($Text.Trim()) }
+}
+
+function Add-ResultNotice {
+    #     結果のファイルに、知らせを書き足す（結果だけを見ても気づけるように）。Export-Workbook が書いたブックは最後に「知らせ」のシート、
+    #     差分の画面（HTML）は上に一覧。ほかのファイル・開いていて書けないファイルはそのままにする。戻り値: 書き足したか
+    param([string] $FilePath, $Notices)
+    if ($Notices.Count -eq 0 -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $false }
+    try {
+        switch ([System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()) {
+            '.xlsx' { return (Add-NoticeSheet $FilePath $Notices) }
+            '.html' { return (Add-NoticeHtml $FilePath $Notices) }
+        }
+    }
+    catch { Write-Verbose $_.Exception.Message }
+    return $false
+}
+
+function Add-NoticeSheet {
+    param([string] $FilePath, $Notices)
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    # 途中で失敗しても結果を壊さないように、メモリーの上で直してから書く
+    $memory = New-Object System.IO.MemoryStream
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($FilePath)
+        $memory.Write($bytes, 0, $bytes.Length)
+        $zip = New-Object System.IO.Compression.ZipArchive($memory, [System.IO.Compression.ZipArchiveMode]::Update, $true)
+        try {
+            # ツールの印があり、共有の文字列が無いのは、Export-Workbook が書いたブックだけ（まとめたブックや雛形の写しには足さない）
+            if (-not $zip.GetEntry('docProps/custom.xml') -or $zip.GetEntry('xl/sharedStrings.xml')) { return $false }
+            $read = { param($Name) $reader = New-Object System.IO.StreamReader($zip.GetEntry($Name).Open(), $utf8); try { $reader.ReadToEnd() } finally { $reader.Dispose() } }
+            $workbook = & $read 'xl/workbook.xml'
+            if ($workbook.Contains('name="知らせ"')) { return $false }
+            $no = [regex]::Matches($workbook, '<sheet ').Count + 1
+
+            $sheet = New-Object System.Text.StringBuilder
+            [void]$sheet.Append('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><tabColor rgb="FFFFC000"/></sheetPr>')
+            [void]$sheet.Append('<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/>')
+            [void]$sheet.Append('<cols><col min="1" max="1" width="6" customWidth="1"/><col min="2" max="2" width="120" customWidth="1"/></cols><sheetData>')
+            [void]$sheet.Append(('<row r="1"><c r="A1" s="1" t="inlineStr">{0}</c><c r="B1" s="1" t="inlineStr">{1}</c></row>' -f (ConvertTo-InlineStringXml 'No'), (ConvertTo-InlineStringXml '確かめてほしいこと')))
+            $r = 1
+            foreach ($n in $Notices) {
+                $r++
+                [void]$sheet.Append(('<row r="{0}"><c r="A{0}" s="2"><v>{1}</v></c><c r="B{0}" s="2" t="inlineStr">{2}</c></row>' -f $r, ($r - 1), (ConvertTo-InlineStringXml $n)))
+            }
+            [void]$sheet.Append('</sheetData></worksheet>')
+
+            $types = & $read '[Content_Types].xml'
+            $rels = & $read 'xl/_rels/workbook.xml.rels'
+            $parts = [ordered]@{
+                "xl/worksheets/sheet$no.xml" = $sheet.ToString()
+                '[Content_Types].xml' = $types.Replace('</Types>', ('<Override PartName="/xl/worksheets/sheet{0}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>' -f $no))
+                'xl/_rels/workbook.xml.rels' = $rels.Replace('</Relationships>', ('<Relationship Id="rIdNotice" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{0}.xml"/></Relationships>' -f $no))
+                'xl/workbook.xml' = $workbook.Replace('</sheets>', ('<sheet name="知らせ" sheetId="{0}" r:id="rIdNotice"/></sheets>' -f $no))
+            }
+            foreach ($name in $parts.Keys) {
+                $entry = $zip.GetEntry($name)
+                if ($entry) { $entry.Delete() }
+                $writer = New-Object System.IO.StreamWriter($zip.CreateEntry($name, [System.IO.Compression.CompressionLevel]::Optimal).Open(), $utf8)
+                try { $writer.Write($parts[$name]) } finally { $writer.Dispose() }
+            }
+        }
+        finally { $zip.Dispose() }
+        [System.IO.File]::WriteAllBytes($FilePath, $memory.ToArray())
+        return $true
+    }
+    finally { $memory.Dispose() }
+}
+
+function Add-NoticeHtml {
+    param([string] $FilePath, $Notices)
+    $html = [System.IO.File]::ReadAllText($FilePath)
+    # 差分の画面（compare-excel/viewer.html）の見出しのすぐ下。データの中の同じ文字と取り違えないように、script より前だけを探す
+    $script = $html.IndexOf('<script>', [System.StringComparison]::Ordinal)
+    $at = $html.IndexOf('</header>', [System.StringComparison]::Ordinal)
+    if ($at -lt 0 -or $at -gt $script -or $html.IndexOf('id="summary"', 0, $at, [System.StringComparison]::Ordinal) -lt 0) { return $false }
+    $items = @($Notices | ForEach-Object { '<li>' + (ConvertTo-XmlText $_) + '</li>' }) -join ''
+    $block = '<details class="notices" open style="flex:none;max-height:30vh;overflow:auto;padding:6px 14px;background:#fff2cc;color:#3b2f00;border-bottom:1px solid #e0b400"><summary style="cursor:pointer;font-weight:bold">確かめてほしいこと {0} 件</summary><ul style="margin:4px 0;white-space:pre-line">{1}</ul></details>' -f $Notices.Count, $items
+    $at += '</header>'.Length
+    [System.IO.File]::WriteAllText($FilePath, ($html.Substring(0, $at) + "`n" + $block + $html.Substring($at)), (New-Object System.Text.UTF8Encoding($false)))
+    return $true
 }
 
 function Write-OldFormatNotice {
@@ -3659,8 +3751,9 @@ function Get-MergeSourceFiles {
     #     1 つにまとめる Excel のファイル（指定した順。フォルダの中はパスの順）。Merge-Excel.ps1・Join-ExcelTable.ps1 で使う
     #       OutPath: 保存先。フォルダの中にあれば除き、ファイルとして指定されていればエラーにする
     #       SkipTools: フォルダに残っている、このツールの出力（前にまとめたブック）は除く
+    #       NotMerged: 渡すと、まとめないファイルを @{ Name; Path; Reason } で足す（まとめたブックの目次に書く）
     #     戻り値: @{ Path; ReadPath（読むファイル。はじめは Path と同じ）; Name（フォルダからの相対パス。ファイルで指定したものはファイル名）; Modified; Extension（小文字） } の一覧
-    param([string[]] $Paths, [string] $OutPath, [string[]] $SkipTools, [switch] $NoRecurse)
+    param([string[]] $Paths, [string] $OutPath, [string[]] $SkipTools, [switch] $NoRecurse, $NotMerged = (New-Object System.Collections.Generic.List[object]))
     $extensions = @('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb')
     $files = New-Object System.Collections.Generic.List[object]
     $skipped = @{}   # フォルダの中の、まとめない文書（Word・PDF など）と CSV
@@ -3690,12 +3783,12 @@ function Get-MergeSourceFiles {
             }
             foreach ($f in $found) {
                 if ($f.Name.StartsWith('~$')) { continue }
-                if ($extensions -notcontains $f.Extension.ToLowerInvariant()) { Write-Warning "Excel のファイルではないので、まとめません: $($f.FullName)"; continue }
+                if ($extensions -notcontains $f.Extension.ToLowerInvariant()) { Write-Warning "Excel のファイルではないので、まとめません: $($f.FullName)"; $NotMerged.Add(@{ Name = $f.Name; Path = $f.FullName; Reason = 'Excel のファイルではないので、まとめません' }); continue }
                 $isOutput = $OutPath -and [string]::Equals($f.FullName, $OutPath, [System.StringComparison]::OrdinalIgnoreCase)
                 $name = $f.Name
                 if ($item.PSIsContainer) {
                     if ($isOutput) { continue }
-                    if (& $isMerged $f.FullName $f.Extension.ToLowerInvariant()) { Write-Warning "前にまとめたブックなので、まとめません: $($f.FullName)"; continue }
+                    if (& $isMerged $f.FullName $f.Extension.ToLowerInvariant()) { Write-Warning "前にまとめたブックなので、まとめません: $($f.FullName)"; $NotMerged.Add(@{ Name = $f.Name; Path = $f.FullName; Reason = '前にまとめたブックなので、まとめません' }); continue }
                     $name = $f.FullName.Substring($item.FullName.TrimEnd('\', '/').Length).TrimStart('\', '/')
                 }
                 elseif ($isOutput) { throw "保存先と同じファイルは、まとめられません: $($f.FullName)" }
@@ -3705,6 +3798,7 @@ function Get-MergeSourceFiles {
         }
     }
     Write-SkippedNotice $skipped 'Excel ではないため、まとめていない'
+    if ($skipped.Count -gt 0) { $NotMerged.Add(@{ Name = 'Excel ではないファイル'; Path = ''; Reason = 'Excel ではないため、まとめていないファイル ' + (Format-UnreadFile $skipped) }) }
     return , $files
 }
 
