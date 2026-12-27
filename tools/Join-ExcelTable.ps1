@@ -419,6 +419,9 @@ foreach ($t in $tables) {
 $logRows = New-Object System.Collections.Generic.List[object]
 $unread = 0
 $noTable = New-Object System.Collections.Generic.List[string]
+$hiddenTables = New-Object System.Collections.Generic.List[string]   # 非表示のシートの表
+$struckTables = New-Object System.Collections.Generic.List[string]   # 取り消し線の付いた行のある表
+$struckRows = 0
 foreach ($f in $files) {
     $own = @($tables | Where-Object { $_.File -eq $f })
     if ($own.Count -eq 0) {
@@ -426,7 +429,11 @@ foreach ($f in $files) {
         if (-not $books.Contains($f.Path)) { $note = '値を読めませんでした（空のブックか、読めないファイル）' }
         $noTable.Add($f.Name)
         $logRows.Add(@{ Values = @($f.Name, '', '', [double]0, '', '', $note, $f.Modified.ToString('yyyy/MM/dd HH:mm', $invariant), $f.Path) })
+        continue
     }
+    # つなげた表では見分けが付かなくなるもの（非表示のシート・取り消し線）
+    $hidden = Get-HiddenSheets $f.Path
+    $strikes = Get-StrikeCells $f.Path
     foreach ($t in $own) {
         $has = @{}
         foreach ($c in $t.Columns) { $has[$c.Id] = $true }
@@ -437,6 +444,17 @@ foreach ($f in $files) {
         if ($t.Blank -gt 0) { $notes += '番号だけの行を {0} 行除いた' -f $t.Blank }
         if ($t.Totals -gt 0) { $notes += '合計の行を {0} 行除いた' -f $t.Totals }
         if ($t.Notes -gt 0) { $notes += '注記の行を {0} 行除いた' -f $t.Notes }
+        if ($hidden[$t.Sheet]) { $notes += '非表示のシート'; if ($t.Rows.Count -gt 0) { $hiddenTables.Add(('{0} の「{1}」' -f $f.Name, $t.Sheet)) } }
+        if ($strikes[$t.Sheet]) {
+            $cells = $strikes[$t.Sheet]
+            $letters = @($t.Columns | ForEach-Object { ConvertTo-ColumnName $_.Col })
+            $struck = @(foreach ($r in $t.Rows) { foreach ($l in $letters) { if ($cells.ContainsKey("$l$r")) { $r; break } } })
+            if ($struck.Count -gt 0) {
+                $struckRows += $struck.Count
+                $struckTables.Add(('{0} の「{1}」' -f $f.Name, $t.Sheet))
+                $notes += '取り消し線のある行が {0} 行ある（{1}{2} 行目）' -f $struck.Count, (@($struck | Select-Object -First 10) -join '・'), $(if ($struck.Count -gt 10) { ' など' })
+            }
+        }
         if ($t.Unread -gt 0) { $unread++; $notes += '{0} 行目から下は、表の続きか分からないので読んでいない' -f $t.Unread }
         $logRows.Add(@{ Values = @($f.Name, $t.Sheet, [double]$t.Header.Row, [double]$t.Rows.Count, ($missing -join '、'), ($only -join '、'), ($notes -join '、'), $f.Modified.ToString('yyyy/MM/dd HH:mm', $invariant), $f.Path) })
     }
@@ -446,6 +464,8 @@ $usedFiles = @($tables | ForEach-Object { $_.File.Path } | Select-Object -Unique
 Write-Host ('{0} ファイル・{1} 個の表の {2} 行を、1 つの表につなげました（見出し: {3}）' -f $usedFiles, $tables.Count, $objects.Count, (@($columns | ForEach-Object { $_.Name }) -join '・'))
 if ($noTable.Count -gt 0) { Write-Warning ('表をつなげなかったファイルが {0} 件あります: {1}' -f $noTable.Count, ($noTable -join '・')) }
 if ($unread -gt 0) { Write-Warning ('表の続きか分からず、読まなかった行のある表が {0} 個あります。「読み取り結果」のシートの備考で、元のファイルを確かめてください' -f $unread) }
+if ($hiddenTables.Count -gt 0) { Write-Warning ('非表示のシートの表もつなげました（{0} 個）: {1}。古い版などで要らなければ、-SkipHiddenSheets（画面では「詳細な設定」の「非表示のシートを除く」）を付けてください' -f $hiddenTables.Count, (Join-FileName $hiddenTables)) }
+if ($struckTables.Count -gt 0) { Write-Warning ('取り消し線の付いた行も、普通の行としてつなげました（{0} 行）: {1}{2}' -f $struckRows, (Join-FileName $struckTables), $(if ($outPath) { '。行の番号は「読み取り結果」のシートの備考にあります' })) }
 foreach ($o in $others) {
     $names = @($o.Head.Columns | Select-Object -First 4 | ForEach-Object { $_.Name })
     Write-Host ("ほかの形の表: {0} 個・{1} 行（見出し: {2} …）。つなげるなら -Header {3}" -f $o.Tables, $o.Rows, ($names -join '・'), (@($names | Select-Object -First 3 | ForEach-Object { "'{0}'" -f $_.Replace("'", "''") }) -join ', '))
@@ -481,6 +501,7 @@ $objects
 #       ・左に「元ファイル」「元シート」「元の行」の列を付けます。元ファイルの名前をクリックすると、元のファイルのその行を開きます
 #       ・番号だけの行（あらかじめ番号を振ってある空の行）・合計の行・注記の行は除きます。除いた数は「読み取り結果」のシートに書きます
 #       ・縦に結合したセルは、結合した各行の値にします。数式は、計算した値にします
+#       ・非表示のシートの表と、取り消し線の付いた行もつなげて、警告で知らせます
 #
 #     シートを書式・図形ごと 1 枚ずつ残して 1 つのブックにまとめるときは、Merge-Excel.ps1 を使います。
 #
