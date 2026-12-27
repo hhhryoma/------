@@ -1732,6 +1732,18 @@ if ($failures.Count -gt 0) {
     foreach ($f in $failures) { Write-Host ("  {0} : {1}" -f $f.File, $f.Error) -ForegroundColor Yellow }
 }
 & $writeUnread
+if ($files.Count -gt 0) {
+    # 画面に見えるとおりの日付・金額や、全角・半角の違いで見つからないとき、理由に気づけるようにする
+    $stored = $null
+    if ($Target -contains 'Value') {
+        $stored = Get-StoredForm $Pattern -IgnoreWidth:$IgnoreWidth
+        if ($stored) { Write-Host ('数や日付のセルは、画面の表示とは違う形で探します。「{0}」でも探してください（「{1}」では、文字で入力したものだけが見つかります）' -f $stored, $Pattern) -ForegroundColor Yellow }
+    }
+    if (-not $stored -and $allHits.Count -eq 0) {
+        if ($Pattern -cne $Pattern.Trim()) { Write-Host '探す文字の前か後ろに空白があります。空白を消して、もう一度探してください' -ForegroundColor Yellow }
+        elseif (-not $IgnoreWidth -and $Pattern -match '[0-9A-Za-z０-９Ａ-Ｚａ-ｚァ-ヶｦ-ﾟ]') { Write-Host '全角と半角は、違う文字として探しました。区別しないで探すときは、-IgnoreWidth（画面では「詳細な設定」の「全角と半角を区別しない」）を付けてください' -ForegroundColor Yellow }
+    }
+}
 if ($OutCsv) { Write-Host "結果を保存しました: $OutCsv" }
 if ($xlsxSaved) { Write-Host "結果を保存しました: $OutXlsx" }
 

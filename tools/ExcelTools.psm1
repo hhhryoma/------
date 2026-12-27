@@ -3465,6 +3465,46 @@ function Get-UnreadKind {
     return ''
 }
 
+function Get-StoredForm {
+    #     画面に見える形の数・日付（1,234,567・¥1,000・15%・2026年12月1日・2026/12/1・令和8年12月1日 など）を、検索と置換で使うセルの値の形
+    #     （1234567・1000・0.15・2026/12/01）にする。数・日付でないときと、そのままの形で一致するときは $null
+    param([string] $Text, [switch] $IgnoreWidth)
+
+    $invariant = [System.Globalization.CultureInfo]::InvariantCulture
+    $plain = $Text.Normalize([System.Text.NormalizationForm]::FormKC).Trim()
+    $stored = $null
+    if ($plain -match '^[¥\\$]?\s*(-?)(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*円?$') {
+        $stored = $Matches[1] + $Matches[2].Replace(',', '') + $Matches[3]
+    }
+    elseif ($plain -match '^(-?\d{1,6}(?:\.\d{1,6})?)\s*%$') {
+        $stored = ([decimal]::Parse($Matches[1], $invariant) / 100).ToString('G15', $invariant)
+    }
+    else {
+        $year = $null; $month = 0; $day = $null
+        if ($plain -match '^(\d{4})\s*[年/.-]\s*(\d{1,2})(?:\s*月|\s*[/.-]\s*(\d{1,2})|\s*月\s*(\d{1,2})\s*日)?$') {
+            $year = [int]$Matches[1]; $month = [int]$Matches[2]; $day = [string]$Matches[3] + [string]$Matches[4]
+        }
+        elseif ($plain -match '^(令和|平成|昭和|[RHS])\s*(元|\d{1,2})\s*[年/.-]\s*(\d{1,2})(?:\s*月|\s*[/.-]\s*(\d{1,2})|\s*月\s*(\d{1,2})\s*日)$') {
+            $year = 1
+            if ($Matches[2] -ne '元') { $year = [int]$Matches[2] }
+            $year += @{ '令和' = 2018; 'R' = 2018; '平成' = 1988; 'H' = 1988; '昭和' = 1925; 'S' = 1925 }[$Matches[1]]
+            $month = [int]$Matches[3]; $day = [string]$Matches[4] + [string]$Matches[5]
+        }
+        elseif ($plain -match '^(\d{1,2})\s*(?:/\s*(\d{1,2})|月\s*(\d{1,2})\s*日)$') { $month = [int]$Matches[1]; $day = [string]$Matches[2] + [string]$Matches[3] }
+        # 2026.12 は小数、1234-01 は番号かもしれないので、日付にしない
+        if (-not $day -and $plain -match '^\d+\.\d+$') { return $null }
+        if ($year -and ($year -lt 1900 -or $year -gt 2100)) { return $null }
+        if ($month -lt 1 -or $month -gt 12 -or ($day -and ([int]$day -lt 1 -or [int]$day -gt 31))) { return $null }
+        $stored = $month.ToString('00')
+        if ($year) { $stored = '{0:0000}/{1}' -f $year, $stored }
+        if ($day) { $stored += '/' + ([int]$day).ToString('00') }
+    }
+    $asked = $Text
+    if ($IgnoreWidth) { $asked = $plain }
+    if (-not $stored -or $stored.Contains($asked)) { return $null }
+    return $stored
+}
+
 function Format-UnreadFile {
     #     読めない文書の知らせの文。「2 件（PowerPoint 1 件・PDF 1 件）: 説明.pptx、手順.pdf」
     #     $Files: フルパス → @{ Kind; Name }

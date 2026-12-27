@@ -706,3 +706,20 @@ Test-Case 'Search-Excel: 探していないファイル（Word・PowerPoint・PD
     # 読める文書が 1 つも無いときも、理由が分かるように知らせる
     Assert-Match (Get-HostText { & $SearchExcel 受注 (Join-Path $dir '説明.pptx') 3>$null }) '探していないファイル 1 件（PowerPoint 1 件）: 説明\.pptx'
 }
+
+Test-Case 'Search-Excel: 日付・金額を画面に見える形で探したとき、全角・半角の違いや空白で見つからないときに、探し方を案内する' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '一覧.xlsx') ([ordered]@{ '一覧' = @(@('コード', '状態'), @('ＡＢＣ－１', '受注'), @('2026/12/1 に変更', '出荷')) })
+    $run = { param([string] $Pattern, [hashtable] $Options = @{}) Get-HostText { $script:r = @(& $SearchExcel -Pattern $Pattern -Path $dir -SimpleMatch @Options) } }
+    $text = & $run '2026年12月1日'
+    Assert-Match $text '「2026/12/01」でも探してください'
+    Assert-NotMatch $text '全角と半角' '案内は 1 つだけ'
+    $text = & $run '2026/12/1'
+    Assert-Equal 1 $r.Count '文字で入力した日付は見つかる'
+    Assert-Match $text '「2026/12/01」でも探してください（「2026/12/1」では、文字で入力したものだけが見つかります）' '見つかったときも、日付のセルを見落とさないように案内する'
+    Assert-NotMatch (& $run '2026/12/1' @{ Target = 'Comment' }) 'でも探してください' 'セルの値を探さないとき'
+    Assert-Match (& $run 'ABC') '全角と半角は、違う文字として探しました。.*「全角と半角を区別しない」'
+    Assert-NotMatch (& $run 'ABC' @{ IgnoreWidth = $true }) '全角と半角は'
+    Assert-Match (& $run '受注　') '前か後ろに空白があります'
+    foreach ($p in '受注', '保留') { Assert-NotMatch (& $run $p) '全角と半角は|空白|でも探してください' $p }
+}

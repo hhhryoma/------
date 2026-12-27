@@ -503,3 +503,15 @@ Test-Case 'ExcelTools: 置換・表示を整える・版を上げる・見積書
         Assert-NotMatch ((@(& (Join-Path $script:ToolsDir $tool) @options 6>$null 3>&1) | ForEach-Object { [string]$_ }) -join "`n") '古い形式' $tool
     }
 }
+
+Test-Case 'Get-StoredForm: 画面に見える形の数・日付を、検索で使うセルの値の形にする。そのままで一致する形と、数・日付でない文字は変えない' {
+    $cases = [ordered]@{
+        '1,234,567' = '1234567'; '¥1,000' = '1000'; '￥1,000円' = '1000'; '-1,234.5' = '-1234.5'; '１２３４' = '1234'; '15%' = '0.15'; '8.5％' = '0.085'
+        '2026年12月1日' = '2026/12/01'; '2026/12/1' = '2026/12/01'; '2026-12-24' = '2026/12/24'; '2026.12.1' = '2026/12/01'; '2026年1月' = '2026/01'; '12月24日' = '12/24'; '1/5' = '01/05'
+        '令和8年12月1日' = '2026/12/01'; 'R8.12.1' = '2026/12/01'; '平成元年1月8日' = '1989/01/08'
+    }
+    foreach ($text in $cases.Keys) { Assert-Equal $cases[$text] (Get-StoredForm $text) $text }
+    foreach ($text in '2026/12/01', '12/24', '1234567', '0.15', '1,2', '2026.12', '1234-01', '13/40', '2026年度', '受注', 'ABC-001', ' ') { Assert-Equal $null (Get-StoredForm $text) $text }
+    Assert-Equal '1234' (Get-StoredForm '１２３４')
+    Assert-Equal $null (Get-StoredForm '１２３４' -IgnoreWidth) '全角と半角を区別しないときは、そのままで一致する'
+}
