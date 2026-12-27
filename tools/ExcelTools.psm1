@@ -3505,6 +3505,19 @@ function Get-StoredForm {
     return $stored
 }
 
+function Get-OtherFileKind {
+    #     検索・置換・差分で見ないファイルの種類。Get-UnreadKind の文書と、CSV・テキスト・Excel のアドイン（文字の入っていることが多く、
+    #     黙って飛ばすと、「見つからない」「同じ」と「見ていない」の区別が付かないため）。画像などは空
+    param([System.IO.FileInfo] $File)
+    if ($File.Name -eq $script:BackupMarkerName) { return '' }
+    switch -Regex ($File.Extension) {
+        '^\.[ct]sv$' { return 'CSV' }
+        '^\.(?:txt|md|html?)$' { return 'テキスト' }
+        '^\.xlam?$' { return 'アドイン' }
+    }
+    return Get-UnreadKind $File.Extension
+}
+
 function Format-UnreadFile {
     #     読めない文書の知らせの文。「2 件（PowerPoint 1 件・PDF 1 件）: 説明.pptx、手順.pdf」
     #     $Files: フルパス → @{ Kind; Name }

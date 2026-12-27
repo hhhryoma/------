@@ -1199,19 +1199,22 @@ Test-Case 'Compare-Excel: マクロ付きの Word（.docm）も比べ、中身�
         [System.IO.File]::WriteAllText((Join-Path $dir "$v/同じ.pdf"), 'same')
         [System.IO.File]::WriteAllText((Join-Path $dir "$v/説明.pptx"), $v)
         [System.IO.File]::WriteAllText((Join-Path $dir "$v/写真.png"), $v)
+        [System.IO.File]::WriteAllText((Join-Path $dir "$v/取込.csv"), $v)
+        [System.IO.File]::WriteAllText((Join-Path $dir "$v/同じ.txt"), 'same')
     }
     [System.IO.File]::WriteAllText((Join-Path $dir 'v1/消した.pdf'), 'x')
     [System.IO.File]::WriteAllText((Join-Path $dir 'v2/足した.vsdx'), 'x')
     $out = Join-Path $dir '結果.xlsx'
-    $html = Join-Path $dir 'diff.html'
+    $html = Join-Path (Join-Path $dir 'v2') 'diff.html'
+    [System.IO.File]::WriteAllText($html, '前回の結果')
     $text = Get-HostText { $script:d = @(& $CompareExcel -Old (Join-Path $dir 'v1') -New (Join-Path $dir 'v2') -OutXlsx $out -OutHtml $html 3>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.WarningRecord]) { Write-Host $_.Message } else { $_ } }) }
     Assert-Equal @('手順書.docm|本文!A2|変更') @($script:d | ForEach-Object { '{0}|{1}|{2}' -f $_.File, $_.Location, $_.Change })
-    Assert-Match $text '中身を比べられないファイル（PowerPoint・PDF など）に、旧と新で違うものが 3 件あります。開いて確かめてください: '
-    foreach ($n in '説明.pptx（変更）', '消した.pdf（削除）', '足した.vsdx（追加）') { Assert-Match $text ([regex]::Escape($n)) }
-    Assert-NotMatch $text '同じ\.pdf|写真'
-    Assert-Match $text '4 ファイル: 差分あり 1 / 未比較 3 / 差分 1 件'
+    Assert-Match $text '中身を比べられないファイル（PowerPoint・PDF・CSV など）に、旧と新で違うものが 4 件あります。開いて確かめてください: '
+    foreach ($n in '説明.pptx（変更）', '消した.pdf（削除）', '足した.vsdx（追加）', '取込.csv（変更）') { Assert-Match $text ([regex]::Escape($n)) }
+    Assert-NotMatch $text '同じ\.pdf|同じ\.txt|写真|diff\.html（'
+    Assert-Match $text '5 ファイル: 差分あり 1 / 未比較 4 / 差分 1 件'
     $data = [regex]::Match([System.IO.File]::ReadAllText($html), 'var DATA = (\{.*?\});\r?\n').Groups[1].Value | ConvertFrom-Json
-    Assert-Equal @('差分あり', '未比較', '未比較', '未比較') @($data.files | ForEach-Object { $_.state } | Sort-Object)
+    Assert-Equal @('差分あり', '未比較', '未比較', '未比較', '未比較') @($data.files | ForEach-Object { $_.state } | Sort-Object)
 }
 
 Test-Case 'Compare-Excel: Word のテキストボックスは、互換用の写しを二重に読まず、それのある段落の下の行として比べる' {
