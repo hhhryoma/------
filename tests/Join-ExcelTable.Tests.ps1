@@ -140,6 +140,33 @@ Test-Case 'Join-ExcelTable: 設計書のフォルダでは、画面項目定義�
     Assert-Equal 8 @($r.Rows | ForEach-Object { $_.'元ファイル' } | Select-Object -Unique).Count '改訂履歴'
 }
 
+Test-Case 'Join-ExcelTable: 非表示のシートの表・取り消し線の付いた行をつなげたことと、CSV を読まないことを知らせる' {
+    $dir = New-TestDir
+    $list = @(@('No', '件名', '状態'), @(1.0, '残す行', '対応中'), @(2.0, '消した行', '対応中'), @(3.0, '一部を消した行', '完了'))
+    New-ListBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '一覧' = $list; '旧一覧' = $list })
+    New-ListBook (Join-Path $dir 'b.xlsx') ([ordered]@{ '一覧' = $list })
+    Set-Content -LiteralPath (Join-Path $dir 'c.csv') -Value 'No,件名,状態' -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $dir '説明.txt') -Value 'メモ' -Encoding UTF8
+    Edit-ZipText (Join-Path $dir 'a.xlsx') 'xl/workbook.xml' { param($x) $x -replace '(<sheet name="旧一覧")', '$1 state="hidden"' }
+    # 3 行目の件名は文字の全部、4 行目は一部が取り消し線
+    Edit-ZipText (Join-Path $dir 'b.xlsx') 'xl/worksheets/sheet1.xml' { param($x)
+        $rich = '<c r="B{0}" t="inlineStr"><is><r><rPr><strike/></rPr><t>消した</t></r><r><t>行</t></r></is></c>'
+        [regex]::Replace([regex]::Replace($x, '<c r="B3".*?</c>', ($rich -f 3)), '<c r="B4".*?</c>', ($rich -f 4)) }
+
+    $out = Join-Path $dir 'まとめ.xlsx'
+    $r = Invoke-Join @{ Path = $dir; OutXlsx = $out }
+    Assert-Equal 9 $r.Rows.Count '知らせるだけで、行は除かない'
+    Assert-Match $r.Text '非表示のシートの表もつなげました（1 個）: a\.xlsx の「旧一覧」。'
+    Assert-Match $r.Text '取り消し線の付いた行も、普通の行としてつなげました（2 行）: b\.xlsx の「一覧」。行の番号は「読み取り結果」'
+    Assert-Match $r.Text 'まとめていないファイル 1 件（CSV 1 件）: c\.csv'
+    $log = Read-XlsxSheet $out 2
+    Assert-Equal @('一覧||', '旧一覧|非表示のシート|', '一覧|取り消し線のある行が 2 行ある（3・4 行目）|') @(2, 3, 4 | ForEach-Object { '{0}|{1}|' -f $log.Rows[$_]['B'], $log.Rows[$_]['G'] })
+
+    $r = Invoke-Join @{ Path = @((Join-Path $dir 'a.xlsx')); SkipHiddenSheets = $true }
+    Assert-Equal 3 $r.Rows.Count
+    Assert-NotMatch $r.Text '非表示|取り消し線|まとめていない'
+}
+
 Test-Case 'Join-ExcelTable: 読めないファイルは除いて知らせ、入力の誤りはエラーにする' {
     $dir = New-TestDir
     New-ListBook (Join-Path $dir 'a[1].xlsx') ([ordered]@{ "it's" = @(@('No', '件名', '元ファイル'), @(1.0, 'x', 'y')) })

@@ -3611,7 +3611,7 @@ function Get-MergeSourceFiles {
     param([string[]] $Paths, [string] $OutPath, [string[]] $SkipTools, [switch] $NoRecurse)
     $extensions = @('.xlsx', '.xlsm', '.xltx', '.xltm', '.xls', '.xlsb')
     $files = New-Object System.Collections.Generic.List[object]
-    $skipped = @{}   # フォルダの中の、まとめない文書（Word・PDF など）
+    $skipped = @{}   # フォルダの中の、まとめない文書（Word・PDF など）と CSV
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     # 前にまとめたブックか（印だけを見る。シートの一覧などは読まない）
     $isMerged = {
@@ -3628,7 +3628,12 @@ function Get-MergeSourceFiles {
             if ($item.PSIsContainer) {
                 $found = @(foreach ($f in (Get-FolderFile $item.FullName -NoRecurse:$NoRecurse)) {
                         if ($extensions -contains $f.Extension.ToLowerInvariant()) { $f }
-                        else { Add-SkippedFile $skipped $f $f.FullName.Substring($item.FullName.TrimEnd('\', '/').Length).TrimStart('\', '/') }
+                        else {
+                            $relative = $f.FullName.Substring($item.FullName.TrimEnd('\', '/').Length).TrimStart('\', '/')
+                            Add-SkippedFile $skipped $f $relative
+                            # CSV の一覧は、Excel と同じようにまとまると思いやすい
+                            if ((Get-OtherFileKind $f) -eq 'CSV') { $skipped[$f.FullName] = @{ Kind = 'CSV'; Name = $relative } }
+                        }
                     }) | Sort-Object FullName
             }
             foreach ($f in $found) {
