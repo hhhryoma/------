@@ -77,6 +77,21 @@ Test-Case 'Search-Excel: 暗号化・破損ファイルは警告して処理を�
     Assert-Equal 2 $script:LastWarnings.Count '警告の数'
 }
 
+Test-Case 'Search-Excel: 開けない .xlsx は、-NoExcel でも名前と原因を知らせる（.xls が読めないという文にしない）' {
+    $dir = New-TestDir
+    [System.IO.File]::WriteAllBytes((Join-Path $dir '空.xlsx'), (New-Object byte[] 0))
+    [System.IO.File]::WriteAllText((Join-Path $dir '中身が違う.xlsx'), '<html>x</html>')
+    [System.IO.File]::WriteAllText((Join-Path $dir '中身が違う.docx'), '<html>x</html>')
+    New-SheetsBook (Join-Path $dir '正しい.xlsx') ([ordered]@{ 'A' = @(, @('受注')) })
+    $r = @(Invoke-Search -Pattern '受注' -Path $dir -NoExcel -IncludeWord)
+    Assert-Equal @('正しい.xlsx') @($r | ForEach-Object { $_.File })
+    $w = $script:LastWarnings -join "`n"
+    Assert-Equal 3 $script:LastWarnings.Count '警告の数'
+    Assert-Match $w '空\.xlsx : 中身が空のファイル（0 バイト）です'
+    Assert-Match $w '中身が違う\.xlsx : ファイルが壊れているか、Excel 形式ではありません(\n|$)'
+    Assert-Match $w '中身が違う\.docx : ファイルが壊れているか、Excel・Word の形式ではありません'
+}
+
 Test-Case 'Search-Excel: Excel の一時ファイル（~$）は検索しない' {
     $hits = Invoke-Search -Pattern 'TODO' -Path $grep -NoExcel
     Assert-True (-not @($hits | Where-Object { $_.File -like '*~$*' }).Count) '一時ファイルがヒットしています'

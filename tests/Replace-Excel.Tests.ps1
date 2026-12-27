@@ -96,6 +96,33 @@ Test-Case 'Replace-Excel: 文字列の一部だけの書式（赤字）は、置
     Assert-Match (Read-PartText $file 'xl/sharedStrings.xml') '<t xml:space="preserve">顧客X</t></r><r><rPr>(?:(?!</rPr>).)*FFFF0000(?:(?!</rPr>).)*</rPr><t xml:space="preserve">名称</t>'
 }
 
+Test-Case 'Replace-Excel: ピボットテーブルの元の表の見出しを置換したときは、更新で項目が外れることを知らせる' {
+    $dir = New-TestDir
+    $main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    $make = {
+        param($Name, $Source)
+        $file = Join-Path $dir $Name
+        New-SheetsBook $file ([ordered]@{ '明細' = @(@('受注番号', '金額', '受注メモ'), @('受注1', '10', '受注2')); '集計' = @(@('受注の集計'), @('x')) })
+        Set-TestZipParts $file @{ 'xl/pivotCache/pivotCacheDefinition1.xml' = "<pivotCacheDefinition $main><cacheSource type=`"worksheet`"><worksheetSource $Source/></cacheSource></pivotCacheDefinition>" }
+        $file
+    }
+    $replace = @{ Pattern = '受注'; Replacement = '販売'; SimpleMatch = $true; Force = $true }
+    $message = 'a.xlsx: ピボットテーブルの元の表の見出しを置換{0}（明細!A1）。ピボットテーブルを更新すると、その項目が表から外れるので、項目を置き直してください'
+    # 範囲の外の見出し（C1）・中の行・ほかのシートは知らせない
+    $a = & $make 'a.xlsx' 'ref="A1:B2" sheet="明細"'
+    $null = & $ReplaceExcel @replace -Path $a -WhatIf -WarningVariable w -WarningAction SilentlyContinue 6>$null
+    Assert-Equal @($message -f 'します') @($w | ForEach-Object { $_.Message })
+    $null = & $ReplaceExcel @replace -Path $a -WarningVariable w -WarningAction SilentlyContinue 6>$null
+    Assert-Equal @($message -f 'しました') @($w | ForEach-Object { $_.Message })
+    # 列だけの範囲は 1 行目が見出し。見出しを変えないときは知らせない
+    $b = & $make 'b.xlsx' 'ref="A:C" sheet="明細"'
+    $null = & $ReplaceExcel @replace -Path $b -WarningVariable w -WarningAction SilentlyContinue 6>$null
+    Assert-Match (@($w) | ForEach-Object { $_.Message }) '（明細!A1、明細!C1）'
+    $c = & $make 'c.xlsx' 'ref="A2:C2" sheet="集計"'
+    $null = & $ReplaceExcel @replace -Path $c -WarningVariable w -WarningAction SilentlyContinue 6>$null
+    Assert-Equal 0 @($w).Count
+}
+
 Test-Case 'Replace-Excel: テーブルの見出しは置換せず知らせる。セル内の文字列・コメントは置換する' {
     $dir = Copy-Fixture 'replace'
     $file = Join-Path $dir 'table.xlsx'

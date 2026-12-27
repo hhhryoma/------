@@ -171,7 +171,11 @@ function Read-ScreenLayouts {
     foreach ($file in $files) {
         $drawings = $null
         try { $drawings = Read-BookDrawings $file -Bounds }
-        catch { Write-Warning ("{0}: 図形・画像を読めませんでした: {1}" -f [System.IO.Path]::GetFileName($file), $_.Exception.Message) }
+        catch {
+            # 開けないファイルは、文字を読んだとき（Search-Excel.ps1）に知らせている
+            if ($_.Exception.GetBaseException() -is [System.IO.InvalidDataException]) { continue }
+            Write-Warning ("{0}: 図形・画像を読めませんでした: {1}" -f [System.IO.Path]::GetFileName($file), $_.Exception.Message)
+        }
         if (-not $drawings) { continue }
         $book = $null
         if ($bookByPath.ContainsKey($file)) { $book = $bookByPath[$file] }

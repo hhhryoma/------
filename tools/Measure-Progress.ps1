@@ -594,15 +594,24 @@ if ($duplicated.Count -gt 0) {
 
 $tasks = New-Object System.Collections.Generic.List[object]
 $plans = New-Object System.Collections.Generic.List[object]   # 見込みの計算（タスクと同じ順）
-$skipped = 0
+$skippedTasks = New-Object System.Collections.Generic.List[string]    # 予定の日付が読めず、数えないタスク
+$reversedTasks = New-Object System.Collections.Generic.List[string]   # 予定の開始と終了が逆のタスク
+function Join-TaskName {
+    #     タスクの並びを、知らせる文の中に書く形にする（WBS の順。多いときは 5 件と残りの件数）
+    param($Names)
+    $list = @($Names | Select-Object -First 5) -join '・'
+    if ($Names.Count -gt 5) { $list += ' ほか {0} 件' -f ($Names.Count - 5) }
+    return $list
+}
 foreach ($r in $rows) {
     if ($r.Wbs -and $parents.ContainsKey(('{0}|{1}|{2}' -f $r.Place.Path, $r.Place.Sheet, $r.Wbs))) { continue }
     $v = $r.Values
     if (Test-TotalRow $v) { continue }
     $start = ConvertTo-Date $v['予定開始']
     $end = ConvertTo-Date $v['予定終了']
-    if (-not $start -or -not $end) { $skipped++; continue }
-    if ($end -lt $start) { $t = $start; $start = $end; $end = $t }
+    $taskName = ('{0} {1}' -f $r.Wbs, $v['タスク']).Trim()
+    if (-not $start -or -not $end) { $skippedTasks.Add($taskName); continue }
+    if ($end -lt $start) { $t = $start; $start = $end; $end = $t; $reversedTasks.Add($taskName) }
     $actualStart = ConvertTo-Date $v['実績開始']
     $actualEnd = ConvertTo-Date $v['実績終了']
     $forecastEnd = ConvertTo-Date $v['見込終了']
@@ -669,7 +678,8 @@ foreach ($r in $rows) {
         Start = $null; End = $null; Driver = $null; Fixed = $false
     })
 }
-if ($skipped -gt 0) { Write-Warning ('予定開始日・予定終了日が読めないタスク {0} 件は数えていません' -f $skipped) }
+if ($skippedTasks.Count -gt 0) { Write-Warning ('予定開始日・予定終了日が読めないタスク {0} 件は数えていません（{1}）' -f $skippedTasks.Count, (Join-TaskName $skippedTasks)) }
+if ($reversedTasks.Count -gt 0) { Write-Warning ('予定終了日が予定開始日より前のタスク {0} 件は、開始と終了を入れ替えて数えました（{1}）。日付を確かめてください' -f $reversedTasks.Count, (Join-TaskName $reversedTasks)) }
 if ($tasks.Count -eq 0) { foreach ($l in $ganttLog) { Write-Host $l }; Write-Warning 'WBS に、予定開始日・予定終了日の読めるタスクがありませんでした'; return }
 
 # ---------------------------------------------------------------- 見込み（遅れを後のタスクに送る）
