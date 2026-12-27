@@ -26,7 +26,8 @@ Test-Case 'Export-ExcelToMarkdown: -CellAddress で行番号・セル番地を�
     Assert-Match $md '(?m)^\| 4 \|  \| 複数行<br>の文字列 TODO \|'
     Assert-Match $md '(?m)^- テキスト ボックス 1（G3 付近）: 注意：TODO 図形内<br>2行目$'
     Assert-Match $md '(?m)^- A2: 要確認：住所が古い$'
-    Assert-Match $md '(?m)^## 作業用\n\n- A1: 隠しTODO$'
+    Assert-Match $md '(?m)^## 作業用（非表示のシート）\n\n- A1: 隠しTODO$'
+    Assert-Match $md '(?m)^## 顧客一覧$'
 }
 
 Test-Case 'Export-ExcelToMarkdown: -OutDir にフォルダ構成のまま保存し、変わっていない Excel は変換しない' {

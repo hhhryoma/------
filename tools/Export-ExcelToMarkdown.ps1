@@ -668,7 +668,7 @@ foreach ($f in $todo) {
         $bookHits = $byPath[$f.Info.FullName]
         if (-not $bookHits) { continue }   # 読めなかったファイル（Search-Excel が警告済み）
         $script:StrikeCount += Add-StrikeMark $bookHits $f.Info.FullName
-        $md = ConvertTo-BookMarkdown $title $bookHits -CellAddress:$CellAddress -Pictures (Get-BookPictures $f.Info.FullName $assets)
+        $md = ConvertTo-BookMarkdown $title $bookHits -CellAddress:$CellAddress -Pictures (Get-BookPictures $f.Info.FullName $assets) -HiddenSheets (Get-HiddenSheets $f.Info.FullName)
     }
     Remove-OldAssets $assets
     if ($TextConv) {
@@ -725,6 +725,7 @@ if ($script:StrikeCount -gt 0 -and ($OutDir -or $OutFile)) { Write-Host ('取り
 #       図形・画像・コメント  シートの最後にまとめる。画像は名前・代替テキストと、大きさ・中身の目印（差し替えると変わる）
 #
 #     取り消し線の付いた文字は、~~ で囲みます（~~旧コード~~。Word も。図形・コメントの文字は囲みません）。
+#     非表示のシートは、見出しに「（非表示のシート）」と付けます。
 #     結合したセルは 1 つの値に、セル内の改行は <br> にします。既定ではセル番地を書かないので、行を挿入しても
 #     差分はその行だけになります（-CellAddress で行番号・セル番地を付けられます）。
 #

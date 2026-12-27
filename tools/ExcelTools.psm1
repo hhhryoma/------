@@ -4871,7 +4871,7 @@ function Get-ValidationRange {
     return $sqref.Trim()
 }
 
-# ---------------------------------------------------------------- 取り消し線（Export-ExcelToMarkdown）
+# ---------------------------------------------------------------- 取り消し線（Export-ExcelToMarkdown・Test-ExcelDeliverable）
 
 
 function Join-StrikeText {
@@ -4904,13 +4904,14 @@ function Test-StrikeElement {
 
 function Get-StrikeCells {
     #     取り消し線の付いた文字のあるセル。戻り値: シート名 → (セル番地 → 取り消し線の部分を ~~ で囲んだ文字。セル全体なら $true)。
-    #     取り消し線の無いブックは、書式と共有文字列に strike が無いことを確かめるだけ。.xls / .xlsb と読めないブックは空
-    param([string] $FilePath)
+    #     取り消し線の無いブックは、書式と共有文字列に strike が無いことを確かめるだけ。.xls / .xlsb と読めないブックは空。
+    #     Package: 開いてあるブック（Open-ZipPackage）。渡さなければ開いて閉じる
+    param([string] $FilePath, $Package)
     $result = @{}
     if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()) { return $result }
-    $pkg = $null
+    $pkg = $Package
     try {
-        $pkg = Open-ZipPackage $FilePath
+        if ($null -eq $pkg) { $pkg = Open-ZipPackage $FilePath }
         $book = Get-WorkbookSheetParts $pkg
         $styles = @{}   # 取り消し線のスタイル番号
         if (Test-PartText $pkg $book.StylesPart 'strike') {
@@ -4968,9 +4969,10 @@ function Get-StrikeCells {
                         if ($ref) { $col = Get-ColumnIndex $ref } else { $col++; $ref = (ConvertTo-ColumnName $col) + $row }
                         $type = $reader.GetAttribute('t')
                         $struck = $styles.Count -gt 0 -and [int]::TryParse([string]$reader.GetAttribute('s'), [ref]$id) -and $styles.ContainsKey($id)
-                        if ($struck) { $cells[$ref] = $true }
                     }
-                    elseif ($name -eq 'v' -and $type -eq 's' -and $runs.Count -gt 0 -and -not $reader.IsEmptyElement) {
+                    elseif ($name -eq 'v' -and -not $reader.IsEmptyElement) {
+                        if ($struck) { $cells[$ref] = $true }   # 文字の無いセルは含めない
+                        if ($type -ne 's' -or $runs.Count -eq 0) { continue }
                         [void]$reader.Read()
                         if ([int]::TryParse($reader.Value, [ref]$id) -and $runs.ContainsKey($id)) { $cells[$ref] = & $mark $runs[$id] $struck }
                     }
@@ -4979,6 +4981,7 @@ function Get-StrikeCells {
                         $doc.PreserveWhitespace = $true
                         $sub = $reader.ReadSubtree()
                         try { $doc.Load($sub) } finally { $sub.Dispose() }
+                        if ($struck) { $cells[$ref] = $true }
                         if (@(Get-XmlChildElements $doc.DocumentElement 'r').Count -gt 0) { $cells[$ref] = & $mark $doc.DocumentElement $struck }
                     }
                 }
@@ -4989,7 +4992,7 @@ function Get-StrikeCells {
         }
     }
     catch { Write-Verbose ('{0}: 取り消し線を読めませんでした: {1}' -f [System.IO.Path]::GetFileName($FilePath), $_.Exception.Message) }
-    finally { if ($pkg) { $pkg.Zip.Dispose() } }
+    finally { if ($pkg -and $null -eq $Package) { $pkg.Zip.Dispose() } }
     return $result
 }
 
@@ -5269,14 +5272,34 @@ function ConvertTo-SheetMarkdownLines {
     return $result
 }
 
+function Get-HiddenSheets {
+    #     非表示のシート（シート名 → $true）。.xls / .xlsb と読めないブックは空
+    param([string] $FilePath)
+    $result = @{}
+    if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()) { return $result }
+    $pkg = $null
+    try {
+        $pkg = Open-ZipPackage $FilePath
+        foreach ($s in (Get-WorkbookSheetParts $pkg).Doc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) {
+            if (@('hidden', 'veryHidden') -contains $s.GetAttribute('state')) { $result[$s.GetAttribute('name')] = $true }
+        }
+    }
+    catch { Write-Verbose ('{0}: シートの表示・非表示を読めませんでした: {1}' -f [System.IO.Path]::GetFileName($FilePath), $_.Exception.Message) }
+    finally { if ($pkg) { $pkg.Zip.Dispose() } }
+    return $result
+}
+
 function ConvertTo-BookMarkdown {
     #     Search-Excel の結果（1 ブック分）を Markdown の文字列にする（Title があれば「# Title」の見出しを付ける）。
-    #     Pictures はシート名 → 画像（ConvertTo-SheetMarkdownLines）
-    param([string] $Title, $Hits, [switch] $CellAddress, [hashtable] $Pictures)
+    #     Pictures はシート名 → 画像（ConvertTo-SheetMarkdownLines）。HiddenSheets（Get-HiddenSheets）のシートは、見出しに「（非表示のシート）」を付ける
+    param([string] $Title, $Hits, [switch] $CellAddress, [hashtable] $Pictures, [hashtable] $HiddenSheets)
     $lines = New-Object System.Collections.Generic.List[string]
     if ($Title) { $lines.Add('# ' + $Title); $lines.Add('') }
     $sheets = ConvertTo-SheetMarkdownLines $Hits -CellAddress:$CellAddress -Pictures $Pictures
-    foreach ($name in $sheets.Keys) { $lines.AddRange($sheets[$name]) }
+    foreach ($name in $sheets.Keys) {
+        if ($HiddenSheets -and $HiddenSheets.ContainsKey($name)) { $sheets[$name][0] += '（非表示のシート）' }
+        $lines.AddRange($sheets[$name])
+    }
     while ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') { $lines.RemoveAt($lines.Count - 1) }
     return (($lines -join "`n") + "`n")
 }

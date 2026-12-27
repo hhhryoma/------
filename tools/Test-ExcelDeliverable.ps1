@@ -673,6 +673,8 @@ function Test-Workbook {
         if ($checkSet['Link']) { $linkBook = [pscustomobject]@{ Path = $FilePath; Dir = (Get-LinkBase $pkg $FilePath); Places = (Get-BookPlaces $pkg $wbDoc) } }
 
         # ---- シートごとに読む
+        $strike = @{}
+        if ($checkSet['Comment']) { $strike = Get-StrikeCells $FilePath -Package $pkg }
         $needFacts = $checkSet['View'] -or $checkSet['Hidden'] -or $checkSet['Error'] -or $checkSet['Link'] -or $checkSet['Print']
         foreach ($s in $sheets) {
             if ($null -eq $s.Rel) { continue }
@@ -732,6 +734,11 @@ function Test-Workbook {
                         if ($text.Length -gt 40) { $text = $text.Substring(0, 40) + '…' }
                         Add-Issue '警告' '消し忘れ' 'コメント' "コメント（メモ）が残っています: $text" -Sheet $s.Name -Cell $c.GetAttribute('ref')
                     }
+                }
+                # 取り消し線だけで消した仕様は、ほかのツールが今の仕様として読む。場所はいちばん上のセル
+                if ($s.State -eq 'visible' -and $strike.ContainsKey($s.Name)) {
+                    $first = @($strike[$s.Name].Keys | Sort-Object { [int]($_ -replace '^[A-Z]+', '') }, { Get-ColumnIndex $_ })[0]
+                    Add-Issue '情報' '消し忘れ' '取り消し線' ("取り消し線の付いた文字が {0} セルにあります（消した仕様なら、セルや行ごと消してください。ほかのツールは、今の仕様として読みます）" -f $strike[$s.Name].Count) -Sheet $s.Name -Cell $first
                 }
             }
 
@@ -851,7 +858,7 @@ function Get-WordText {
 }
 
 function Test-WordDocument {
-    #     Word の提出前チェック: 変更履歴・コメント・隠し文字・蛍光ペン・残っている文言・社内のファイルへのリンク・テンプレートの場所・プロパティ・マクロ
+    #     Word の提出前チェック: 変更履歴・コメント・隠し文字・蛍光ペン・取り消し線・残っている文言・社内のファイルへのリンク・テンプレートの場所・プロパティ・マクロ
     param([string] $FilePath)
     $ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
     $pkg = Open-ZipPackage $FilePath
@@ -889,6 +896,10 @@ function Test-WordDocument {
             $marks = 0
             foreach ($p in $parts) { foreach ($h in $p.Doc.SelectNodes('//w:rPr/w:highlight', $nsm)) { if ($h.GetAttribute('val', $ns) -ne 'none') { $marks++ } } }
             if ($marks -gt 0) { Add-Issue '情報' '消し忘れ' '蛍光ペン' ("蛍光ペンの色が {0} か所に残っています（レビューの印なら消してください）" -f $marks) }
+            # 取り消し線だけで消した仕様
+            $marks = 0
+            foreach ($p in $parts) { foreach ($r in $p.Doc.SelectNodes('//w:r[w:rPr/w:strike or w:rPr/w:dstrike]', $nsm)) { if ((Test-StrikeElement $r.SelectSingleNode('w:rPr', $nsm)) -and (Get-WordText $r $nsm)) { $marks++ } } }
+            if ($marks -gt 0) { Add-Issue '情報' '消し忘れ' '取り消し線' ("取り消し線の付いた文字が {0} か所にあります（消した仕様なら、文字ごと消してください。ほかのツールは、今の仕様として読みます）" -f $marks) }
         }
 
         if ($checkSet['Hidden']) {
@@ -1699,7 +1710,7 @@ if ($Fix) {
 #     Word（.docx / .docm）は、Word を使わずに次の項目をチェックします（場所は「本文!段落 12」「本文!表 1 の 2 行目」のように示します）。
 #
 #       消し忘れ   変更履歴（挿入・削除・移動・書式の変更）と、変更履歴の記録がオンのまま（情報）、コメント、隠し文字、
-#                  TODO などの文言（本文・ヘッダー・フッター・脚注）、蛍光ペン（情報）
+#                  TODO などの文言（本文・ヘッダー・フッター・脚注）、蛍光ペン・取り消し線（情報）
 #       情報漏れ   作成者・最終更新者・会社名などのプロパティ、社内パスへのハイパーリンク（相対パスも）、テンプレートの場所（情報）
 #       壊れ       リンク切れ（リンク先のファイル・シート・しおりが無いリンク・目次・相互参照・貼り付けた画像や表）
 #       マクロ     VBA を含む文書（情報）
@@ -1716,7 +1727,7 @@ if ($Fix) {
 #     チェックするフォルダまたはファイル（複数指定可、ワイルドカード可）。
 #
 # .PARAMETER Check
-#     チェックする項目。View（体裁）/ Hidden（非表示・隠し文字）/ Comment（コメント・蛍光ペン）/ Revision（Word の変更履歴）/
+#     チェックする項目。View（体裁）/ Hidden（非表示・隠し文字）/ Comment（コメント・蛍光ペン・取り消し線）/ Revision（Word の変更履歴）/
 #     Word（残っている文言）/ Property（プロパティ）/ Link（外部リンク・リンク切れ・名前の定義・テンプレートの場所）/ Error（エラー値）/
 #     Macro（マクロ）/ Print（印刷）/ Version（表紙と改訂履歴の版数）/ Picture（画像）。既定はすべて。
 #
