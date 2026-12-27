@@ -135,6 +135,24 @@ Test-Case 'Test-DesignConsistency: -Exclude で確かめない参照を除き、
     Assert-Equal 4 @($issues | Where-Object Item -eq '参照先なし').Count
 }
 
+Test-Case 'Test-DesignConsistency: ファイル名や見出しがルールと合わず、表を確かめていないファイルを知らせる' {
+    # 見出しの違う設計書だけ: 「エラー 0 件」だけを出すと、食い違いが無いように見える
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '受注画面.xlsx') ([ordered]@{ '項目' = @(@('画面番号', '項目の名称'), @('S1', '受注番号')) })
+    $text = Get-HostText { $script:r = @(& $ConsistencyTool -Path $dir) }
+    Assert-Match $text '設計書の表が 1 つも見つからないため、食い違いを確かめていません'
+    Assert-Match $text '定義: なし'
+    Assert-Equal @('情報|未確認||') @(Get-ConsistencyKeys $r)
+    Assert-Match $r[0].Detail '表を確かめていないファイル（1 件）: 受注画面\.xlsx。.*「画面設計書」「テーブル定義書」.*「参照のルール（CSV）」'
+
+    # サンプルに混ざっているとき: 名前の違う設計書は、メッセージ ID などを読めても、表は確かめていない。ほかのファイルは出さない
+    $dir = Copy-Fixture (Join-Path $sampleDir '.')
+    Copy-Item -LiteralPath (Join-Path $dir 'DD02_画面設計書_SCR001_受注一覧.xlsx') -Destination (Join-Path $dir '画面仕様_SCR001.xlsx')
+    $text = Get-HostText { $script:r = @(& $ConsistencyTool -Path $dir) }
+    Assert-NotMatch $text '設計書の表が 1 つも見つからない'
+    Assert-Match @($r | Where-Object Item -eq '未確認')[0].Detail '表を確かめていないファイル（1 件）: 画面仕様_SCR001\.xlsx。'
+}
+
 Test-Case 'Test-DesignConsistency: 参照のルールを差し替えられる（区分の ID を最初の行にだけ書く表、重複を許す定義）' {
     Import-Module (Join-Path $script:ToolsDir 'ExcelTools.psm1') -Force -DisableNameChecking
     $dir = New-TestDir
@@ -204,7 +222,7 @@ Test-Case 'Test-DesignConsistency: 「コード定義 C001、C002」の 2 つ目
     New-SheetsBook (Join-Path $dir 'コード定義書.xlsx') ([ordered]@{ 'コード一覧' = @(@('コード区分ID', 'コード区分名', 'コード値', '表示名'), @('C001', '受注ステータス', '10', '受付'), @('C002', '支払方法', '1', '銀行振込'), @('C0001', '配送区分', '1', '通常')) })
     New-SheetsBook (Join-Path $dir '画面設計書_SCR001.xlsx') ([ordered]@{ '画面項目定義' = @(@('項目名', '備考'), @('状態・支払', 'コード定義 C001、C002'), @('配送', 'コード定義 C0001'), @('区分', 'コード定義 C0010')) })
     $issues = Invoke-Consistency @{ Path = $dir }
-    Assert-Equal 'エラー|参照先なし|画面設計書_SCR001.xlsx|画面項目定義!B4' ((Get-ConsistencyKeys $issues) -join ', ') 'C002・C0001 は未使用ではなく、C0010 は C001 ではない'
+    Assert-Equal 'エラー|参照先なし|画面設計書_SCR001.xlsx|画面項目定義!B4, 情報|未確認||' ((Get-ConsistencyKeys $issues) -join ', ') 'C002・C0001 は未使用ではなく、C0010 は C001 ではない。画面 ID と項目 ID の無い画面設計書は、表を確かめていない'
     Assert-Equal 'コード「C0010」が定義されていません' $issues[0].Detail
     $usages = Invoke-Consistency @{ Path = $dir; Where = 'C002' }
     Assert-Equal @('定義|コード一覧!A3', '参照|画面項目定義!B2') @($usages | ForEach-Object { '{0}|{1}' -f $_.Usage, $_.Location })
@@ -377,8 +395,8 @@ Test-Case 'Test-DesignConsistency: 一覧ごとのファイル（BD01_・DD01_�
     Copy-Item -LiteralPath (Join-Path $sampleDir 'DD01_画面一覧.xlsx') -Destination (Join-Path $upstream '画面一覧.xlsx')
     New-SheetsBook (Join-Path $upstream '一覧.xlsx') ([ordered]@{ 'テーブル一覧' = @(@('テーブルID', 'テーブル名'), @('T_ORDER', '受注'), @('T_ORDER_DETAIL', '受注明細'), @('M_CUSTOMER', '顧客'), @('M_PRODUCT', '商品マスタ')) })
     $issues = Invoke-Consistency @{ Path = @($detail, $upstream) }
-    Assert-Equal @('重複定義') @($issues | ForEach-Object { $_.Item } | Select-Object -Unique)
-    Assert-Match @($issues)[0].Detail '一覧のほかの行にも書かれています.*-BasicDesign で基本設計書を指定してください'
+    Assert-Equal @('重複定義', '未確認') @($issues | ForEach-Object { $_.Item } | Select-Object -Unique) '一覧.xlsx は、名前から種類が分からない'
+    Assert-Match @($issues | Where-Object Item -eq '重複定義')[0].Detail '一覧のほかの行にも書かれています.*-BasicDesign で基本設計書を指定してください'
     # -BasicDesign: 名前に「基本設計」の無いファイル（一覧.xlsx）も、基本設計書の一覧のルールで読む
     $issues = Invoke-Consistency @{ Path = $detail; BasicDesign = $upstream }
     Assert-Equal @('警告|基本設計との違い|一覧.xlsx|テーブル一覧!A4') (Get-ConsistencyKeys $issues)

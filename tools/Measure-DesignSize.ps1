@@ -242,9 +242,9 @@ if ($null -eq $totalDays) { $totalDays = 0 }
 # FP（NESMA）: データファンクションは自システムのテーブル（ILF）と、ほかのシステムが管理するテーブル（EIF、-ExternalTables）
 $ilf = @($results | Where-Object { $_.Kind -eq 'テーブル' -and -not $_.External }).Count
 $eif = @($results | Where-Object { $_.Kind -eq 'テーブル' -and $_.External }).Count
-$ei = ($results | Measure-Object EI -Sum).Sum
-$eq = ($results | Measure-Object EQ -Sum).Sum
-$eo = ($results | Measure-Object EO -Sum).Sum
+$ei = [int]($results | Measure-Object EI -Sum).Sum
+$eq = [int]($results | Measure-Object EQ -Sum).Sum
+$eo = [int]($results | Measure-Object EO -Sum).Sum
 $fpIndicative = 35 * $ilf + 15 * $eif
 $fpEstimated = 7 * $ilf + 5 * $eif + 4 * $ei + 5 * $eo + 4 * $eq
 
@@ -394,6 +394,12 @@ else { $results }
 
 Write-Host ''
 Write-Host ('{0} ファイルを数えました（係数表: {1}）' -f $books.Count, [System.IO.Path]::GetFileName($Coefficients))
+$counted = @{}
+foreach ($item in $items.Values) { $counted[$item.Path] = $true }
+$notCounted = @($books.Values | Where-Object { -not $counted.ContainsKey($_.Path) } | ForEach-Object { $_.File })
+if ($notCounted.Count -gt 0) {
+    Write-Host ('数えていないファイル（{0} 件。画面一覧などの、規模を数えない設計書も含みます）: {1}。数えたい設計書があれば、ファイルの名前に「画面設計書」「テーブル定義書」などを入れるか、-Rules（規模の数え方）を社内の名前と見出しに合わせてください' -f $notCounted.Count, (Join-FileName $notCounted)) -ForegroundColor Yellow
+}
 $table = $kindTotals | Format-Table @{ n = '種類'; e = { $_.Kind } }, @{ n = '難易度'; e = { $_.Level } }, @{ n = '数'; e = { $_.Count } }, @{ n = '規模'; e = { '{0:0.##}' -f $_.Size }; a = 'Right' }, @{ n = '工数（人日）'; e = { '{0:0.##}' -f $_.Days }; a = 'Right' } -AutoSize | Out-String
 Write-Host $table.TrimEnd()
 Write-Host ('合計 {0:0.##} 人日（{1:0.##} 人月、1 人月 = {2} 人日）' -f $totalDays, ($totalDays / $DaysPerMonth), $DaysPerMonth)

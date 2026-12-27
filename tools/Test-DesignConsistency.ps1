@@ -867,6 +867,18 @@ foreach ($k in $unchecked.Keys) {
     Add-Issue '情報' '未確認' ('{0}の定義が見つからないため、{0}の参照（{1} か所）は確かめていません' -f $k, $unchecked[$k]) $null $k
 }
 
+# ファイルの名前か見出しがルールと合わず、表を読んでいないファイル（黙っていると、食い違いが無いように見えるため）。
+# 「E0001」のような ID だけを、どのファイルからも探すルール（見出しが無く、ファイル名も決めていないか「～でない」だけのもの）で見つけた参照は数えない
+$handled = @{}
+foreach ($d in $defs) { $handled[$d.Place.Path] = $true }
+foreach ($ref in $refs) { if ($ref.Rule.Headers.Count -gt 0 -or ($ref.Rule.FileRx -and -not $ref.Rule.FileRx.ToString().StartsWith('^(?!'))) { $handled[$ref.Place.Path] = $true } }
+$unhandled = @($bookPaths | Where-Object { -not $handled.ContainsKey($_) } | ForEach-Object { $books[$_].File })
+if ($unhandled.Count -gt 0) {
+    $detail = 'ファイルの名前と見出しから設計書の種類が分からないため、表を確かめていないファイル（{0} 件）: {1}。設計書なら、名前に「画面設計書」「テーブル定義書」などを入れるか、-Rules（画面では「詳細な設定」の「参照のルール（CSV）」）を社内の名前と見出しに合わせてください' -f $unhandled.Count, (Join-FileName $unhandled)
+    Add-Issue '情報' '未確認' $detail $null ''
+    if ($handled.Count -eq 0) { Write-Warning ('設計書の表が 1 つも見つからないため、食い違いを確かめていません。' + $detail) }
+}
+
 # 組み合わせの違い: 「元」のある参照（画面の遷移先など）を、書かれている設計書どうしで比べる（基本設計書と詳細設計書も）
 foreach ($g in @($refGroups.Values | Where-Object { $_.Rule.From } | Group-InOrder Kind)) {
     $rs = @($g.Group)
