@@ -95,6 +95,7 @@ Test-Case 'Export-ActionItems: Markdown の表と、宿題の無い議事録' {
     @('打ち合わせメモ', '・特に問題なし') | Set-Content -LiteralPath (Join-Path $dir 'memo.txt') -Encoding UTF8
     $text = Get-HostText { $null = & $ActionItems (Join-Path $dir 'memo.txt') -OutCsv (Join-Path $dir 'empty.csv') }
     Assert-Match $text '宿題 0 件'
+    Assert-Match $text '見つからない議事録 1 件: memo\.txt。書いてあるときは、「宿題」「決定事項」の見出しの下に書くか'
     Assert-Equal 1 @(Get-Content -LiteralPath (Join-Path $dir 'empty.csv')).Count '見出しだけ'
 }
 
@@ -339,6 +340,20 @@ Test-Case 'Export-ActionItems: 担当を決めた・書き方を変えた宿題�
     Assert-Match $weekly '・今週: 起票 2 件・完了 3 件\n・未完了: 4 件・うち期限切れ 2 件'
     $weekly = Get-HostText { $null = & (Join-Path $script:ToolsDir 'New-WeeklyReport.ps1') -IssueList $csv -AsOf '2026-10-16' }
     Assert-Match $weekly '・未完了: 5 件・うち期限切れ 0 件'
+}
+
+Test-Case 'Export-ActionItems: 宿題・決定事項の書いてあるところが無い議事録だけを知らせる（「なし」と書いたものは知らせない）' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '1.xlsx') ([ordered]@{ '議事録' = @(@('やること', 'だれが', 'いつまで'), @('画面一覧を直す', '佐藤', '12/10')) })
+    New-SheetsBook (Join-Path $dir '2.xlsx') ([ordered]@{ '議事録' = @(@('内容', '担当', '期限'), @('桁数を確認する', '佐藤', '12/10')) })
+    @('■宿題', 'なし') | Set-Content -LiteralPath (Join-Path $dir '3.txt') -Encoding UTF8
+    @('日時: 2026/12/01', 'TODO: 議事録を送る') | Set-Content -LiteralPath (Join-Path $dir '4.txt') -Encoding UTF8
+    @('日時: 2026/12/01', '次回は 12/08。【決定】納期は 1/31 とする') | Set-Content -LiteralPath (Join-Path $dir '5.txt') -Encoding UTF8
+    $w = $null
+    $r = @(& $ActionItems $dir -WarningVariable w -WarningAction SilentlyContinue 6>$null)
+    Assert-Equal @('桁数を確認する', '議事録を送る', '納期は 1/31 とする') @($r | ForEach-Object { $_.Title })
+    Assert-Equal 1 @($w).Count
+    Assert-Match $w[0].Message '^宿題・決定事項の書いてあるところが見つからない議事録 1 件: 1\.xlsx。'
 }
 
 Test-Case 'Export-ActionItems: Get-Help でヘルプが表示される' {

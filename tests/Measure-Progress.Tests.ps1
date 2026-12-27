@@ -205,6 +205,21 @@ Test-Case 'Measure-Progress: 和暦の日付（令和8年10月5日・R8.10.12）
     Assert-Equal @('1.1|2026/10/05|2026/10/09|完了', '1.2|2026/10/12|2026/10/16|遅延') @($r | ForEach-Object { '{0}|{1:yyyy/MM/dd}|{2:yyyy/MM/dd}|{3}' -f $_.WbsNo, $_.PlanStart, $_.PlanEnd, $_.Status })
 }
 
+Test-Case 'Measure-Progress: 数えなかったタスクと、予定の開始と終了が逆のタスクの名前を知らせる' {
+    $wbs = Join-Path (New-TestDir) 'WBS.xlsx'
+    $rows = New-Object System.Collections.Generic.List[object]
+    $rows.Add(@('WBS', 'タスク名', '担当者', '予定開始日', '予定終了日', '進捗率'))
+    $rows.Add(@('1.1', '画面設計', '山田', '2026/10/09', '2026/10/05', '100%'))
+    foreach ($i in 2..7) { $rows.Add(@("1.$i", "作業$i", '佐藤', '未定', '', '')) }
+    New-SheetsBook $wbs ([ordered]@{ 'WBS' = $rows.ToArray() })
+    $w = $null
+    $r = @(& $ProgressTool -Path $wbs -AsOf '2026-10-14' -WarningVariable w -WarningAction SilentlyContinue 6>$null)
+    Assert-Equal @('1.1|2026/10/05|2026/10/09') @($r | ForEach-Object { '{0}|{1:yyyy/MM/dd}|{2:yyyy/MM/dd}' -f $_.WbsNo, $_.PlanStart, $_.PlanEnd })
+    Assert-Equal @(
+        '予定開始日・予定終了日が読めないタスク 6 件は数えていません（1.2 作業2・1.3 作業3・1.4 作業4・1.5 作業5・1.6 作業6 ほか 1 件）',
+        '予定終了日が予定開始日より前のタスク 1 件は、開始と終了を入れ替えて数えました（1.1 画面設計）。日付を確かめてください') @($w | ForEach-Object { $_.Message })
+}
+
 Test-Case 'Measure-Progress: 日付の読めるタスクが無ければ警告して終わり、New-WeeklyReport・Measure-Effort は WBS のタスクが無いものとして続ける' {
     $dir = New-TestDir
     $wbs = Join-Path $dir 'WBS.xlsx'
@@ -212,7 +227,7 @@ Test-Case 'Measure-Progress: 日付の読めるタスクが無ければ警告し
     $warnings = @()
     $r = @(& $ProgressTool -Path $wbs -AsOf '2026-10-14' -WarningVariable +warnings -WarningAction SilentlyContinue 6>$null)
     Assert-Equal 0 $r.Count
-    Assert-Match ($warnings -join ' ') '読めないタスク 2 件.*読めるタスクがありませんでした'
+    Assert-Match ($warnings -join ' ') '読めないタスク 2 件は数えていません（1\.1 画面設計・1\.2 テーブル設計）.*読めるタスクがありませんでした'
     $text = Get-HostText { & (Join-Path $script:ToolsDir 'New-WeeklyReport.ps1') -Wbs $wbs -AsOf '2026-10-14' 3>$null | Out-Null }
     Assert-Match $text '・WBS のタスクが読めませんでした'
     New-Item -ItemType Directory -Path (Join-Path $dir '工数') | Out-Null
