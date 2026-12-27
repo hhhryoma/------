@@ -1112,15 +1112,7 @@ function Read-BookFormat {
             elseif ($rel.Kind -eq 'styles') { $stylesPart = $rel.Target }
         }
         # 取り消し線だけを比べるときは、取り消し線のあるパーツだけを読む（書式を使っていないブックで遅くならないように）
-        $needed = {
-            param([string] $Part)
-            if ($CompareFormat) { return $true }
-            if (-not $Part) { return $false }
-            $entry = Get-PackageEntry -Package $pkg -PartName $Part
-            if ($null -eq $entry) { return $false }
-            $sr = New-Object System.IO.StreamReader($entry.Open())
-            try { return $sr.ReadToEnd().Contains('strike') } finally { $sr.Dispose() }
-        }
+        $needed = { param([string] $Part) $CompareFormat -or (Test-PartText $pkg $Part 'strike') }
         $styles = New-Object System.Collections.Generic.List[string]
         $sharedRuns = New-Object System.Collections.Generic.List[string]
         if (& $needed $stylesPart) { $styles = Read-StyleFormats -Package $pkg -PartName $stylesPart }

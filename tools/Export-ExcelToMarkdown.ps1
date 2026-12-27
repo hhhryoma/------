@@ -372,8 +372,17 @@ function Get-WordParagraphInfo {
         Level = $level; Indent = $indent
         Label = $label
         Toc = [bool]($style -and $style.Name -match '^toc( |$)')
-        Text = (Get-WordParagraphText $Paragraph $Nsm $Notes)
+        Text = (Get-WordLineText $Paragraph $Nsm $Notes)
     }
+}
+
+function Get-WordLineText {
+    #     段落の文字。取り消し線のある文書（$script:WordStrike）では、取り消し線の部分を ~~ で囲む
+    param($Paragraph, $Nsm, [hashtable] $Notes)
+    if (-not $script:WordStrike) { return (Get-WordParagraphText $Paragraph $Nsm $Notes) }
+    $text = Get-WordParagraphText $Paragraph $Nsm $Notes -MarkStrike
+    if (-not [string]::Equals($text, (Get-WordParagraphText $Paragraph $Nsm $Notes), [System.StringComparison]::Ordinal)) { $script:StrikeCount++ }
+    return $text
 }
 
 function ConvertTo-WordLine {
@@ -495,6 +504,7 @@ function ConvertTo-WordMarkdown {
     try {
         $parts = Get-WordParts $pkg
         $doc = $parts[0].Doc
+        $script:WordStrike = $doc.OuterXml.Contains('strike')
         $nsm = New-WordNamespaceManager $doc
         $styles = Read-WordStyles $pkg
         $numbering = Read-WordNumbering $pkg
@@ -541,7 +551,7 @@ function ConvertTo-WordMarkdown {
                 if ($p.Text -and -not $p.Toc) {
                     if ($inList -and -not $isList) { $lines.Add(''); $inList = $false }
                     $text = ConvertTo-WordLine $p.Text
-                    if ($null -ne $p.Level -or (-not $isList -and $text.StartsWith('■'))) {
+                    if ($null -ne $p.Level -or (-not $isList -and $text -match '^(~~)?■')) {
                         $marks = [math]::Min($depth + 1, 6)
                         if ($null -ne $p.Level) { $depth = [math]::Min([int]$p.Level + 2, 6); $marks = $depth }
                         $text = Join-WordLabel $p.Label $text.Replace('<br>', ' ')
@@ -628,6 +638,7 @@ if ($books.Count -gt 0) {
     }
 }
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+$script:StrikeCount = 0    # 取り消し線の付いた文字のあるセル・段落の数（~~ で囲む）
 $parts = New-Object System.Collections.Generic.List[string]   # -OutFile: ファイルごとの Markdown
 $titles = @{}                                                 # -OutFile: 見出し（ファイル名）の数。別のフォルダの同じ名前のファイルは、見出しをフルパスにして見分ける
 if ($OutFile) { foreach ($f in $todo) { $titles[$f.Relative] = 1 + [int]$titles[$f.Relative] } }
@@ -656,6 +667,7 @@ foreach ($f in $todo) {
     else {
         $bookHits = $byPath[$f.Info.FullName]
         if (-not $bookHits) { continue }   # 読めなかったファイル（Search-Excel が警告済み）
+        $script:StrikeCount += Add-StrikeMark $bookHits $f.Info.FullName
         $md = ConvertTo-BookMarkdown $title $bookHits -CellAddress:$CellAddress -Pictures (Get-BookPictures $f.Info.FullName $assets)
     }
     Remove-OldAssets $assets
@@ -679,6 +691,7 @@ foreach ($f in $todo) {
 if ($OutFile) {
     if ($converted -eq 0) { Write-Warning "まとめる Excel・Word がないため、ファイルを作っていません: $OutFile"; return }
     $body = $parts -join "`n"
+    if ($script:StrikeCount -gt 0) { $body = "（~~ で囲んだ文字には、元のファイルで取り消し線が付いています）`n`n" + $body }
     # 確認の番号: 中身から決める（同じ中身なら同じ番号）。AI に聞くと、最後まで読んだかが分かる
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try { $hash = $sha.ComputeHash($utf8.GetBytes($body)) } finally { $sha.Dispose() }
@@ -696,6 +709,7 @@ if ($OutDir) {
     Write-Host ''
     Write-Host ('{0} ファイルを Markdown にしました（元のファイルより新しい .md があり変換しなかったもの {1} ファイル）: {2}' -f $converted, $skipped, $OutDir)
 }
+if ($script:StrikeCount -gt 0 -and ($OutDir -or $OutFile)) { Write-Host ('取り消し線の付いた文字が {0} か所あります。消した仕様と分かるように、~~ で囲みました（~~旧コード~~）' -f $script:StrikeCount) }
 
 # .SYNOPSIS
 #     Excel と Word（設計書など）を Markdown のテキストにします（Excel・Word 不要）。Git での差分の表示や、AI への入力、全文検索に使えます。
@@ -710,6 +724,7 @@ if ($OutDir) {
 #       箇条書き   それ以外の行（1 行を「値 | 値 | …」の 1 行に）
 #       図形・画像・コメント  シートの最後にまとめる。画像は名前・代替テキストと、大きさ・中身の目印（差し替えると変わる）
 #
+#     取り消し線の付いた文字は、~~ で囲みます（~~旧コード~~。Word も。図形・コメントの文字は囲みません）。
 #     結合したセルは 1 つの値に、セル内の改行は <br> にします。既定ではセル番地を書かないので、行を挿入しても
 #     差分はその行だけになります（-CellAddress で行番号・セル番地を付けられます）。
 #
