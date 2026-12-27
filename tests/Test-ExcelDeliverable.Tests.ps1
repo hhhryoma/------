@@ -254,7 +254,7 @@ function New-DeliverableDocx {
     if (-not $Clean) {
         $body += '<w:p><w:ins w:id="1" w:author="山田"><w:r><w:t>追加した文</w:t></w:r></w:ins><w:del w:id="2" w:author="山田"><w:r><w:delText>消した文</w:delText></w:r></w:del></w:p>' +
             '<w:p><w:r><w:t>検索条件は TODO で決める</w:t></w:r></w:p>' +
-            '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>社内メモ</w:t></w:r><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>要確認</w:t></w:r></w:p>' +
+            '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>社内メモ</w:t></w:r><w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>要確認</w:t></w:r><w:r><w:rPr><w:strike/></w:rPr><w:t>旧仕様</w:t></w:r><w:r><w:rPr><w:strike w:val="0"/></w:rPr><w:t>今の仕様</w:t></w:r></w:p>' +
             '<w:p><w:hyperlink r:id="rId9"><w:r><w:t>共有フォルダ</w:t></w:r></w:hyperlink></w:p>'
         $parts['word/comments.xml'] = '<?xml version="1.0" encoding="UTF-8"?><w:comments ' + $w + '><w:comment w:id="0" w:author="佐藤"><w:p><w:r><w:t>ここは仮です</w:t></w:r></w:p></w:comment></w:comments>'
         $parts['word/settings.xml'] = '<?xml version="1.0" encoding="UTF-8"?><w:settings ' + $w + '><w:trackRevisions/></w:settings>'
@@ -277,6 +277,29 @@ function New-DeliverableDocx {
     finally { $fs.Dispose() }
 }
 
+Test-Case 'Test-ExcelDeliverable: 取り消し線の付いた文字を、シートごとに 1 件で知らせる（空のセル・非表示のシート・取り消し線を外した書式は数えない）' {
+    $path = Join-Path (New-TestDir) '項目.xlsx'
+    $rows = @(@('No', '項目名'), @('1', '受注番号'), @('2', '旧コード'))
+    New-SheetsBook $path ([ordered]@{ '項目' = $rows; '旧版' = $rows; '今' = $rows })
+    $styles = Read-ZipEntryText $path 'xl/styles.xml'
+    $font = [regex]::Matches([regex]::Match($styles, '(?s)<fonts.*?</fonts>').Value, '<font>|<font ').Count
+    $xf = [regex]::Matches([regex]::Match($styles, '(?s)<cellXfs.*?</cellXfs>').Value, '<xf ').Count
+    $styles = $styles -replace '</fonts>', '<font><strike/><sz val="11"/></font><font><strike val="0"/><sz val="11"/></font></fonts>' -replace '(<fonts[^>]*?) count="\d+"', '$1' -replace '(<cellXfs[^>]*?) count="\d+"', '$1'
+    $styles = $styles -replace '</cellXfs>', ('<xf numFmtId="0" fontId="{0}" fillId="0" borderId="0" applyFont="1"/><xf numFmtId="0" fontId="{1}" fillId="0" borderId="0" applyFont="1"/></cellXfs>' -f $font, ($font + 1))
+    $parts = @{ 'xl/styles.xml' = $styles; 'xl/workbook.xml' = ((Read-ZipEntryText $path 'xl/workbook.xml') -replace '(<sheet name="旧版")', '$1 state="hidden"') }
+    foreach ($n in 1..3) {
+        $id = $xf
+        if ($n -eq 3) { $id = $xf + 1 }
+        $xml = Read-ZipEntryText $path "xl/worksheets/sheet$n.xml"
+        foreach ($ref in 'A3', 'B3') { $xml = [regex]::Replace($xml, ('<c r="{0}"( s="\d+")?' -f $ref), ('<c r="{0}" s="{1}"' -f $ref, $id)) }
+        $parts["xl/worksheets/sheet$n.xml"] = $xml -replace '(<row r="3"[^>]*>.*?)</row>', ('$1<c r="C3" s="{0}"/></row>' -f $id)
+    }
+    Set-TestZipParts $path $parts
+    $issues = Invoke-Check @{ Path = $path; Check = @('Comment') }
+    Assert-Equal @('情報|取り消し線|項目!A3') (Get-IssueKeys $issues)
+    Assert-Match $issues[0].Detail '^取り消し線の付いた文字が 2 セルにあります'
+}
+
 Test-Case 'Test-ExcelDeliverable: Word の変更履歴・コメント・隠し文字・蛍光ペン・TODO・社内パスへのリンク・テンプレートの場所・作成者を見つける' {
     $dir = New-TestDir
     New-DeliverableDocx (Join-Path $dir '画面仕様書.docx')
@@ -292,10 +315,12 @@ Test-Case 'Test-ExcelDeliverable: Word の変更履歴・コメント・隠し�
         '警告|残っている文言|本文!段落 4',
         '警告|隠し文字|本文',
         '情報|テンプレートの場所|',
+        '情報|取り消し線|',
         '情報|変更履歴|',
         '情報|リンク切れ|',
         '情報|蛍光ペン|') | Sort-Object) (Get-IssueKeys $issues) '問題なしの文書は指摘なし'
     Assert-Match (@($issues | Where-Object Item -eq 'リンク切れ')[0].Detail) 'この PC から開けない場所へのリンクが 1 個あり.*\\\\fs01\\share' '今は無いサーバーへのリンクは、切れているとは言い切らない'
+    Assert-Match (@($issues | Where-Object Item -eq '取り消し線')[0].Detail) '取り消し線の付いた文字が 1 か所' '取り消し線を外した文字（val="0"）は数えない'
     Assert-True (@($issues | Where-Object { $_.Detail -match '変更履歴が残っています（挿入 1・削除 1）' }).Count -eq 1) '変更履歴の数'
     Assert-True (@($issues | Where-Object { $_.Detail -match 'コメントが残っています（佐藤）: ここは仮です' }).Count -eq 1) 'コメントの作成者と文'
     Assert-True (@($issues | Where-Object { $_.Detail -match '隠し文字が 1 か所あります: 社内メモ' }).Count -eq 1) '隠し文字'

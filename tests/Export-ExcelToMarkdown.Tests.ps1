@@ -26,7 +26,8 @@ Test-Case 'Export-ExcelToMarkdown: -CellAddress で行番号・セル番地を�
     Assert-Match $md '(?m)^\| 4 \|  \| 複数行<br>の文字列 TODO \|'
     Assert-Match $md '(?m)^- テキスト ボックス 1（G3 付近）: 注意：TODO 図形内<br>2行目$'
     Assert-Match $md '(?m)^- A2: 要確認：住所が古い$'
-    Assert-Match $md '(?m)^## 作業用\n\n- A1: 隠しTODO$'
+    Assert-Match $md '(?m)^## 作業用（非表示のシート）\n\n- A1: 隠しTODO$'
+    Assert-Match $md '(?m)^## 顧客一覧$'
 }
 
 Test-Case 'Export-ExcelToMarkdown: -OutDir にフォルダ構成のまま保存し、変わっていない Excel は変換しない' {
@@ -295,6 +296,46 @@ Test-Case 'Export-ExcelToMarkdown: フォルダの Excel と Word を一緒に�
 
     $text = (& (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding(`$false); & '$MarkdownTool' -TextConv '$(Join-Path $src '概要.docx')'") | Select-Object -First 1
     Assert-Match $text '^## ' '-TextConv はファイル名の見出しを付けない'
+}
+
+Test-Case 'Export-ExcelToMarkdown: 取り消し線の付いた文字を ~~ で囲む（Excel のセル全体・一部と、Word）' {
+    $dir = New-TestDir
+    $path = Join-Path $dir '項目.xlsx'
+    New-SheetsBook $path ([ordered]@{ '項目' = @(@('No', '項目名', '型', '備考'), @('1', '受注番号', '文字', ''), @('2', '旧コード', '文字', ''), @('3', '数量', '数値', '')) })
+    $styles = Read-ZipEntryText $path 'xl/styles.xml'
+    $font = [regex]::Matches([regex]::Match($styles, '(?s)<fonts.*?</fonts>').Value, '<font>|<font ').Count
+    $xf = [regex]::Matches([regex]::Match($styles, '(?s)<cellXfs.*?</cellXfs>').Value, '<xf ').Count
+    $styles = $styles -replace '</fonts>', '<font><strike/><sz val="11"/></font><font><strike val="0"/><sz val="11"/></font></fonts>' -replace '(<fonts[^>]*?) count="\d+"', '$1' -replace '(<cellXfs[^>]*?) count="\d+"', '$1'
+    $styles = $styles -replace '</cellXfs>', ('<xf numFmtId="0" fontId="{0}" fillId="0" borderId="0" applyFont="1"/><xf numFmtId="0" fontId="{1}" fillId="0" borderId="0" applyFont="1"/></cellXfs>' -f $font, ($font + 1))
+    $xml = Read-ZipEntryText $path 'xl/worksheets/sheet1.xml'
+    foreach ($ref in 'A3', 'B3', 'C3') { $xml = [regex]::Replace($xml, ('<c r="{0}"( s="\d+")?' -f $ref), ('<c r="{0}" s="{1}"' -f $ref, $xf)) }
+    $xml = [regex]::Replace($xml, '<c r="C4"( s="\d+")?', ('<c r="C4" s="{0}"' -f ($xf + 1)))   # 取り消し線を外した書式（val="0"）
+    $rich = '<is><r><rPr><strike/></rPr><t xml:space="preserve">5桁 </t></r><r><rPr><b/></rPr><t>10桁</t></r></is>'
+    $xml = $xml -replace '</sheetData>', ('<row r="6"><c r="A6" t="inlineStr">{0}</c></row><row r="7"><c r="A7" s="{1}" t="inlineStr"><is><t>一行目&#10;二行目</t></is></c></row><row r="8"><c r="A8" s="{1}" t="inlineStr"><is><r><t>消した</t></r><r><rPr><b/></rPr><t>残す</t></r></is></c></row></sheetData>' -f $rich, $xf)
+    Set-TestZipParts $path @{ 'xl/styles.xml' = $styles; 'xl/worksheets/sheet1.xml' = $xml }
+    $expected = @('# 項目.xlsx', '', '## 項目', '', '| No | 項目名 | 型 | 備考 |', '| --- | --- | --- | --- |', '| 1 | 受注番号 | 文字 |  |', '| ~~2~~ | ~~旧コード~~ | ~~文字~~ |  |', '| 3 | 数量 | 数値 |  |', '',
+        '- ~~5桁~~ 10桁', '- ~~一行目<br>二行目~~', '- ~~消した~~残す') -join "`n"
+    Assert-Equal $expected (Invoke-Markdown @{ Path = $path }).TrimEnd()
+
+    $doc = Join-Path $dir '手順.docx'
+    New-WordDoc $doc @('受注は電話で受け付ける', '■ 旧の手順', 'ふつうの文')
+    $xml = Read-ZipEntryText $doc 'word/document.xml'
+    $run = '<w:r><w:rPr>{0}</w:rPr><w:t xml:space="preserve">{1}</w:t></w:r>'
+    $xml = [regex]::Replace($xml, '<w:r>(?:(?!</w:r>).)*受注は電話で受け付ける.*?</w:r>', ('<w:r><w:t>受注は</w:t></w:r>' + ($run -f '<w:strike/>', '電話') + ($run -f '<w:dstrike w:val="true"/>', 'と FAX ') + ($run -f '<w:strike w:val="0"/>', 'で受け付ける')))
+    $xml = [regex]::Replace($xml, '<w:r>(?:(?!</w:r>).)*■ 旧の手順.*?</w:r>', ($run -f '<w:strike/>', '■ 旧の手順'))
+    Set-TestZipParts $doc @{ 'word/document.xml' = $xml }
+    $md = Invoke-Markdown @{ Path = $doc }
+    Assert-Match $md '(?m)^受注は~~電話と FAX~~ で受け付ける$'
+    Assert-Match $md '(?m)^#+ ~~■ 旧の手順~~$' '小見出しのまま'
+    Assert-Match $md '(?m)^ふつうの文$'
+
+    $out = Join-Path (New-TestDir) 'まとめ.txt'
+    $text = Get-HostText { & $MarkdownTool -Path $dir -OutFile $out }
+    Assert-Match $text '取り消し線の付いた文字が 8 か所あります'
+    Assert-Match ([System.IO.File]::ReadAllText($out)) '^（~~ で囲んだ文字には、元のファイルで取り消し線が付いています）\r\n\r\n# '
+    $text = Get-HostText { & $MarkdownTool -Path $scr001 -OutFile $out }
+    Assert-NotMatch $text '取り消し線'
+    Assert-Match ([System.IO.File]::ReadAllText($out)) '^# DD02'
 }
 
 Test-Case 'Export-ExcelToMarkdown: Get-Help でヘルプが表示される' {

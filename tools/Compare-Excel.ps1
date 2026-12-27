@@ -130,7 +130,8 @@ function Read-Book {
         }
     }
 
-    if ($CompareFormat) {
+    # 書式。-CompareFormat を付けないときも、取り消し線（消した仕様の印）だけは比べる
+    if ($CompareFormat -or @('.xlsx', '.xlsm') -contains [System.IO.Path]::GetExtension($FilePath)) {
         $formats = $null
         try { $formats = Read-BookFormat $FilePath }
         catch { Write-Warning ("{0}: 書式を読めませんでした: {1}" -f [System.IO.Path]::GetFileName($FilePath), $_.Exception.Message) }
@@ -830,11 +831,12 @@ function Get-WrappedLines {
     return $lines
 }
 
-# ---------------------------------------------------------------- 書式の読み取り（-CompareFormat）
+# ---------------------------------------------------------------- 書式の読み取り（-CompareFormat。付けないときは取り消し線だけ）
 
 
 $script:FormatSep = [string][char]0x1F
 $script:FormatOrder = @('太字', '斜体', '下線', '取り消し線', '文字色', '塗りつぶし', '部分書式')
+if (-not $CompareFormat) { $script:FormatOrder = @('取り消し線', '部分書式') }   # 比べる書式。部分書式も、取り消し線の部分だけ（Format-FontText）
 # 色の名前（Get-ColorText）と塗りつぶし（Get-FillText）は ExcelTools.psm1
 
 function Set-FontAttribute {
@@ -882,10 +884,10 @@ function Format-FontText {
     param([hashtable] $Format)
     $parts = @()
     foreach ($k in @('太字', '斜体', '下線', '取り消し線')) {
-        if (-not $Format.ContainsKey($k)) { continue }
+        if (-not $Format.ContainsKey($k) -or $script:FormatOrder -notcontains $k) { continue }
         if ($k -eq '下線' -and $Format[$k] -eq '二重') { $parts += '二重下線' } else { $parts += $k }
     }
-    if ($Format.ContainsKey('文字色')) { $parts += $Format['文字色'] }
+    if ($Format.ContainsKey('文字色') -and $script:FormatOrder -contains '文字色') { $parts += $Format['文字色'] }
     return ($parts -join '・')
 }
 
@@ -1109,13 +1111,19 @@ function Read-BookFormat {
             if ($rel.Kind -eq 'sharedStrings') { $sstPart = $rel.Target }
             elseif ($rel.Kind -eq 'styles') { $stylesPart = $rel.Target }
         }
-        $styles = Read-StyleFormats -Package $pkg -PartName $stylesPart
-        $sharedRuns = Read-SharedRunFormats -Package $pkg -PartName $sstPart
+        # 取り消し線だけを比べるときは、取り消し線のあるパーツだけを読む（書式を使っていないブックで遅くならないように）
+        $needed = { param([string] $Part) $CompareFormat -or (Test-PartText $pkg $Part 'strike') }
+        $styles = New-Object System.Collections.Generic.List[string]
+        $sharedRuns = New-Object System.Collections.Generic.List[string]
+        if (& $needed $stylesPart) { $styles = Read-StyleFormats -Package $pkg -PartName $stylesPart }
+        if (& $needed $sstPart) { $sharedRuns = Read-SharedRunFormats -Package $pkg -PartName $sstPart }
+        $used = $CompareFormat -or @($styles | Where-Object { $_ }).Count -gt 0 -or @($sharedRuns | Where-Object { $_ }).Count -gt 0
 
         $result = @{}
         foreach ($sheet in $wbDoc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) {
             $rel = $relById[(Get-RelationshipIdAttribute $sheet)]
             if ($null -eq $rel -or ($rel.Kind -ne 'worksheet' -and $rel.Kind -notmatch 'macrosheet')) { continue }
+            if (-not $used -and -not (& $needed $rel.Target)) { continue }
             $result[$sheet.GetAttribute('name')] = Read-SheetFormats -Package $pkg -PartName $rel.Target -Styles $styles -SharedRuns $sharedRuns
         }
         return $result
@@ -2264,7 +2272,7 @@ function Compare-Sheet {
         $script:HtmlAlign[$Sheet] = [pscustomobject]@{ Rows = $rowPairs; Cols = $colPairs }
     }
 
-    if ($CompareFormat) { Compare-SheetFormat -Sheet $Sheet -Pairs $pairs -OldSheet $OldSheet -NewSheet $NewSheet -OldView $oldView -NewView $newView -ColumnMap $cm -ToNew $toNew }
+    if ($OldSheet.Formats.Count + $NewSheet.Formats.Count -gt 0) { Compare-SheetFormat -Sheet $Sheet -Pairs $pairs -OldSheet $OldSheet -NewSheet $NewSheet -OldView $oldView -NewView $newView -ColumnMap $cm -ToNew $toNew }
 
     # ---- コメント: 旧の位置を行・列の対応で新の位置に読み替えて比べる。削除した行・列のコメントは削除とする。
     #      対応の付いた行のコメントから順に読み替え、読み替えた位置が重なったもの（対応の無い行のコメント）は、上書きせずに削除とする
@@ -2524,7 +2532,7 @@ function Compare-SheetDrawing {
 }
 
 function Compare-SheetFormat {
-    #     対応付けた行・列のセルの書式を比べる（-CompareFormat）。
+    #     対応付けた行・列のセルの書式を比べる（-CompareFormat。付けないときは取り消し線だけ）。
     #     同じ変更が隣り合うセルは、範囲（A5:F5 など）にまとめて 1 件にする
     param([string] $Sheet, $Pairs, $OldSheet, $NewSheet, $OldView, $NewView, $ColumnMap, [hashtable] $ToNew)
 
@@ -2547,8 +2555,18 @@ function Compare-SheetFormat {
                 elseif ($ColumnMap.NewToOld.ContainsKey($c)) { $cols[$ColumnMap.NewToOld[$c]] = $c }
             }
         }
+        # 取り消し線だけを比べるときは、行の中の文字のあるセルの範囲だけを見る（空のセルの取り消し線は見えないため。間の空のセルは、範囲を分けないように残す）
+        $texts = @()
+        if (-not $CompareFormat) {
+            $oldCells = $OldView.Rows[$oldRow]; $newCells = $NewView.Rows[$newRow]
+            $texts = @(foreach ($oc in $cols.Keys) {
+                    if (($oldCells -and ($oldCells.V[$oc] -or $oldCells.F[$oc])) -or ($newCells -and ($newCells.V[$cols[$oc]] -or $newCells.F[$cols[$oc]]))) { Get-ColumnIndex $cols[$oc] }
+                }) | Sort-Object
+            if ($texts.Count -eq 0) { continue }
+        }
         foreach ($oc in $cols.Keys) {
             $nc = $cols[$oc]
+            if (-not $CompareFormat) { $i = Get-ColumnIndex $nc; if ($i -lt $texts[0] -or $i -gt $texts[$texts.Count - 1]) { continue } }
             $ok = ''; $nk = ''
             if ($of -and $of.ContainsKey($oc)) { $ok = $of[$oc] }
             if ($nf -and $nf.ContainsKey($nc)) { $nk = $nf[$nc] }
@@ -5174,6 +5192,7 @@ if ($OutHistory) {
 #     移動と同時に No などの番号を振り直した行や、セルを 1 つ変えた行も、項目名などその列に 1 回しか出てこない語が同じなら「移動」とします（変えたセルは「変更」）。
 #     行の挿入・削除・移動で No などの連番が振り直された場合は、番号のセルの変更を「連番の振り直し」1 件にまとめます。
 #     長い文字列の変更は、変わった部分だけを「…受注を[-登録-]{+更新+}する…」の形で示します。
+#     取り消し線（消した仕様の印）の違いは、いつも比べます（.xlsx / .xlsm のみ）。
 #     -CompareFormat を付けると、文字の書式（太字・斜体・下線・取り消し線・文字色）と塗りつぶし、文字列の一部だけの書式も比べます。
 #     全角・半角などの表記だけの変更と、版数・更新日・改訂履歴の変更には分類（表記・版情報）を付け、-Ignore で外せます。
 #

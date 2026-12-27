@@ -147,6 +147,16 @@ function New-PartXmlReader {
     return [System.Xml.XmlReader]::Create($entry.Open(), $script:XmlSettings)
 }
 
+function Test-PartText {
+    #     パーツの XML に Text（要素の名前など）があるか。パーツが無ければ $false
+    param($Package, [string] $PartName, [string] $Text)
+    if (-not $PartName) { return $false }
+    $entry = Get-PackageEntry -Package $Package -PartName $PartName
+    if ($null -eq $entry) { return $false }
+    $sr = New-Object System.IO.StreamReader($entry.Open())
+    try { return $sr.ReadToEnd().Contains($Text) } finally { $sr.Dispose() }
+}
+
 function Read-PartXml {
     #     KeepSpace: 空白だけの要素（図形の文字の <a:t> </a:t> など）の空白も残す。付けないと空の要素になる
     param($Package, [string] $PartName, [switch] $KeepSpace)
@@ -4861,6 +4871,148 @@ function Get-ValidationRange {
     return $sqref.Trim()
 }
 
+# ---------------------------------------------------------------- 取り消し線（Export-ExcelToMarkdown・Test-ExcelDeliverable）
+
+
+function Join-StrikeText {
+    #     文字のかたまり（Text・Strike）をつなぐ。取り消し線の部分は ~~ で囲む（前後の空白と改行は外に出す）
+    param($Segments)
+    $sb = New-Object System.Text.StringBuilder
+    $i = 0
+    while ($i -lt $Segments.Count) {
+        $strike = $Segments[$i].Strike
+        $part = New-Object System.Text.StringBuilder
+        while ($i -lt $Segments.Count -and $Segments[$i].Strike -eq $strike) { [void]$part.Append($Segments[$i].Text); $i++ }
+        $text = $part.ToString()
+        if ($strike) { $text = [regex]::Replace($text, '(?s)^(\s*)(\S.*?)(\s*)$', '$1~~$2~~$3') }
+        [void]$sb.Append($text)
+    }
+    return $sb.ToString()
+}
+
+function Test-StrikeElement {
+    #     書式の要素（Excel の font・rPr、Word の rPr）に取り消し線があるか（二重取り消し線も）
+    param($Properties)
+    if ($null -eq $Properties) { return $false }
+    foreach ($n in $Properties.ChildNodes) {
+        if ($n.LocalName -ne 'strike' -and $n.LocalName -ne 'dstrike') { continue }
+        $val = @($n.Attributes | Where-Object { $_.LocalName -eq 'val' } | ForEach-Object { $_.Value })
+        if ($val.Count -eq 0 -or $val[0] -notin @('0', 'false', 'off')) { return $true }
+    }
+    return $false
+}
+
+function Get-StrikeCells {
+    #     取り消し線の付いた文字のあるセル。戻り値: シート名 → (セル番地 → 取り消し線の部分を ~~ で囲んだ文字。セル全体なら $true)。
+    #     取り消し線の無いブックは、書式と共有文字列に strike が無いことを確かめるだけ。.xls / .xlsb と読めないブックは空。
+    #     Package: 開いてあるブック（Open-ZipPackage）。渡さなければ開いて閉じる
+    param([string] $FilePath, $Package)
+    $result = @{}
+    if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()) { return $result }
+    $pkg = $Package
+    try {
+        if ($null -eq $pkg) { $pkg = Open-ZipPackage $FilePath }
+        $book = Get-WorkbookSheetParts $pkg
+        $styles = @{}   # 取り消し線のスタイル番号
+        if (Test-PartText $pkg $book.StylesPart 'strike') {
+            $doc = Read-PartXml $pkg $book.StylesPart
+            $fonts = @(foreach ($f in $doc.SelectNodes("//*[local-name()='fonts']/*[local-name()='font']")) { Test-StrikeElement $f })
+            $n = 0; $id = 0
+            foreach ($xf in $doc.SelectNodes("//*[local-name()='cellXfs']/*[local-name()='xf']")) {
+                if ([int]::TryParse($xf.GetAttribute('fontId'), [ref]$id) -and $id -lt $fonts.Count -and $fonts[$id]) { $styles[$n] = $true }
+                $n++
+            }
+        }
+        $runs = @{}     # 文字ごとに書式を分けた共有文字列（番号 → 要素）
+        $sst = @($book.Rels | Where-Object { $_.Kind -eq 'sharedStrings' } | ForEach-Object { $_.Target })
+        $shared = $sst.Count -gt 0 -and (Test-PartText $pkg $sst[0] 'strike')
+        if ($shared -or ($styles.Count -gt 0 -and $sst.Count -gt 0)) {
+            $n = 0
+            foreach ($si in (Read-PartXml $pkg $sst[0] -KeepSpace).DocumentElement.ChildNodes) {
+                if ($si.LocalName -ne 'si') { continue }
+                if (@(Get-XmlChildElements $si 'r').Count -gt 0) { $runs[$n] = $si }
+                $n++
+            }
+        }
+        # 部分ごとの書式の無い文字は $null。部分の書式（rPr）が無いところは、セルの書式になる
+        $mark = {
+            param($Node, [bool] $CellStrike)
+            $segments = @(foreach ($r in (Get-XmlChildElements $Node 'r')) {
+                    $props = @(Get-XmlChildElements $r 'rPr')
+                    $strike = $CellStrike
+                    if ($props.Count -gt 0) { $strike = Test-StrikeElement $props[0] }
+                    [pscustomobject]@{ Text = (@(Get-XmlChildElements $r 't' | ForEach-Object { $_.InnerText }) -join ''); Strike = $strike }
+                })
+            if (@($segments | Where-Object { $_.Strike }).Count -eq 0) { return '' }
+            return (Join-StrikeText $segments)
+        }
+        foreach ($sheet in $book.Sheets.Keys) {
+            $part = $book.Sheets[$sheet]
+            if ($styles.Count -eq 0 -and -not $shared -and -not (Test-PartText $pkg $part 'strike')) { continue }
+            $reader = New-PartXmlReader -Package $pkg -PartName $part
+            if ($null -eq $reader) { continue }
+            $cells = @{}
+            try {
+                $row = 0; $col = 0; $id = 0
+                $ref = ''; $type = ''; $struck = $false
+                while ($reader.Read()) {
+                    if ($reader.NodeType -ne [System.Xml.XmlNodeType]::Element) { continue }
+                    $name = $reader.LocalName
+                    if ($name -eq 'row') {
+                        $r = $reader.GetAttribute('r')
+                        if ($r) { $row = [int]$r } else { $row++ }
+                        $col = 0
+                    }
+                    elseif ($name -eq 'c') {
+                        # r 属性を省略するツールで作られたファイル向けに位置を数える
+                        $ref = $reader.GetAttribute('r')
+                        if ($ref) { $col = Get-ColumnIndex $ref } else { $col++; $ref = (ConvertTo-ColumnName $col) + $row }
+                        $type = $reader.GetAttribute('t')
+                        $struck = $styles.Count -gt 0 -and [int]::TryParse([string]$reader.GetAttribute('s'), [ref]$id) -and $styles.ContainsKey($id)
+                    }
+                    elseif ($name -eq 'v' -and -not $reader.IsEmptyElement) {
+                        if ($struck) { $cells[$ref] = $true }   # 文字の無いセルは含めない
+                        if ($type -ne 's' -or $runs.Count -eq 0) { continue }
+                        [void]$reader.Read()
+                        if ([int]::TryParse($reader.Value, [ref]$id) -and $runs.ContainsKey($id)) { $cells[$ref] = & $mark $runs[$id] $struck }
+                    }
+                    elseif ($name -eq 'is' -and -not $reader.IsEmptyElement) {
+                        $doc = [System.Xml.XmlDocument]::new()
+                        $doc.PreserveWhitespace = $true
+                        $sub = $reader.ReadSubtree()
+                        try { $doc.Load($sub) } finally { $sub.Dispose() }
+                        if ($struck) { $cells[$ref] = $true }
+                        if (@(Get-XmlChildElements $doc.DocumentElement 'r').Count -gt 0) { $cells[$ref] = & $mark $doc.DocumentElement $struck }
+                    }
+                }
+            }
+            finally { $reader.Dispose() }
+            foreach ($k in @($cells.Keys)) { if (-not $cells[$k]) { $cells.Remove($k) } }
+            if ($cells.Count -gt 0) { $result[$sheet] = $cells }
+        }
+    }
+    catch { Write-Verbose ('{0}: 取り消し線を読めませんでした: {1}' -f [System.IO.Path]::GetFileName($FilePath), $_.Exception.Message) }
+    finally { if ($pkg -and $null -eq $Package) { $pkg.Zip.Dispose() } }
+    return $result
+}
+
+function Add-StrikeMark {
+    #     Search-Excel の結果（1 ブック分）のうち、取り消し線の付いた値に Mark（取り消し線の部分を ~~ で囲んだ文字）を付ける。戻り値: 付けた数
+    param($Hits, [string] $FilePath)
+    $strike = Get-StrikeCells $FilePath
+    $count = 0
+    if ($strike.Count -eq 0) { return $count }
+    foreach ($h in $Hits) {
+        if ($h.Kind -ne '値' -or -not $strike.ContainsKey($h.Sheet)) { continue }
+        $m = $strike[$h.Sheet][[string]$h.Cell]
+        if (-not $m) { continue }
+        if ($m -is [bool]) { $m = Join-StrikeText @([pscustomobject]@{ Text = [string]$h.Text; Strike = $true }) }
+        $h | Add-Member -NotePropertyName Mark -NotePropertyValue $m -Force
+        $count++
+    }
+    return $count
+}
+
 # ---------------------------------------------------------------- Markdown にする（Export-ExcelToMarkdown・Invoke-DesignReview）
 
 
@@ -4977,7 +5129,7 @@ function Get-MarkdownTable {
 }
 
 function ConvertTo-SheetMarkdown {
-    #     1 シートの値（行番号 → 列の順のセル）を Markdown の行にして Lines に足す。
+    #     1 シートの値（行番号 → 列の順のセル）を Markdown の行にして Lines に足す。Mark のあるセル（取り消し線。Add-StrikeMark）は、Mark を書く。
     #       表（Get-MarkdownTable）は表に、それ以外の行は箇条書きに、「■」で始まる行は小見出しにする。
     #       -CellAddress: 表に行番号、箇条書きにセル番地を付ける。-ColumnLetter: 表の見出しに列を付ける（C:項目名）
     param($Rows, [System.Collections.Generic.List[string]] $Lines, [switch] $CellAddress, [switch] $ColumnLetter)
@@ -4989,7 +5141,7 @@ function ConvertTo-SheetMarkdown {
         $cells = $Rows[$rowNums[$i]]
         if ($cells[0].Text.TrimStart().StartsWith('■')) {
             if ($last) { $Lines.Add('') }
-            $Lines.Add('### ' + (ConvertTo-MarkdownText (@($cells | ForEach-Object { $_.Text.Trim() }) -join ' ')))
+            $Lines.Add('### ' + (ConvertTo-MarkdownText (@($cells | ForEach-Object { if ($_.Mark) { $_.Mark.Trim() } else { $_.Text.Trim() } }) -join ' ')))
             $Lines.Add('')
             $last = ''
             $i++
@@ -4999,8 +5151,12 @@ function ConvertTo-SheetMarkdown {
         if ($table) {
             if ($last) { $Lines.Add('') }
             $cols = @($table.Columns.Keys)
+            $headMarks = @{}
+            if ($table.HeaderRows -eq 1) { foreach ($c in $cells) { if ($c.Mark) { $headMarks[$c.Col] = $c.Mark } } }
             $head = @($cols | ForEach-Object {
-                    $h = ConvertTo-MarkdownText $table.Columns[$_] -InTable
+                    $h = $table.Columns[$_]
+                    if ($headMarks.ContainsKey($_)) { $h = $headMarks[$_] }
+                    $h = ConvertTo-MarkdownText $h -InTable
                     if ($ColumnLetter) { $h = '{0}:{1}' -f (ConvertTo-ColumnName $_), $h }
                     $h
                 })
@@ -5010,7 +5166,7 @@ function ConvertTo-SheetMarkdown {
             $Lines.Add('| ' + ($sep -join ' | ') + ' |')
             foreach ($rowNum in $table.Body) {
                 $byCol = @{}
-                foreach ($c in $Rows[$rowNum]) { $byCol[$c.Col] = $c.Text }
+                foreach ($c in $Rows[$rowNum]) { if ($c.Mark) { $byCol[$c.Col] = $c.Mark } else { $byCol[$c.Col] = $c.Text } }
                 $vals = @($cols | ForEach-Object { ConvertTo-MarkdownText $byCol[$_] -InTable })
                 if ($CellAddress) { $vals = @([string]$rowNum) + $vals }
                 $Lines.Add('| ' + ($vals -join ' | ') + ' |')
@@ -5021,8 +5177,13 @@ function ConvertTo-SheetMarkdown {
             continue
         }
         if ($last -ne 'list' -and $Lines.Count -gt 0 -and $Lines[$Lines.Count - 1] -ne '') { $Lines.Add('') }
-        if ($CellAddress) { $parts = @($cells | ForEach-Object { '{0}{1}: {2}' -f (ConvertTo-ColumnName $_.Col), $rowNums[$i], (ConvertTo-MarkdownText $_.Text) }) }
-        else { $parts = @($cells | ForEach-Object { ConvertTo-MarkdownText $_.Text }) }
+        $parts = @($cells | ForEach-Object {
+                $text = $_.Text
+                if ($_.Mark) { $text = $_.Mark }
+                $text = ConvertTo-MarkdownText $text
+                if ($CellAddress) { $text = '{0}{1}: {2}' -f (ConvertTo-ColumnName $_.Col), $rowNums[$i], $text }
+                $text
+            })
         $Lines.Add('- ' + ($parts -join ' | '))
         $last = 'list'
         $i++
@@ -5062,7 +5223,7 @@ function ConvertTo-SheetMarkdownLines {
                 if (-not $m.Success) { break }
                 $row = [int]$m.Groups[2].Value
                 if (-not $s.Rows.ContainsKey($row)) { $s.Rows[$row] = New-Object System.Collections.Generic.List[object] }
-                $s.Rows[$row].Add([pscustomobject]@{ Col = (Get-ColumnIndex $m.Groups[1].Value); Text = [string]$h.Text })
+                $s.Rows[$row].Add([pscustomobject]@{ Col = (Get-ColumnIndex $m.Groups[1].Value); Text = [string]$h.Text; Mark = [string]$h.Mark })
             }
             '図形' { $s.Shapes.Add($h) }
             'コメント' { $s.Comments.Add($h) }
@@ -5111,14 +5272,34 @@ function ConvertTo-SheetMarkdownLines {
     return $result
 }
 
+function Get-HiddenSheets {
+    #     非表示のシート（シート名 → $true）。.xls / .xlsb と読めないブックは空
+    param([string] $FilePath)
+    $result = @{}
+    if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()) { return $result }
+    $pkg = $null
+    try {
+        $pkg = Open-ZipPackage $FilePath
+        foreach ($s in (Get-WorkbookSheetParts $pkg).Doc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) {
+            if (@('hidden', 'veryHidden') -contains $s.GetAttribute('state')) { $result[$s.GetAttribute('name')] = $true }
+        }
+    }
+    catch { Write-Verbose ('{0}: シートの表示・非表示を読めませんでした: {1}' -f [System.IO.Path]::GetFileName($FilePath), $_.Exception.Message) }
+    finally { if ($pkg) { $pkg.Zip.Dispose() } }
+    return $result
+}
+
 function ConvertTo-BookMarkdown {
     #     Search-Excel の結果（1 ブック分）を Markdown の文字列にする（Title があれば「# Title」の見出しを付ける）。
-    #     Pictures はシート名 → 画像（ConvertTo-SheetMarkdownLines）
-    param([string] $Title, $Hits, [switch] $CellAddress, [hashtable] $Pictures)
+    #     Pictures はシート名 → 画像（ConvertTo-SheetMarkdownLines）。HiddenSheets（Get-HiddenSheets）のシートは、見出しに「（非表示のシート）」を付ける
+    param([string] $Title, $Hits, [switch] $CellAddress, [hashtable] $Pictures, [hashtable] $HiddenSheets)
     $lines = New-Object System.Collections.Generic.List[string]
     if ($Title) { $lines.Add('# ' + $Title); $lines.Add('') }
     $sheets = ConvertTo-SheetMarkdownLines $Hits -CellAddress:$CellAddress -Pictures $Pictures
-    foreach ($name in $sheets.Keys) { $lines.AddRange($sheets[$name]) }
+    foreach ($name in $sheets.Keys) {
+        if ($HiddenSheets -and $HiddenSheets.ContainsKey($name)) { $sheets[$name][0] += '（非表示のシート）' }
+        $lines.AddRange($sheets[$name])
+    }
     while ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '') { $lines.RemoveAt($lines.Count - 1) }
     return (($lines -join "`n") + "`n")
 }
@@ -5202,8 +5383,19 @@ function Get-WordTextNodes {
 
 function Get-WordParagraphText {
     #     段落（w:p）の文字（どの文字を含めるかは Get-WordTextNodes）。
-    #     Notes（「footnoteReference/番号」→ 印）を渡すと、脚注の付いているところに [^印] を入れる
-    param($Paragraph, $Nsm, [hashtable] $Notes)
+    #     Notes（「footnoteReference/番号」→ 印）を渡すと、脚注の付いているところに [^印] を入れる。
+    #     MarkStrike: 取り消し線の部分を ~~ で囲む（文字に直接付けたものだけ。スタイルで付けたものは見ない）
+    param($Paragraph, $Nsm, [hashtable] $Notes, [switch] $MarkStrike)
+    if ($MarkStrike) {
+        $segments = @(foreach ($n in (Get-WordTextNodes $Paragraph $Nsm -Notes:($null -ne $Notes))) {
+                if ($n.LocalName -eq 't') { $text = $n.InnerText }
+                elseif ($n.LocalName -eq 'tab') { $text = "`t" }
+                elseif ($n.LocalName -like '*Reference') { $text = '[^' + $Notes[('{0}/{1}' -f $n.LocalName, $n.GetAttribute('id', $n.NamespaceURI))] + ']' }
+                else { $text = "`n" }
+                [pscustomobject]@{ Text = $text; Strike = (Test-StrikeElement $n.ParentNode.SelectSingleNode('w:rPr', $Nsm)) }
+            })
+        return (Join-StrikeText $segments).Trim()
+    }
     $sb = New-Object System.Text.StringBuilder
     foreach ($n in (Get-WordTextNodes $Paragraph $Nsm -Notes:($null -ne $Notes))) {
         if ($n.LocalName -eq 't') { [void]$sb.Append($n.InnerText) }
