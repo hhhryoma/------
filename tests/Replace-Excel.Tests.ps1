@@ -844,6 +844,36 @@ Test-Case 'Replace-Excel: 置換していない、数式の中の文字と条件
     Assert-Match $xml '<formula>"受注"</formula>' '条件付き書式は変えない'
 }
 
+Test-Case 'Replace-Excel: 数・日付として入力したセルは置換せず、検索では見つかるセルが残ることを、場所と一緒に知らせる' {
+    $dir = New-TestDir
+    $path = Join-Path $dir '予定.xlsx'
+    New-SheetsBook $path ([ordered]@{ '予定' = @(@('日付', '金額', '備考'), @('x1', 'x2', '2026/12/01 に開始'), @('x3', 'x4', '1234567 円')) })
+    $styles = Read-ZipEntryText $path 'xl/styles.xml'
+    $xf = [regex]::Matches([regex]::Match($styles, '(?s)<cellXfs.*?</cellXfs>').Value, '<xf ').Count
+    $styles = $styles -replace '</cellXfs>', '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" applyNumberFormat="1"/></cellXfs>' -replace '<cellXfs count="\d+"', ('<cellXfs count="{0}"' -f ($xf + 1))
+    $xml = Read-ZipEntryText $path 'xl/worksheets/sheet1.xml'
+    # A2 = 2026/12/01（日付）、B2 = 1234567、A3 = 数式の日付、B3 = 1234567 の文字の数式
+    $cells = @{ A2 = ('<c r="A2" s="{0}"><v>46357</v></c>' -f $xf); B2 = '<c r="B2"><v>1234567</v></c>'; A3 = ('<c r="A3" s="{0}"><f>A2</f><v>46357</v></c>' -f $xf); B3 = '<c r="B3"><f>B2</f><v>1234567</v></c>' }
+    foreach ($ref in $cells.Keys) { $xml = [regex]::Replace($xml, ('<c r="{0}"[^>]*>.*?</c>' -f $ref), $cells[$ref]) }
+    Set-TestZipParts $path @{ 'xl/worksheets/sheet1.xml' = $xml; 'xl/styles.xml' = $styles }
+
+    $run = { param([hashtable] $Options) @(& $ReplaceExcel -Path $path -WhatIf @Options 6>$null 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { "$_" }) }
+    $cases = @(
+        @('2026/12/01', $true, '予定!A2'), @('2026年12月1日', $true, '予定!A2'), @('1234567', $true, '予定!B2'), @('1,234,567', $true, '予定!B2'), @('\d{7}', $false, '予定!B2'), @('(金額)?12345\d+', $false, '予定!B2')
+    )
+    foreach ($c in $cases) {
+        $w = @(& $run @{ Pattern = $c[0]; Replacement = 'z'; SimpleMatch = $c[1] })
+        Assert-Equal 1 $w.Count $c[0]
+        Assert-Match $w[0] ('数や日付として入力したセルは置換していません（1 か所）: {0}（予定\.xlsx）' -f $c[2]) '数式のセルと文字のセルは数えない'
+    }
+    $w = @(& $run @{ Pattern = '\d+'; Replacement = 'z' })
+    Assert-Match $w[0] '（2 か所）: 予定!A2 など 2 か所（予定\.xlsx）'
+    Assert-Equal 0 @(& $run @{ Pattern = '開始'; Replacement = '終了' }).Count
+    Assert-Equal 0 @(& $run @{ Pattern = '\s'; Replacement = '' }).Count '数字に一致しない規則'
+    Assert-Equal 0 @(& $run @{ Pattern = '1234567'; Replacement = 'z'; Target = 'Comment' }).Count 'セルを置換しないとき'
+    Assert-Equal 0 @(& $run @{ Pattern = '1234567'; Replacement = 'z'; SheetNameExclude = '予定' }).Count '外したシート'
+}
+
 Test-Case 'Replace-Excel: 置換していないファイル（PowerPoint・PDF など）を、名前と一緒に知らせる' {
     $dir = New-TestDir
     New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '一覧' = @(@('受注'), @('1')) })
