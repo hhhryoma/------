@@ -141,7 +141,7 @@
             Main = @('Path', 'Glossary', 'IncludeWord', 'OutXlsx', 'OutCsv')
             Labels = @{ Path = '調べるファイル・フォルダ'; Glossary = '用語集（CSV）'; IncludeWord = 'Word の文書も調べる'; OutXlsx = '結果の保存先'; OutCsv = '置換リストの保存先（CSV）' }
             Notes = @{
-                Path = 'フォルダを入れると、中のフォルダも全部調べます。いくつでも入れられます。'; Glossary = '無くてもかまいません。「正しい表記」「揺れ」の列がある CSV を入れると、その言葉も調べます。'
+                Path = 'フォルダを入れると、中のフォルダも全部調べます。いくつでも入れられます。'; Glossary = '無くてもかまいません。「申込」と「申し込み」のような違いも調べるときに、「正しい表記」「揺れ」の列がある CSV を入れます。'
                 IncludeWord = 'チェックを外すと、Excel だけを調べます。'; OutXlsx = ''
                 OutCsv = '入れると、置換リストを作ります。「文字を置き換える」の「置換リスト」に入れて使います。'
             }

@@ -257,6 +257,7 @@ Write-Host ''
 $total = 0
 foreach ($r in $sorted) { $total += $r.Count }
 Write-Host ("{0} ファイルを調べました: 表記ゆれ {1} 種類（{2} か所）" -f $fileCount, $sorted.Count, $total)
+if (-not $Glossary) { Write-Host '自動で見つけるのは、長音（ー）と全角・半角の違いだけです。「申込／申し込み」「出来る／できる」のような違いは、用語集（CSV。例: term-lists の「用語集_サンプル.csv」）を入れたときだけ調べます' }
 if ($OutCsv) { Write-Host "置換リストを保存しました: $OutCsv （確認・修正してから Replace-Excel.ps1 -ListPath で使えます）" }
 $wordFiles = @($sorted | ForEach-Object { $_.Occurrences } | Where-Object { Test-WordPath $_.Path } | ForEach-Object { $_.File } | Sort-Object -Unique)
 if ($wordFiles.Count -gt 0) { Write-Host ("Word の文書の揺れ（{0}）は、Replace-Excel.ps1 に -IncludeWord を付けると一緒に直せます" -f ($wordFiles -join '、')) }
