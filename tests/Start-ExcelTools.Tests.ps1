@@ -515,6 +515,9 @@ Test-Case 'Start-ExcelTools: 入力を保存して次に読む（結果の保存
     $path = Join-Path $dir '画面の設定.json'
     $effort = Get-TestEntry 'Effort'
     $keep = Get-GuiValuesToSave $effort (Get-GuiFields $effort) @{ Path = [string[]]@('D:\工数', 'D:\日報'); Wbs = [string[]]@(); AsOf = (Get-Date); NoRecurse = $true; Unit = '時間'; OutXlsx = 'D:\r.xlsx' }
+    $replace = Get-TestEntry 'Replace'
+    $once = Get-GuiValuesToSave $replace (Get-GuiFields $replace) @{ Pattern = '受注'; Selection = 'D:\置換_1.xlsx'; ListPath = 'D:\list.csv' }
+    Assert-Equal @('ListPath', 'Pattern') @($once.Keys | Sort-Object) 'その回だけの一覧は残さない'
     $settings = Read-GuiSettings $path
     Assert-Equal 'True|False' ('{0}|{1}' -f $settings.OpenResult, $settings.ShowAdvanced) '保存が無いときの既定'
     $settings.Tools['Effort'] = $keep

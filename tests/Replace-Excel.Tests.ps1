@@ -219,7 +219,7 @@ Test-Case 'Replace-Excel: -OutXlsx で置換した箇所をリンク付きで保
     $out = Join-Path (New-TestDir) 'result.xlsx'
     $null = Invoke-Replace @{ Pattern = '受注管理システム'; Replacement = '販売管理システム'; Path = $dir; SimpleMatch = $true; WhatIf = $true; OutXlsx = $out }
     $sheet = Read-XlsxSheet -Path $out -Index 1
-    Assert-Equal '置換前' $sheet.Rows[1]['E']
+    Assert-Equal '置換前' $sheet.Rows[1]['F']
     Assert-Equal 4 $sheet.Rows.Count '見出しと 3 か所'
     Assert-True (@($sheet.Links | Where-Object { $_.Location -eq "'表紙'!A2" }).Count -eq 1) '該当セルへのリンク'
 }
@@ -1163,4 +1163,172 @@ Test-Case 'Replace-Excel: Word の文書の中のグラフ（表示している�
     # 元の表に関係のない文字だけなら知らせない。-Target で外せる
     Assert-Equal 0 @(& $ReplaceExcel '目標' '計画' $path -IncludeWord -Force 6>$null 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }).Count
     Assert-Equal 0 @(& $ReplaceExcel '計画' '目標' $path -IncludeWord -Force -Target Value 6>$null).Count
+}
+
+function Set-PlaceMark {
+    #     置換する箇所の一覧（-OutXlsx）の「置換する」の列を書き換える。Rows: 「場所|種類|置換前」（$null なら全部の行）
+    param([string] $List, [string[]] $Rows, [string] $Mark = '×')
+    $placeRows = (Read-XlsxSheet $List).Rows
+    Edit-ZipText $List 'xl/worksheets/sheet1.xml' {
+        param($sheetXml)
+        foreach ($no in $placeRows.Keys) {
+            $v = $placeRows[$no]
+            if ($no -eq 1 -or -not $v['A']) { continue }
+            if ($null -ne $Rows -and $Rows -notcontains ('{0}|{1}|{2}' -f $v['C'], $v['D'], $v['F'])) { continue }
+            $sheetXml = [regex]::Replace($sheetXml, ('(<c r="A{0}"[^>]*><is><t[^>]*>)[^<]*' -f $no), ('${1}' + $Mark))
+        }
+        $sheetXml
+    }
+}
+
+function Get-PartNames {
+    param([string] $Path)
+    $fs = [System.IO.File]::OpenRead($Path)
+    try { return @((New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Read)).Entries | ForEach-Object { $_.FullName }) } finally { $fs.Dispose() }
+}
+
+function New-PlaceList {
+    #     試しに実行して、置換する箇所の一覧を作る。Keep: × にする行（Set-PlaceMark の Rows）
+    param([hashtable] $Options, [string[]] $Keep)
+    $list = Join-Path (New-TestDir) '置換する箇所.xlsx'
+    $null = Invoke-Replace ($Options + @{ WhatIf = $true; OutXlsx = $list })
+    if ($Keep) { Set-PlaceMark $list $Keep }
+    return $list
+}
+
+Test-Case 'Replace-Excel: -Selection は、一覧で ○ の箇所だけを置換する（全部 ○ なら付けないときと同じ、全部 × なら書き換えない、× だけが残る）' {
+    $dir = New-TestDir
+    $formula = Join-Path (Copy-Fixture 'formula') '明細.xlsx'
+    $replace = Copy-Fixture 'replace'
+    New-ChartSearchBook (Join-Path $dir 'グラフ.xlsx')
+    $body = '@P{受注管理の画面}<w:tbl><w:tr><w:tc>@P{受注管理}</w:tc></w:tr></w:tbl><w:p>' + $wordBox.Replace('@BOX', '@P{受注}@P{管理の画面}') + '</w:p>@P{受注管理の一覧}<w:p>' + $wordBox.Replace('@BOX', '@P{受注}') + '</w:p>'
+    New-ReplaceDocx (Join-Path $dir '説明.docx') $body ([ordered]@{ 'word/header1.xml' = '<w:hdr @NS>@P{受注管理 設計書}</w:hdr>'; 'word/comments.xml' = '<w:comments @NS><w:comment w:id="0" w:author="佐藤">@P{受注の名前}</w:comment></w:comments>' })
+    $files = @($formula, (Join-Path $replace 'shared.xlsx'), (Join-Path $replace 'table.xlsx'), (Join-Path $dir 'グラフ.xlsx'), (Join-Path $dir '説明.docx'))
+    $total = 0
+    foreach ($source in $files) {
+        $name = Split-Path $source -Leaf
+        $work = New-TestDir
+        $file = Join-Path $work $name
+        $options = @{ Pattern = '[ぁ-んァ-ヶ一-龥]{2,}'; Replacement = '□'; Path = $file; IncludeWord = $true; Target = @('Value', 'Formula', 'Comment', 'Shape', 'HeaderFooter', 'Validation') }
+        Copy-Item -LiteralPath $source -Destination $file
+        $list = New-PlaceList $options
+        $places = @((Read-XlsxSheet $list).Rows.GetEnumerator() | Where-Object { $_.Key -gt 1 } | Sort-Object Key | ForEach-Object { '{0}|{1}|{2}' -f $_.Value['C'], $_.Value['D'], $_.Value['F'] })
+        $total += $places.Count
+        Assert-True ($places.Count -ge 2) "$name の箇所の数"
+
+        # 全部 ○
+        $plain = Join-Path (New-TestDir) $name
+        Copy-Item -LiteralPath $source -Destination $plain
+        $null = Invoke-Replace (@{} + $options + @{ Force = $true; Selection = $list })
+        $options.Path = $plain
+        $null = Invoke-Replace ($options + @{ Force = $true })
+        $options.Path = $file
+        foreach ($part in (Get-PartNames $plain)) { Assert-Equal (Read-PartText $plain $part) (Read-PartText $file $part) "$name の $part は、-Selection を付けないときと同じ" }
+
+        # 全部 ×
+        Copy-Item -LiteralPath $source -Destination $file -Force
+        $hash = (Get-FileHash -LiteralPath $file).Hash
+        Set-PlaceMark $list
+        $r = Invoke-Replace ($options + @{ Force = $true; Selection = $list })
+        Assert-Equal @('そのまま') @($r | ForEach-Object { $_.Result } | Sort-Object -Unique) $name
+        Assert-Equal $places.Count $r.Count $name
+        Assert-Equal $hash (Get-FileHash -LiteralPath $file).Hash "$name は書き換えない"
+
+        # 1 つおきに ×（置換した後にもう一度調べると、× の箇所だけが見つかる）
+        Set-PlaceMark $list $null '○'
+        $keep = @(for ($i = 0; $i -lt $places.Count; $i += 2) { $places[$i] })
+        Set-PlaceMark $list $keep
+        $r = Invoke-Replace ($options + @{ Force = $true; Selection = $list })
+        Assert-Equal @() @($r | Where-Object { @('置換', 'そのまま') -notcontains $_.Result }) $name
+        $rest = @($places | Where-Object { $keep -contains $_ } | Sort-Object)
+        $r = Invoke-Replace ($options + @{ WhatIf = $true })
+        Assert-Equal $rest @($r | ForEach-Object { '{0}|{1}|{2}' -f $_.Location, $_.Kind, $_.Before } | Sort-Object) "$name に残った箇所"
+        Assert-WellFormed $file
+    }
+    Assert-True ($total -ge 40) "箇所の数: $total"
+}
+
+Test-Case 'Replace-Excel: -Selection で、シート名・ファイル名を × にすると、参照とリンクも変えない。リンクの行は「自動」で選べない' {
+    $dir = New-FileLinkSet
+    New-SheetsBook (Join-Path $dir '受注明細.xlsx') ([ordered]@{ '受注 明細' = @(@('受注番号'), @('1')); '受注 概要' = @(@('a'), @('2')) })
+    Edit-ZipText (Join-Path $dir '受注明細.xlsx') 'xl/worksheets/sheet2.xml' { param($t) $t.Replace('</sheetData>', '<row r="9"><c r="A9"><f>''受注 明細''!A1&amp;''受注 概要''!A1&amp;"受注"</f><v>x</v></c></row></sheetData>') }
+    $options = @{ Pattern = '受注'; Replacement = '販売'; SimpleMatch = $true; Path = $dir; IncludeWord = $true; IncludeName = $true; IncludeFileName = $true; Target = @('Value', 'Formula') }
+    $list = New-PlaceList $options @('|ファイル名|受注一覧.xlsx', '受注 概要|シート名|受注 概要')
+    $rows = (Read-XlsxSheet $list).Rows
+    Assert-Equal @('自動') @($rows.Values | Where-Object { $_['D'] -eq 'リンク' } | ForEach-Object { $_['A'] } | Sort-Object -Unique)
+    Assert-Match (Read-PartText $list 'xl/worksheets/sheet1.xml') '<dataValidation type="list"[^>]* sqref="A2:A\d+"><formula1>"○,×"</formula1></dataValidation></dataValidations><hyperlinks>'
+    $link = @($rows.Values | Where-Object { $_['D'] -eq 'リンク' })[0]
+    Set-PlaceMark $list @('{0}|{1}|{2}' -f $link['C'], $link['D'], $link['F'])
+
+    $output = @(& $ReplaceExcel @options -Force -Selection $list 3>&1 6>$null)
+    $warnings = @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message })
+    Assert-Match ($warnings -join "`n") '種類が「リンク」「プロパティ」の行は、ファイル名やシート名などに合わせて直すので、× にしても直します: \d+ 行目'
+    Assert-Equal @() @($warnings | Where-Object { $_ -match '一覧' -and $_ -notmatch '種類が「リンク」' }) '一覧と合わないものは無い'
+    Assert-Equal @('参照.xlsx', '受注一覧.xlsx', '販売説明.docx', '販売明細.xlsx' | Sort-Object) @(Get-ChildItem -LiteralPath $dir -Name | Sort-Object)
+    Assert-Match (Read-PartText (Join-Path $dir '販売説明.docx') 'word/_rels/document.xml.rels') 'Target="受注一覧\.xlsx"' '名前を変えないファイルへのリンクはそのまま'
+    $book = Join-Path $dir '販売明細.xlsx'
+    Assert-Match (Read-PartText $book 'xl/workbook.xml') 'name="販売 明細".*name="受注 概要"'
+    Assert-Match (Read-PartText $book 'xl/worksheets/sheet2.xml') '<f>(''|&apos;)販売 明細(''|&apos;)!A1&amp;(''|&apos;)受注 概要(''|&apos;)!A1&amp;"販売"</f>' '数式の文字は置換し、× のシートの名前は変えない'
+    Assert-Equal @('受注 概要|そのまま', '受注一覧.xlsx|そのまま') @($output | Where-Object { $_.Result -eq 'そのまま' } | ForEach-Object { '{0}|{1}' -f $_.Before, $_.Result } | Sort-Object)
+}
+
+Test-Case 'Replace-Excel: -Selection は、一覧に無い箇所・置換後の文字が違う箇所を置換せずに知らせ、見つからない ○ も知らせる' {
+    $dir = New-TestDir
+    $file = Join-Path $dir 'a.xlsx'
+    $cells = [ordered]@{ 'S' = @(@('項目'), @('受注の画面'), @('発注と受注の差'), @('Aの受注')) }
+    New-SheetsBook $file $cells
+    $options = @{ Pattern = '受注'; Replacement = '販売'; SimpleMatch = $true; Path = $dir }
+    $list = New-PlaceList $options @('S!A3|値|発注と受注の差')
+    $run = {
+        param($more)
+        $all = @{} + $options
+        foreach ($k in $more.Keys) { $all[$k] = $more[$k] }
+        $script:placeOutput = @(& $ReplaceExcel @all -Selection $list 3>&1 6>$null)
+        @($script:placeOutput | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message }) -join "`n"
+    }
+
+    # 指定が一覧と違う
+    $hash = (Get-FileHash -LiteralPath $file).Hash
+    Assert-Match (& $run @{ Replacement = '営業'; Force = $true }) '置換後の文字が一覧と違うので、置換しません（2 か所）: a\.xlsx S!A2、a\.xlsx S!A4'
+    Assert-Match (& $run @{ Pattern = '項目'; Force = $true }) '一覧の箇所が、1 つも見つかりません'
+    Assert-Equal $hash (Get-FileHash -LiteralPath $file).Hash
+
+    # 一覧を作った後に、A2 を直し、A5 を足した
+    $cells['S'] = @(@('項目'), @('受注の新しい画面'), @('発注と受注の差'), @('Aの受注'), @('受注の追加'))
+    Remove-Item -LiteralPath $file
+    New-SheetsBook $file $cells
+    $text = & $run @{ Force = $true }
+    Assert-Match $text '一覧に無い箇所なので、置換しません（2 か所）: a\.xlsx S!A2、a\.xlsx S!A5'
+    Assert-Match $text '一覧で ○ の箇所のうち、見つからないものがあります（1 か所）。.*: a\.xlsx S!A2'
+    Assert-Equal @('S!A1=項目', 'S!A2=受注の新しい画面', 'S!A3=発注と受注の差', 'S!A4=Aの販売', 'S!A5=受注の追加') (Get-Texts $file)
+    Assert-Equal 1 @($script:placeOutput | Where-Object { $_.Result -eq '置換' }).Count
+
+    # 一覧の書き方
+    foreach ($mark in '〇', 'o') { Set-PlaceMark $list $null $mark; $null = & $run @{ WhatIf = $true } }
+    Set-PlaceMark $list @('S!A4|値|Aの受注') '△'
+    Assert-Throws { & $run @{ WhatIf = $true } } '「置換する」には、○ か × を入れてください: \d 行目「△」'
+    Assert-Throws { Invoke-Replace ($options + @{ WhatIf = $true; Selection = $file }) } '「置換する」.*の列がありません'
+    Assert-Throws { Invoke-Replace ($options + @{ WhatIf = $true; Selection = (Join-Path $dir '無い.xlsx') }) } '見つかりません'
+    Set-PlaceMark $list $null '○'
+    $lock = [System.IO.File]::Open($list, 'Open', 'Read', 'Read')
+    try { Assert-Throws { & $run @{ WhatIf = $true } } '箇所の一覧を開いているようです。保存して閉じてから' } finally { $lock.Dispose() }
+}
+
+Test-Case 'Replace-Excel: -Selection は、同じ場所に同じ文字がいくつもあれば一覧の行の順に合わせ、数が違うときはそのファイルを書き換えない' {
+    $path = Join-Path (New-TestDir) 'a.docx'
+    New-ReplaceDocx $path '<w:tbl><w:tr><w:tc>@P{受注}@P{間}@P{受注}</w:tc></w:tr></w:tbl>@P{受注の画面}'
+    $options = @{ Pattern = '受注'; Replacement = '販売'; Path = $path; IncludeWord = $true }
+    $list = New-PlaceList $options
+    # 1 つ目だけを × にする
+    Edit-ZipText $list 'xl/worksheets/sheet1.xml' { param($t) $t -replace '(<c r="A2"[^>]*><is><t[^>]*>)○', '${1}×' }
+    $r = Invoke-Replace ($options + @{ Force = $true; Selection = $list })
+    Assert-Equal @('そのまま', '置換', '置換') @($r | ForEach-Object { $_.Result })
+    Assert-Equal @('受注', '間', '販売', '販売の画面') @([regex]::Matches((Read-PartText $path 'word/document.xml'), '<w:t[^>]*>([^<]*)</w:t>') | ForEach-Object { $_.Groups[1].Value })
+
+    # もう一度実行すると、残った 1 つが ○ と × のどちらの行か分からない
+    $hash = (Get-FileHash -LiteralPath $path).Hash
+    $r = Invoke-Replace ($options + @{ Force = $true; Selection = $list })
+    Assert-Equal '失敗' $r[0].Result
+    Assert-Match $r[0].Detail '同じ文字の箇所の数が一覧と違うため、どれを残すのか決められません（a\.docx 本文!表 1 の 1 行目）'
+    Assert-Equal $hash (Get-FileHash -LiteralPath $path).Hash
 }
