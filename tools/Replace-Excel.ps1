@@ -133,6 +133,13 @@ $script:RuleChecks = @($script:Rules | Where-Object { -not $_.Literal } | ForEac
 $literals = @($script:Rules | Where-Object { $_.Literal } | ForEach-Object { [regex]::Escape($_.Find) })
 if ($literals.Count -gt 0) { $script:RuleChecks += New-Object System.Text.RegularExpressions.Regex(($literals -join '|'), $regexOptions) }
 
+# セルの中で、途中に改行や空白が入った語（Find-GapText。置換しないので知らせる）。シートを選んで置換するときは、選ばなかったシートの文字か分からないので見ない
+$script:GapRx = $null
+if ($wantValue -and -not ($SheetNamePattern -or $SheetNameExclude -or $SkipHiddenSheets)) {
+    $gapPatterns = @($script:Rules | Where-Object { $_.Literal -or [regex]::Escape($_.Find) -ceq $_.Find } | ForEach-Object { Get-GapPattern $_.Find } | Where-Object { $_ })
+    if ($gapPatterns.Count -gt 0) { $script:GapRx = [regex]::new(($gapPatterns -join '|'), $regexOptions) }
+}
+
 # 数・日付のセルに一致するかもしれない規則（2026/12/01・1234567・\d{4} など）。画面に見える形（2026年12月1日・1,234,567）は、セルの値の形にする
 $numberRules = @(foreach ($r in $script:Rules) {
         if (-not $r.Literal) {
@@ -2233,6 +2240,9 @@ function Get-ReplacePlan {
             if ($rel.Kind -eq 'sharedStrings') { $sstPart = $rel.Target }
         }
 
+        $gaps = @()
+        if ($script:GapRx) { $gaps = @(Find-GapText $pkg $sstPart @($relById.Values | Where-Object { $_.Kind -eq 'worksheet' } | ForEach-Object { $_.Target }) $script:GapRx) }
+
         # 対象のシート（-SheetNamePattern などで外したシートの文字は変えない）
         $sheets = New-Object System.Collections.Generic.List[object]
         foreach ($s in $wbDoc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) {
@@ -2510,7 +2520,7 @@ function Get-ReplacePlan {
         Write-Warning ("{0}: テーブルの見出しのセルは、テーブルの列名と一致している必要があるため置換しません: {1}" -f [System.IO.Path]::GetFileName($FilePath), (($skippedHeaders | Select-Object -Unique) -join ', '))
     }
     foreach ($w in $warnings) { Write-Warning ('{0}: {1}' -f [System.IO.Path]::GetFileName($FilePath), $w) }
-    return [pscustomobject]@{ Items = $items; Changes = $changes; Sheets = $change.Sheets; References = $references; LeftNames = $leftNames; LeftFormulas = $leftFormulas; LeftFormats = $leftFormats; LeftNumbers = $leftNumbers }
+    return [pscustomobject]@{ Items = $items; Changes = $changes; Sheets = $change.Sheets; References = $references; LeftNames = $leftNames; LeftFormulas = $leftFormulas; LeftFormats = $leftFormats; LeftNumbers = $leftNumbers; LeftGaps = $gaps }
 }
 
 # ---------------------------------------------------------------- Word（.docx / .docm）
@@ -2987,6 +2997,7 @@ if ($IncludeName) {
 $leftFormulas = New-Object System.Collections.Generic.List[object]   # 置換していない、数式の中の文字
 $leftFormats = New-Object System.Collections.Generic.List[object]    # 置換していない、条件付き書式の条件
 $leftNumbers = New-Object System.Collections.Generic.List[object]    # 置換していない、数や日付のセル
+$leftGaps = New-Object System.Collections.Generic.List[string]       # 置換していない、途中に改行や空白が入った語
 $notMoved = New-Object System.Collections.Generic.List[string]   # 名前を変えられなかったファイル
 $keptPlaces = New-Object System.Collections.Generic.List[object]   # -Selection で選んでいないので置換しない箇所
 $index = 0
@@ -3004,6 +3015,7 @@ foreach ($entry in $files) {
         Set-PlaceFile $entry.Relative
         if ($entry.IsWord) { $plan = Get-WordReplacePlan $entry.Info.FullName } else { $plan = Get-ReplacePlan $entry.Info.FullName }
         if ($plan.LeftNames) { foreach ($n in $plan.LeftNames) { $leftNames.Add(('{0}（{1}）' -f $n, $entry.Relative)) } }
+        foreach ($x in $plan.LeftGaps) { $leftGaps.Add(('「{0}」（{1}）' -f $x, $entry.Relative)) }
         foreach ($x in $plan.LeftFormulas) { $leftFormulas.Add([pscustomobject]@{ Text = ('{0}（{1}）' -f $x.Text, $entry.Relative); Count = $x.Count }) }
         foreach ($x in $plan.LeftNumbers) { $leftNumbers.Add([pscustomobject]@{ Text = ('{0}（{1}）' -f $x.Text, $entry.Relative); Count = $x.Count }) }
         foreach ($x in $plan.LeftFormats) { $leftFormats.Add([pscustomobject]@{ Text = ('{0}（{1}）' -f $x.Text, $entry.Relative); Count = $x.Count }) }
@@ -3038,6 +3050,11 @@ foreach ($entry in $files) {
 Write-Progress -Activity '置換する箇所を探しています' -Completed
 
 if ($leftNames.Count -gt 0 -and ($wantValue -or $wantFormula)) { Write-Warning ('シート名・名前の定義にも、置換する文字があります（{0} 件）: {1}。これも置換するときは、-IncludeName（画面では「シートの名前も置き換える」）を付けてください' -f $leftNames.Count, (Join-FileName $leftNames)) }
+if ($leftGaps.Count -gt 0) {
+    $how = '正規表現（画面では「入れた文字をそのまま置き換える」のチェックを外す）で「{0}」を置換してください（途中の改行や空白は消えます）' -f $gapPatterns[0]
+    if ($ListPath) { $how = '置換リストに、「正規表現」の列を ○ にした行（例: {0}）を足してください' -f $gapPatterns[0] }
+    Write-Warning ('セルの中で、途中に改行や空白が入った文字は置換していません（{0} 件）: {1}。これも置換するときは、{2}' -f $leftGaps.Count, (Join-FileName $leftGaps), $how)
+}
 if ($leftNumbers.Count -gt 0) {
     Write-Warning ('数や日付として入力したセルは置換していません（{0} か所）: {1}。文字ではないので、変えるときは Excel で直してください' -f ($leftNumbers | Measure-Object -Property Count -Sum).Sum, (Join-FileName $leftNumbers.Text))
 }
