@@ -3721,6 +3721,16 @@ function Get-FilePathSet {
     return , $set
 }
 
+function Find-CsvHeader {
+    #     CSV の列の名前（Names）から、見出しの候補（Candidates。ConvertTo-Label 済み）のうち、先に書いてある候補の列を返す（無ければ $null）。
+    #     「No」と「障害番号」のように候補の列が 2 つ以上ある表でも、Excel の表と同じ列を読む（CSV での列の並びによらない）
+    param([string[]] $Names, [string[]] $Candidates)
+    foreach ($c in $Candidates) {
+        foreach ($n in $Names) { if ((ConvertTo-Label $n).TrimEnd('.') -eq $c.TrimEnd('.')) { return $n } }
+    }
+    return $null
+}
+
 function Read-HeaderRecords {
     #     見出しの候補で表を探し、1 行ずつ読む（Excel は Search-Excel.ps1 で、CSV はそのまま）。
     #     Excel は、縦に結合したセルを結合した各行の値として読み、「■」の行は一覧の表として扱う（Find-DesignTables の List）
@@ -3799,7 +3809,7 @@ function Read-HeaderRecords {
         if ($rows.Count -eq 0) { continue }
         $names = @($rows[0].PSObject.Properties | ForEach-Object { $_.Name })
         $map = @{}
-        foreach ($f in $Fields) { foreach ($n in $names) { if (-not $map[$f] -and $plainCandidates[$f] -contains (ConvertTo-Label $n).TrimEnd('.')) { $map[$f] = $n } } }
+        foreach ($f in $Fields) { $n = Find-CsvHeader $names $Candidates[$f]; if ($n) { $map[$f] = $n } }
         if (-not (& $test $map)) {
             if ($OnNoTable) {
                 # 1 行目（見出し）と各行のセルを、Search-Excel の結果と同じ形にしてブックにする

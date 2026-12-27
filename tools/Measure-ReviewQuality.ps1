@@ -197,7 +197,7 @@ foreach ($c in $csvFiles) {
     if ($rows.Count -eq 0) { continue }
     $names = @($rows[0].PSObject.Properties | ForEach-Object { $_.Name })
     $map = @{}
-    foreach ($f in $fields) { foreach ($n in $names) { if (-not $map[$f] -and $candidates[$f] -contains (ConvertTo-Label $n)) { $map[$f] = $n } } }
+    foreach ($f in $fields) { $n = Find-CsvHeader $names $candidates[$f]; if ($n) { $map[$f] = $n } }
     if (-not $map['指摘内容']) {
         Write-Warning ("{0}: 指摘内容の列が見つかりません" -f $c.Name)
         Add-ReadLog $readLog '指摘管理表' $c.Name '' $null 0 $null $fields '表が見つかりません（指摘内容の列がありません）'
@@ -384,7 +384,7 @@ if ($ReviewLog) {
         if ($rows.Count -eq 0) { continue }
         $names = @($rows[0].PSObject.Properties | ForEach-Object { $_.Name })
         $map = @{}
-        foreach ($f in $logFields) { foreach ($n in $names) { if (-not $map[$f] -and $candidates[$f] -contains (ConvertTo-Label $n)) { $map[$f] = $n } } }
+        foreach ($f in $logFields) { $n = Find-CsvHeader $names $candidates[$f]; if ($n) { $map[$f] = $n } }
         if (-not $map['設計書'] -or -not ($map['工数'] -or $map['時間'])) {
             Write-Warning ("{0}: 設計書と、工数か時間の列が見つかりません" -f $c.Name)
             Add-ReadLog $readLog 'レビュー記録' $c.Name '' $null 0 $null $logFields '表が見つかりません（設計書と、工数か時間の列がありません）'
