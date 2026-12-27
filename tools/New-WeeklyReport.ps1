@@ -213,6 +213,20 @@ function Join-Skip {
 }
 $readArgs = @{ NoRecurse = $NoRecurse; NoExcel = $NoExcel }
 
+$unreadDates = [ordered]@{}   # 日付として読めない欄（「課題の期限」→ 書いてある文字の一覧）
+function Read-IssueDate {
+    #     管理表の日付の欄。日付として読めない文字（「来週」など）は、後で知らせるために残す（空欄・「-」・「未定」は、日付が無いものとする）
+    param([string] $Kind, $Values, [string] $Name)
+    $date = ConvertTo-DateValue $Values[$Name] $AsOf
+    $text = ([string]$Values[$Name]).Trim()
+    if (-not $date -and $text -and $text -notmatch '^([-－―ー–—/／]+|未定|なし|無し)$') {
+        $key = '{0}の{1}' -f $Kind, $Name
+        if (-not $unreadDates.Contains($key)) { $unreadDates[$key] = New-Object System.Collections.Generic.List[string] }
+        $unreadDates[$key].Add($text)
+    }
+    return $date
+}
+
 $hasFindings = $false
 if ($Findings) {
     # 対応が終わった・指摘として数えない状態（Measure-ReviewQuality.ps1 と同じ）
@@ -229,10 +243,10 @@ if ($Findings) {
         $status = ([string]$v['状態']).Trim()
         if ($status -match $excludedPattern) { continue }
         $hasFindings = $true
-        $closedOn = ConvertTo-DateValue $v['完了日'] $AsOf
+        $closedOn = Read-IssueDate '指摘' $v '完了日'
         $closed = (Test-ClosedStatus $status $closedPattern) -or (([string]$v['対応要否']).Trim() -match '^(不要|否|×|-)$') -or ((-not $status) -and $closedOn)
         Add-Issue '指摘' $rec '' ([string]$v['設計書']).Trim() ([string]$v['指摘内容']).Trim() ([string]$v['重要度']).Trim() ([string]$v['対応者']).Trim() $status `
-            (ConvertTo-DateValue $v['起票日'] $AsOf) (ConvertTo-DateValue $v['期限'] $AsOf) $closedOn ([bool]$closed)
+            (Read-IssueDate '指摘' $v '起票日') (Read-IssueDate '指摘' $v '期限') $closedOn ([bool]$closed)
     }
 }
 
@@ -251,10 +265,10 @@ if ($BugList) {
         $status = ([string]$v['状態']).Trim()
         if ($status -match $excludedPattern) { continue }
         $hasBugs = $true
-        $closedOn = ConvertTo-DateValue $v['完了日'] $AsOf
+        $closedOn = Read-IssueDate '障害' $v '完了日'
         $closed = (Test-ClosedStatus $status $closedPattern) -or ((-not $status) -and $closedOn)
         Add-Issue '障害' $rec (@(ConvertTo-BugIds $v['障害ID'])[0]) ([string]$v['機能']).Trim() ([string]$v['障害内容']).Trim() ([string]$v['重要度']).Trim() ([string]$v['担当']).Trim() $status `
-            (ConvertTo-DateValue $v['起票日'] $AsOf) (ConvertTo-DateValue $v['期限'] $AsOf) $closedOn ([bool]$closed)
+            (Read-IssueDate '障害' $v '起票日') (Read-IssueDate '障害' $v '期限') $closedOn ([bool]$closed)
     }
 }
 
@@ -276,12 +290,26 @@ if ($IssueList) {
         $status = ([string]$v['状態']).Trim()
         if ($status -match $excludedPattern) { continue }
         $hasIssues = $true
-        $closedOn = ConvertTo-DateValue $v['完了日'] $AsOf
+        $closedOn = Read-IssueDate '課題' $v '完了日'
         $closed = (Test-ClosedStatus $status $closedPattern) -or ((-not $status) -and $closedOn)
         Add-Issue '課題' $rec ([string]$v['課題ID']).Trim() ([string]$v['区分']).Trim() $content ([string]$v['重要度']).Trim() ([string]$v['担当']).Trim() $status `
-            (ConvertTo-DateValue $v['起票日'] $AsOf) (ConvertTo-DateValue $v['期限'] $AsOf) $closedOn ([bool]$closed)
+            (Read-IssueDate '課題' $v '起票日') (Read-IssueDate '課題' $v '期限') $closedOn ([bool]$closed)
     }
 }
+
+if ($unreadDates.Count -gt 0) {
+    Write-Warning ('日付として読めないため、日付の無いものとして数えたところ: {0}' -f (@($unreadDates.Keys | ForEach-Object { '{0} {1} 件（{2}）' -f $_, $unreadDates[$_].Count, (@($unreadDates[$_] | Select-Object -Unique -First 3 | ForEach-Object { '「{0}」' -f $_ }) -join '') }) -join '・'))
+}
+# 完了日の無い完了は、いつ終わったか分からないので、今週の完了に数えない。0 件と読み違えないように知らせる
+$undated = @(
+    foreach ($k in '指摘', '障害', '課題') {
+        $count = @($issues | Where-Object { $_.Kind -eq $k -and $_.Closed -and $null -eq $_.ClosedOn }).Count
+        if ($count -gt 0) { '{0} {1} 件' -f $k, $count }
+    }
+    $count = @($tasks | Where-Object { $_.Done -and $null -eq $_.DoneOn }).Count
+    if ($count -gt 0) { 'WBS のタスク {0} 件' -f $count }
+)
+if ($undated.Count -gt 0) { Write-Warning ('完了日が無いため、「今週の完了」に数えていない完了: {0}。完了日の列があるときは、見出しが「完了日」（WBS は「実績終了日」）などになっているか確かめてください' -f ($undated -join '・')) }
 
 # ---------------------------------------------------------------- 工数実績
 
