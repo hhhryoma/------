@@ -536,7 +536,9 @@ Test-Case 'Start-ExcelTools: 知らせは同じものを 1 回だけ数え、字
     foreach ($m in @(@('残っています', 'Yellow'), @('  一覧.xlsx', 'Yellow'), @('終わり', ''), @('失敗', 'Red'), @(' ', 'Yellow'), @('注意', 'DarkYellow'), @('注意', 'DarkYellow'))) { Add-RunNotice $list $m[0] $m[1] }
     Assert-Equal @("残っています`n  一覧.xlsx", '注意') $list.ToArray()
     Assert-Equal @('・残っています', '    一覧.xlsx', '・注意') @(Format-GuiNotice $list)
-    Assert-Equal @('・あいうえお', '  かき') @(Format-GuiNotice @('あいうえおかき') 5)
+    Assert-Equal @('・あいうえお', '  かき') @(Format-GuiNotice @('あいうえおかき') 10)
+    Assert-Equal @('・保存は ', '  Word で') @(Format-GuiNotice @('保存は Word で') 10) '英語の単語の途中で区切らない'
+    Assert-Equal @('・ABCDEFGHIJ', '  KLMN。') @(Format-GuiNotice @('ABCDEFGHIJKLMN。') 10) '長い英数字の続きは、幅で区切る'
     $many = @(1..12 | ForEach-Object { "知らせ $_" })
     Assert-Equal '11|・ほか 2 件（上の黄色の行を見てください）' ('{0}|{1}' -f @(Format-GuiNotice $many).Count, @(Format-GuiNotice $many)[-1])
 }

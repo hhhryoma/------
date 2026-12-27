@@ -546,17 +546,37 @@ function Add-GuiNotice {
     foreach ($m in $yellow) { Add-RunNotice $Notices ($m.Text -replace '^警告: ', '') $m.Color }
 }
 
+function Split-GuiLine {
+    #     1 行を、幅（全角は 2）に収まるように区切る。英数字の続き（Word・ファイル名など）の途中では、なるべく区切らない
+    param([string] $Text, [int] $Width)
+    $start = 0
+    $used = 0
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $w = if ([int]$Text[$i] -lt 0x100) { 1 } else { 2 }
+        if ($used + $w -gt $Width -and $i -gt $start) {
+            $cut = $i
+            while ($cut -gt $start -and $Text[$cut] -match '[!-~]' -and $Text[$cut - 1] -match '[!-~]') { $cut-- }
+            if ($cut - $start -lt ($i - $start) / 2) { $cut = $i }
+            $Text.Substring($start, $cut - $start)
+            $start = $cut
+            $i = $cut
+            $used = 0
+            $w = if ([int]$Text[$i] -lt 0x100) { 1 } else { 2 }
+        }
+        $used += $w
+    }
+    if ($start -lt $Text.Length) { $Text.Substring($start) }
+}
+
 function Format-GuiNotice {
     #     知らせを、記録の欄に出す行にする（折り返さない欄なので、長い文は区切る。多いときは最初の 10 件まで）
-    param($Notices, [int] $Width = 50)
+    param($Notices, [int] $Width = 100)
     $n = 0
     foreach ($text in $Notices) {
         $n++
         if ($n -gt 10) { '・ほか {0} 件（上の黄色の行を見てください）' -f ($Notices.Count - 10); break }
         $lines = New-Object System.Collections.Generic.List[string]
-        foreach ($l in ($text -split "`n")) {
-            for ($i = 0; $i -lt $l.Length; $i += $Width) { $lines.Add($l.Substring($i, [Math]::Min($Width, $l.Length - $i))) }
-        }
+        foreach ($l in ($text -split "`n")) { foreach ($part in (Split-GuiLine $l $Width)) { $lines.Add($part) } }
         for ($i = 0; $i -lt $lines.Count; $i++) {
             if ($i -ge 6) { '  …'; break }
             if ($i -eq 0) { '・' + $lines[$i] } else { '  ' + $lines[$i] }
