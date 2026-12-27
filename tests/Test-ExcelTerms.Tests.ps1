@@ -43,6 +43,20 @@ Test-Case 'Test-ExcelTerms: -NoAuto では用語集だけで確かめる。用�
     Assert-Equal 0 @($r | Where-Object { $_.Variant -eq 'サーバ' }).Count '逆向きの指摘をしない'
 }
 
+Test-Case 'Test-ExcelTerms: 用語集が無いときは、自動では見つけない違いがあることを知らせる' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ 'S' = @(@('申込書', '申し込み書'), @('登録できる', '登録出来る')) })
+    $terms = Join-Path $script:ToolsDir 'Test-ExcelTerms.ps1'
+    $text = Get-HostText { $null = & $terms -Path $dir }
+    Assert-Match $text '表記ゆれ 0 種類'
+    Assert-Match $text '「申込／申し込み」「出来る／できる」のような違いは、用語集.*を入れたときだけ調べます'
+    $list = Join-Path (New-TestDir) '用語集.csv'
+    @('正しい表記,揺れ', '申込,申し込み', 'できる,出来る') | Set-Content -LiteralPath $list -Encoding UTF8
+    $text = Get-HostText { $null = & $terms -Path $dir -Glossary $list }
+    Assert-Match $text '表記ゆれ 2 種類'
+    Assert-NotMatch $text '入れたときだけ'
+}
+
 Test-Case 'Test-ExcelTerms: -OutCsv の置換リストを Replace-Excel -ListPath に渡すと、揺れがなくなる' {
     $dir = Copy-Fixture 'terms'
     $csv = Join-Path (New-TestDir) 'list.csv'
