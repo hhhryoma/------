@@ -2496,7 +2496,7 @@ function Write-DesignSkipWarning {
             '古い版' { Write-Warning ('古い版 {0} 件は読みませんでした（{1}。版数の大きいファイルだけを読みます）' -f $g.Count, $shown) }
             'ツールの出力' { Write-Warning ('ツールが書き出したファイル {0} 件は、設計書ではないので読みませんでした（{1}。下書きを直して設計書にしたものなど、読ませるときは、Excel の［ファイル］→［情報］→［プロパティ］→［詳細プロパティ］の［ユーザー設定］で「{2}」を削除してください）' -f $g.Count, $shown, $script:OutputMarkerName) }
             '書き換える前のファイル' { Write-Warning ('書き換える前のファイルを残したフォルダの {0} 件は読みませんでした（{1}。印のファイル「{2}」のあるフォルダ）' -f $g.Count, $shown, $script:BackupMarkerName) }
-            '古い形式の Word' { Write-Warning ('古い形式（.doc）は扱えないため、読んでいない文書が {0} 件あります（{1}。Word で .docx に保存し直すと扱えます）' -f $g.Count, $shown) }
+            '古い形式の Word' { Write-Warning ('古い形式（.doc）は扱えないため、読んでいない文書が {0} 件あります（{1}。{2}）' -f $g.Count, $shown, (Get-OldFormatHint '.docx')) }
             '雛形' { Write-Warning ('雛形（差し込み欄のまま）のシート・ブック {0} 件は読みませんでした（{1}）' -f $g.Count, $shown) }
         }
     }
@@ -3698,16 +3698,22 @@ function Add-NoticeHtml {
     return $true
 }
 
+function Get-OldFormatHint {
+    #     古い形式のファイルを扱えないときに知らせる、直し方（画面の処理の名前は、ツールの一覧.psd1 の Label と同じ）
+    param([string] $Extension, [string] $Then = '扱えます')
+    return "「古い形式（.xls・.doc）を新しい形式にする」（Convert-OldFormat.ps1）で $Extension にすると$Then"
+}
+
 function Write-OldFormatNotice {
     #     古い形式（.xls・.xlsb。-Word なら .doc）のために扱わなかったファイルを、1 つの警告で知らせる（黙って飛ばすと、探し漏れ・直し漏れになる）
     #     $Files: フルパス → 表示する名前、$Undone: 「置換していない」のように、していないこと
     param([hashtable] $Files, [string] $Undone, [switch] $Word)
     if ($Files.Count -eq 0) { return }
     if ($Word) {
-        Write-Warning ('古い形式（.doc）は扱えないため、{0}文書が {1} 件あります: {2}。Word で .docx に保存し直すと扱えます' -f $Undone, $Files.Count, (Join-FileName $Files.Values))
+        Write-Warning ('古い形式（.doc）は扱えないため、{0}文書が {1} 件あります: {2}。{3}' -f $Undone, $Files.Count, (Join-FileName $Files.Values), (Get-OldFormatHint '.docx'))
         return
     }
-    Write-Warning ('古い形式（.xls・.xlsb）は扱えないため、{0}ファイルが {1} 件あります: {2}。Excel で .xlsx に保存し直すと扱えます' -f $Undone, $Files.Count, (Join-FileName $Files.Values))
+    Write-Warning ('古い形式（.xls・.xlsb）は扱えないため、{0}ファイルが {1} 件あります: {2}。{3}' -f $Undone, $Files.Count, (Join-FileName $Files.Values), (Get-OldFormatHint '.xlsx'))
 }
 
 function Join-FileName {
@@ -5730,6 +5736,126 @@ function Read-WordComments {
     foreach ($cm in $doc.SelectNodes('//w:comment', $nsm)) {
         $text = (@(foreach ($p in $cm.SelectNodes('.//w:p', $nsm)) { Get-WordParagraphText $p $nsm }) | Where-Object { $_ }) -join "`n"
         [pscustomobject]@{ Id = $cm.GetAttribute('id', $wordNs); Author = $cm.GetAttribute('author', $wordNs); Text = $text }
+    }
+}
+
+# ---------------------------------------------------------------- Excel・Word を動かす（Export-ExcelToPdf・Convert-OldFormat）
+
+function Start-OfficeApplication {
+    #     Excel か Word を、画面に出さず、警告もマクロも止めて起動する。使う人が開いている Excel・Word とは別に起動する。
+    #     戻り値: @{ Kind; App; Pids（自分が起動したプロセス）; OpenMode（Excel のブックの開き方） }。終わったら Stop-OfficeApplication に渡す
+    param([ValidateSet('Excel', 'Word')] [string] $Kind, [string] $OpenMode = 'Auto')
+    $ErrorActionPreference = 'Stop'
+    $process = @{ Excel = 'EXCEL'; Word = 'WINWORD' }[$Kind]
+    $before = @(Get-Process -Name $process -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    try { $app = New-Object -ComObject "$Kind.Application" }
+    catch { throw "$Kind を起動できません。デスクトップ版 $Kind がインストールされているか確認してください。 詳細: $($_.Exception.Message)" }
+    $after = @(Get-Process -Name $process -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+    $session = [pscustomobject]@{ Kind = $Kind; App = $app; Pids = @($after | Where-Object { $before -notcontains $_ }); OpenMode = 'Full' }
+
+    $app.Visible = $false
+    if ($Kind -eq 'Excel') {
+        $app.DisplayAlerts    = $false
+        $app.AskToUpdateLinks = $false
+        $app.EnableEvents     = $false
+        $app.ScreenUpdating   = $false
+    }
+    else { $app.DisplayAlerts = 0 }   # wdAlertsNone
+    try { $app.AutomationSecurity = 3 }   # msoAutomationSecurityForceDisable
+    catch { Write-Warning ("{0} の AutomationSecurity を設定できませんでした（マクロが無効化されません）: {1}" -f $Kind, $_.Exception.Message) }
+    if ($Kind -eq 'Excel') { $session.OpenMode = Get-WorkbookOpenMode $app $OpenMode }
+    return $session
+}
+
+function Get-WorkbookOpenMode {
+    #     Workbooks.Open の呼び出し形式を起動時に決める。
+    #     省略可能引数（[Type]::Missing）の扱いは PowerShell と Excel のバージョンで差があり、
+    #     環境によっては「Workbooks クラスの Open プロパティを取得できません」で失敗する。
+    #     自分で作った空ブックで試すので、パスワード入力ダイアログが出る心配はない。
+    param($Excel, [string] $Requested)
+    if ($Requested -ne 'Auto') { return $Requested }
+    $probe = Join-Path ([System.IO.Path]::GetTempPath()) ('xltools_probe_{0}.xlsx' -f [guid]::NewGuid().ToString('N'))
+    $mode = 'Full'
+    try {
+        $tmp = $Excel.Workbooks.Add()
+        try { $null = $tmp.SaveAs($probe, 51) } finally { $null = $tmp.Close($false) }
+        try {
+            $wb = $Excel.Workbooks.Open($probe, 0, $true, [Type]::Missing, 'x', 'x', $true)
+            $null = $wb.Close($false)
+        }
+        catch {
+            Write-Verbose ("省略可能引数つきの Open が使えません: {0}" -f $_.Exception.Message)
+            $mode = 'Simple'
+        }
+    }
+    catch { Write-Verbose ("Open 形式を判定できなかったため Full を使います: {0}" -f $_.Exception.Message) }
+    finally { if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue -WhatIf:$false -Confirm:$false } }
+    if ($mode -eq 'Simple') { Write-Warning 'この環境では Workbooks.Open の省略可能引数が使えないため、簡易形式で開きます。パスワード保護されたファイルで入力ダイアログが表示される場合があります。' }
+    return $mode
+}
+
+function Open-OfficeFile {
+    #     ブック・文書を読み取り専用で開く。ダミーのパスワードを渡すことで、保護されたファイルは入力待ちにならず例外になる
+    param($Session, [string] $FilePath)
+    $ErrorActionPreference = 'Stop'
+    # Excel はフルパス 218 文字を超えるブックを開けない（OS の 260 文字より手前で失敗する）
+    if ($Session.Kind -eq 'Excel' -and $FilePath.Length -gt 218) { throw ("パスが長すぎます（{0} 文字）。Excel はフルパス 218 文字までしか開けません。" -f $FilePath.Length) }
+    if (-not (Test-Path -LiteralPath $FilePath)) { throw "ファイルが見つかりません（OneDrive のオンライン専用ファイルの可能性があります）: $FilePath" }
+    if ($Session.Kind -eq 'Excel') {
+        if ($Session.OpenMode -eq 'Full') { return $Session.App.Workbooks.Open($FilePath, 0, $true, [Type]::Missing, 'x', 'x', $true) }
+        return $Session.App.Workbooks.Open($FilePath, 0, $true)
+    }
+    # 引数: ファイル、変換の確認、読み取り専用、最近使ったファイルに足す、パスワード（文書・テンプレート）、開き直す、書き込みパスワード
+    try { $doc = $Session.App.Documents.Open($FilePath, $false, $true, $false, 'x', 'x', $false, 'x') }
+    catch {
+        # Office の相互運用アセンブリが入った環境では、参照（[ref]）で渡さないと受け取らないことがある
+        if ($_.Exception.Message -notmatch 'PSReference') { throw }
+        $doc = $Session.App.Documents.Open([ref]$FilePath, [ref]$false, [ref]$true, [ref]$false, [ref]'x', [ref]'x', [ref]$false, [ref]'x')
+    }
+    if ($null -eq $doc) { throw 'Word で開けませんでした' }
+    return $doc
+}
+
+function Close-OfficeFile {
+    #     ブック・文書を、保存せずに閉じる（戻り値が呼び出し元の結果に混ざらないよう、捨てる）
+    param($Session, $File)
+    if ($null -eq $File) { return }
+    if ($Session.Kind -eq 'Excel') { try { $null = $File.Close($false) } catch { } }
+    else { try { $null = $File.Close(0) } catch { try { $null = $File.Close([ref]0) } catch { } } }   # wdDoNotSaveChanges
+    try { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($File) } catch { }
+}
+
+function Stop-OfficeApplication {
+    #     自分が起動した Excel・Word を終わらせる。実行中に使う人が開いたファイルがこの Excel・Word に入っていることがあるので、
+    #     そのときは終わらせず、画面に出しておく（終わらせると、書きかけの内容が消える）
+    param($Session)
+    if ($null -eq $Session -or $null -eq $Session.App) { return }
+    $app = $Session.App
+    $open = 0
+    try { $open = [int]$(if ($Session.Kind -eq 'Excel') { $app.Workbooks.Count } else { $app.Documents.Count }) } catch { }
+    if ($open -gt 0) {
+        # 止めていた警告・画面の更新も、ふつうに使えるように戻す
+        if ($Session.Kind -eq 'Excel') { foreach ($p in 'ScreenUpdating', 'EnableEvents', 'AskToUpdateLinks', 'DisplayAlerts', 'UserControl') { try { $app.$p = $true } catch { } } }
+        else { try { $app.DisplayAlerts = -1 } catch { } }
+        try { $app.Visible = $true } catch { }
+        $Session.Pids = @()
+        Write-Warning ('実行中に開かれた {0} のファイルが {1} 件あるので、{0} を閉じずに表示しました。' -f $Session.Kind, $open)
+    }
+    elseif ($Session.Kind -eq 'Excel') { try { $null = $app.Quit() } catch { } }
+    else { try { $null = $app.Quit(0) } catch { try { $null = $app.Quit([ref]0) } catch { } } }
+    try { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($app) } catch { }
+    $app = $null
+    $Session.App = $null
+    [System.GC]::Collect()
+    [System.GC]::WaitForPendingFinalizers()
+
+    # Quit しても残ることがあるため、自分が起動したプロセスだけ確実に落とす
+    foreach ($id in $Session.Pids) {
+        if (-not (Get-Process -Id $id -ErrorAction SilentlyContinue)) { continue }
+        Start-Sleep -Seconds 2
+        if (-not (Get-Process -Id $id -ErrorAction SilentlyContinue)) { continue }
+        Write-Verbose "残存した $($Session.Kind) のプロセスを終了します (PID: $id)"
+        Stop-Process -Id $id -Force -ErrorAction SilentlyContinue -WhatIf:$false -Confirm:$false
     }
 }
 

@@ -696,7 +696,7 @@ Test-Case 'Search-Excel: -IncludeWord のとき、古い形式の Word 文書（
     $warn = { param($Path, $More) @(& $SearchExcel -Pattern '受注' -Path $Path @More 6>$null 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { ConvertTo-Slash ([string]$_) }) }
     $said = @(& $warn $dir @{ IncludeWord = $true })
     Assert-Equal 1 $said.Count
-    Assert-Match $said[0] '（\.doc）は扱えないため、探していない文書が 1 件あります: 下/古い\.doc。Word で \.docx に'
+    Assert-Match $said[0] '（\.doc）は扱えないため、探していない文書が 1 件あります: 下/古い\.doc。「古い形式.*」（Convert-OldFormat\.ps1）で \.docx に'
     Assert-Match @(& $warn (Join-Path $dir '下/古い.doc') @{ IncludeWord = $true })[0] '古い\.doc' '.doc だけを指定したとき'
     Assert-Equal 0 @(& $warn $dir @{ NoExcel = $true } | Where-Object { $_ -match '\.doc' }).Count 'Word を探さないときは言わない'
 }
