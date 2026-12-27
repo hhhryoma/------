@@ -65,6 +65,41 @@ Test-Case 'Invoke-SendTo: 提出前チェックの結果を保存する（「送
     Assert-True ((Get-ResultFiles $outDir).Count -ge 2) '結果を上書きした'
 }
 
+Test-Case 'Invoke-SendTo: 飛ばしたファイルなどの知らせがあれば、最後に件数を出し、結果の Excel と差分の画面にも書く' {
+    $dir = New-TestDir
+    $books = Join-Path $dir '提出物'
+    New-Item -ItemType Directory -Path $books | Out-Null
+    Copy-Item -LiteralPath (Join-Path $script:Fixtures 'deliverable/good.xlsx') -Destination $books
+    $outDir = Join-Path $dir '結果'
+    $text = Get-HostText { $null = & $SendTo -Action Check -OutDir $outDir -NoOpen -NoPause $books }
+    Assert-NotMatch $text '確かめてほしいこと' '知らせの無いとき'
+    Assert-Equal @('指摘一覧', 'ファイル別') (Read-XlsxSheet (Get-ResultFiles $outDir)[0]).Sheets
+
+    foreach ($n in '旧資料.doc', '説明.pptx') { [System.IO.File]::WriteAllText((Join-Path $books $n), 'x') }
+    $outDir2 = Join-Path $dir '結果2'
+    $text = Get-HostText { $null = & $SendTo -Action Check -OutDir $outDir2 -NoOpen -NoPause $books 3>$null }
+    Assert-Match $text 'チェックしていないファイル 1 件（PowerPoint 1 件）: 説明\.pptx[\s\S]+確かめてほしいことが 2 件あります（上の黄色の行。結果のファイルにも書き足しました）'
+    $sheet = Read-XlsxSheet (Get-ResultFiles $outDir2)[0] 3
+    Assert-Equal @('指摘一覧', 'ファイル別', '知らせ') $sheet.Sheets
+    Assert-Match $sheet.Rows[2]['B'] '^古い形式（\.doc）'
+
+    # まとめたブックには「知らせ」のシートを足さない（目次に書く）
+    $outDir3 = Join-Path $dir '結果3'
+    $text = Get-HostText { $null = & $SendTo -Action Merge -OutDir $outDir3 -NoOpen -NoPause $books 3>$null }
+    Assert-Match $text '確かめてほしいことが 1 件あります（上の黄色の行）'
+    Assert-True ((Read-XlsxSheet (Get-ResultFiles $outDir3)[0]).Sheets -notcontains '知らせ')
+
+    # 差分: 版数が無く更新日時で決めたことは、画面にも書く
+    $a = Join-Path $dir 'a.xlsx'; $b = Join-Path $dir 'b.xlsx'
+    New-VersionBook $a '受注'
+    New-VersionBook $b '受注明細'
+    (Get-Item -LiteralPath $a).LastWriteTime = (Get-Date).AddDays(-1)
+    $outDir4 = Join-Path $dir '結果4'
+    $null = Get-HostText { $null = & $SendTo -Action Compare -OutDir $outDir4 -NoOpen -NoPause $a $b 3>$null }
+    Assert-Match ([System.IO.File]::ReadAllText(@(Get-ChildItem -LiteralPath $outDir4 -Filter '*.html')[0].FullName)) '確かめてほしいこと 1 件</summary><ul[^>]*><li>版数で旧・新を決められないため'
+    Assert-Equal '知らせ' @((Read-XlsxSheet (Get-ResultFiles $outDir4)[0]).Sheets)[-1]
+}
+
 Test-Case 'Invoke-SendTo: 差分は 2 つを選び、版数（無ければ更新日時）の古い方を旧にする' {
     $dir = New-TestDir
     $v10 = Join-Path $dir '受注_v1.0.xlsx'

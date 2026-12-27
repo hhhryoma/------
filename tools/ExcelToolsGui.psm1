@@ -38,7 +38,7 @@ function Get-GuiCatalog {
             Verbatim = @(& $get 'Verbatim' @()); AllowEmpty = @(& $get 'AllowEmpty' @())
             Output = $output; OutputName = [string](& $get 'OutputName' $t.Label); Open = $open
             WhatIf = [bool](& $get 'WhatIf' $false); Confirm = [string](& $get 'Confirm' ''); ConfirmWhen = [string](& $get 'ConfirmWhen' '')
-            ConfirmArguments = (& $get 'ConfirmArguments' @{}); Console = [bool](& $get 'Console' $false)
+            ConfirmArguments = (& $get 'ConfirmArguments' @{}); Console = [bool](& $get 'Console' $false); NoticeSheet = [bool](& $get 'NoticeSheet' $true)
             Once = @(& $get 'Once' @()); BackupName = [string](& $get 'BackupName' '書き換える前'); LatestBackup = [string](& $get 'LatestBackup' '')
             ImagePath = (Get-GuiImagePath ([string](& $get 'Image' '')))
         }
@@ -535,6 +535,63 @@ function Receive-GuiToolRun {
         $Run.Runspace.Dispose()
     }
     return $state
+}
+
+function Add-GuiNotice {
+    #     受け取った行（Receive-GuiToolRun の Messages）のうち、知らせ（警告と黄色の行）を一覧に足す
+    param($Notices, $Messages)
+    $yellow = @($Messages | Where-Object { @('Yellow', 'DarkYellow') -contains $_.Color })
+    if ($yellow.Count -eq 0) { return }
+    Import-Module (Join-Path $PSScriptRoot 'ExcelTools.psm1') -DisableNameChecking
+    foreach ($m in $yellow) { Add-RunNotice $Notices ($m.Text -replace '^警告: ', '') $m.Color }
+}
+
+function Split-GuiLine {
+    #     1 行を、幅（全角は 2）に収まるように区切る。英数字の続き（Word・ファイル名など）の途中では、なるべく区切らない
+    param([string] $Text, [int] $Width)
+    $start = 0
+    $used = 0
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $w = if ([int]$Text[$i] -lt 0x100) { 1 } else { 2 }
+        if ($used + $w -gt $Width -and $i -gt $start) {
+            $cut = $i
+            while ($cut -gt $start -and $Text[$cut] -match '[!-~]' -and $Text[$cut - 1] -match '[!-~]') { $cut-- }
+            if ($cut - $start -lt ($i - $start) / 2) { $cut = $i }
+            $Text.Substring($start, $cut - $start)
+            $start = $cut
+            $i = $cut
+            $used = 0
+            $w = if ([int]$Text[$i] -lt 0x100) { 1 } else { 2 }
+        }
+        $used += $w
+    }
+    if ($start -lt $Text.Length) { $Text.Substring($start) }
+}
+
+function Format-GuiNotice {
+    #     知らせを、記録の欄に出す行にする（折り返さない欄なので、長い文は区切る。多いときは最初の 10 件まで）
+    param($Notices, [int] $Width = 100)
+    $n = 0
+    foreach ($text in $Notices) {
+        $n++
+        if ($n -gt 10) { '・ほか {0} 件（上の黄色の行を見てください）' -f ($Notices.Count - 10); break }
+        $lines = New-Object System.Collections.Generic.List[string]
+        foreach ($l in ($text -split "`n")) { foreach ($part in (Split-GuiLine $l $Width)) { $lines.Add($part) } }
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($i -ge 6) { '  …'; break }
+            if ($i -eq 0) { '・' + $lines[$i] } else { '  ' + $lines[$i] }
+        }
+    }
+}
+
+function Get-GuiNoticeTarget {
+    #     知らせを書き足す結果のファイル（今回の実行で書いた Excel と差分の画面）。できた Excel をそのまま資料に使う処理では、何も書き足さない
+    param($Entry, $Arguments, [string] $ResultPath, [datetime] $Since)
+    if (-not $Entry.NoticeSheet) { return }
+    $paths = @($Entry.Output | Where-Object { $Arguments.Contains($_) } | ForEach-Object { [string]$Arguments[$_] }) + @($ResultPath)
+    foreach ($p in ($paths | Where-Object { $_ } | Select-Object -Unique)) {
+        if ((Test-Path -LiteralPath $p -PathType Leaf) -and (Get-Item -LiteralPath $p).LastWriteTime -ge $Since) { $p }
+    }
 }
 
 function Receive-GuiToolRunTail {
@@ -1760,6 +1817,7 @@ function Invoke-GuiRun {
     $s.OpenButton.Enabled = $false
     $s.FolderButton.Enabled = $false
     $s.ResultLabel.Text = ''
+    $s.Notices = New-Object System.Collections.Generic.List[string]
     Write-GuiLog ''
     $mode = ''
     if ($whatIf) { $mode = '（試しに実行。ファイルは書き換えません）' }
@@ -1801,6 +1859,7 @@ function Set-GuiRunning {
         $s.Progress.Style = [System.Windows.Forms.ProgressBarStyle]::Marquee
         $s.Progress.MarqueeAnimationSpeed = 30
         $s.Status.Text = '実行しています…'
+        $s.Status.BackColor = [System.Drawing.Color]::Empty
         $s.Form.Cursor = [System.Windows.Forms.Cursors]::AppStarting
     }
     else {
@@ -1824,6 +1883,7 @@ function Update-GuiRun {
         return
     }
     foreach ($m in $r.Messages) { Write-GuiLog $m.Text $m.Color -NoNewLine:$m.NoNewLine }
+    Add-GuiNotice $s.Notices $r.Messages
     if ($r.Progress -and -not $r.Completed) {
         if ($r.Progress.Percent -ge 0 -and -not $r.Progress.Completed) {
             $s.Progress.Style = [System.Windows.Forms.ProgressBarStyle]::Continuous
@@ -1856,10 +1916,23 @@ function Update-GuiRun {
         Write-GuiLog ('間違えたときは、「{0}」で、書き換える前に戻せます。' -f $restore.Label) 'Gray'
     }
     if ($r.Succeeded) {
-        $s.LastRun.State = '終わりました（{0:N1} 秒）' -f $r.Seconds
-        Write-GuiLog $s.LastRun.State 'Green'
-        $s.Status.Text = '終わりました'
         Set-GuiResult $s.Entry $s.RunArguments $s.RunStarted
+        $s.LastRun.State = '終わりました（{0:N1} 秒）' -f $r.Seconds
+        $s.Status.Text = '終わりました'
+        if ($s.Notices.Count -eq 0) { Write-GuiLog $s.LastRun.State 'Green' }
+        else {
+            # 知らせは、出力の表に流れて見えなくなるので、最後にまとめてもう一度出す
+            $count = '確かめてほしいこと {0} 件' -f $s.Notices.Count
+            Write-GuiLog ''
+            Write-GuiLog ($count + ':') 'DarkYellow'
+            foreach ($l in (Format-GuiNotice $s.Notices)) { Write-GuiLog $l 'DarkYellow' }
+            $written = @(Get-GuiNoticeTarget $s.Entry $s.RunArguments $s.ResultPath $s.RunStarted | Where-Object { Add-ResultNotice $_ $s.Notices })
+            if ($written.Count -gt 0) { Write-GuiLog '結果のファイルにも書き足しました。' 'Gray' }
+            $s.LastRun.State += '。' + $count
+            Write-GuiLog $s.LastRun.State 'DarkYellow'
+            $s.Status.Text += '。' + $count
+            $s.Status.BackColor = [System.Drawing.Color]::FromArgb(255, 230, 153)
+        }
         if ($s.ResultPath -and $s.OpenResult.Checked -and -not $s.Quiet) { Open-GuiPath $s.ResultPath }
     }
     else {

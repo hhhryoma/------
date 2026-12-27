@@ -2971,7 +2971,7 @@ if ($keptFolders.Count -gt 0) { Write-Host ('前に残した「書き換える�
 Write-OldFormatNotice $oldFormat '置換していない'
 Write-OldFormatNotice $oldWord '置換していない' -Word
 if ($wordFiles.Count -gt 0) { Write-Warning ('Word の文書は置換していません（{0} 件）: {1}。Word も置換するときは、-IncludeWord（画面では「Word の文書も置き換える」）を付けてください' -f $wordFiles.Count, (Join-FileName $wordFiles.Values)) }
-if ($unread.Count -gt 0) { Write-Host ('Excel・Word ではないため、置換していないファイル {0}' -f (Format-UnreadFile $unread)) }
+if ($unread.Count -gt 0) { Write-Host ('Excel・Word ではないため、置換していないファイル {0}' -f (Format-UnreadFile $unread)) -ForegroundColor Yellow }
 if ($files.Count -eq 0) { Write-Warning ('対象の Excel ファイル（.xlsx / .xlsm）{0}がありません。' -f $(if ($IncludeWord) { 'と Word の文書（.docx / .docm）' })); return }
 $backupFolders = Get-BackupFolderNames $files.ToArray()
 $renamed = New-Object System.Collections.Generic.List[string]   # 前に残したファイルと名前が同じため、番号を付けて残したもの
