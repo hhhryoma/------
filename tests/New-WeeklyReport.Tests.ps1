@@ -307,7 +307,7 @@ Test-Case 'New-WeeklyReport: Redmine の CSV（見出しの「#」）を課題�
 
 Test-Case 'New-WeeklyReport: 完了日の無い完了と、日付として読めない欄を知らせる（空欄・「-」・「未定」は知らせない）' {
     $dir = New-TestDir
-    @('障害番号,障害内容,状態,起票日,担当者,修正日', 'B-1,登録できない,完了,2026/10/20,佐藤,2026/10/21', 'B-2,合計が違う,対応中,2026/10/20,佐藤,') | Set-Content -LiteralPath (Join-Path $dir '障害管理表.csv') -Encoding UTF8
+    @('障害番号,障害内容,状態,起票日,担当者,直した日', 'B-1,登録できない,完了,2026/10/20,佐藤,2026/10/21', 'B-2,合計が違う,対応中,2026/10/20,佐藤,') | Set-Content -LiteralPath (Join-Path $dir '障害管理表.csv') -Encoding UTF8
     @('課題No,件名,状態,期限,担当,起票日,完了日', 'Q-1,締め日の確認,回答待ち,来週,鈴木,2026/10/20,', 'Q-2,色,完了,-,鈴木,2026/10/20,2026/10/21', 'Q-3,文言,回答待ち,未定,鈴木,2026/10/20,', 'Q-4,帳票,回答待ち,月末ごろ,鈴木,2026/10/20,') | Set-Content -LiteralPath (Join-Path $dir '課題管理表.csv') -Encoding UTF8
     $wbs = Join-Path $dir 'WBS.xlsx'
     New-SheetsBook $wbs ([ordered]@{ 'WBS' = @(@('WBS', 'タスク名', '担当者', '予定開始日', '予定終了日', '実績終了日', '進捗率'), @('1.1', '画面設計', '佐藤', '2026/10/12', '2026/10/21', '', '100%'), @('1.2', '帳票設計', '佐藤', '2026/10/12', '2026/10/21', '2026/10/21', '100%')) })
@@ -317,6 +317,22 @@ Test-Case 'New-WeeklyReport: 完了日の無い完了と、日付として読め
     Assert-Equal @(
         '日付として読めないため、日付の無いものとして数えたところ: 課題の期限 2 件（「来週」「月末ごろ」）',
         '完了日が無いため、「今週の完了」に数えていない完了: 障害 1 件・WBS のタスク 1 件。完了日の列があるときは、見出しが「完了日」（WBS は「実績終了日」）などになっているか確かめてください') @($warnings | ForEach-Object { $_.Message })
+}
+
+Test-Case 'New-WeeklyReport: 候補の見出しが 2 つ以上ある表（No と不具合ID・概要と障害内容・対応日と完了日）は、CSV でも Excel でも同じ列を読む' {
+    $dir = New-TestDir
+    $rows = @(@('No', '優先度', '不具合ID', '概要', '障害内容', '重要度', '起票日', '対応日', '完了日', '状態'),
+        @('1', '低', 'B-101', '短い説明', '登録できない', '高', '2026/10/20', '2026/10/12', '2026/10/21', '完了'),
+        @('2', '低', 'B-102', '短い説明', '合計が違う', '高', '2026/10/20', '', '', '対応中'))
+    $csv = Join-Path $dir '障害管理表.csv'
+    $rows | ForEach-Object { $_ -join ',' } | Set-Content -LiteralPath $csv -Encoding UTF8
+    $xlsx = Join-Path $dir '障害管理表.xlsx'
+    New-SheetsBook $xlsx ([ordered]@{ '障害' = $rows })
+    foreach ($file in $csv, $xlsx) {
+        $text = Get-HostText { $script:items = @(& $WeeklyReport -BugList $file -AsOf '2026-10-23') }
+        Assert-Equal @('B-102: 合計が違う|高・対応中') @($script:items | ForEach-Object { '{0}|{1}' -f $_.Title, $_.Note }) (Split-Path $file -Leaf)
+        Assert-Match $text '・今週: 起票 2 件・完了 1 件' (Split-Path $file -Leaf)
+    }
 }
 
 Test-Case 'New-WeeklyReport: 英字の大文字・小文字だけが違う担当者（Nguyen・NGUYEN・nguyen）は同じ人として 1 つにまとめる' {

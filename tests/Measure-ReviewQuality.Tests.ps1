@@ -100,6 +100,23 @@ function New-ReviewLogs {
     return $logDir
 }
 
+Test-Case 'Measure-ReviewQuality: 候補の見出しが 2 つ以上ある CSV（優先度と重要度・内容と指摘内容）も、Excel と同じ列を読む' {
+    $dir = New-TestDir
+    $csv = Join-Path $dir '指摘管理表.csv'
+    @('資料名,設計書,内容,指摘内容,優先度,重要度,状態', 'x.pptx,DD01.xlsx,短い説明,桁数が違う,低,高,対応中') | Set-Content -LiteralPath $csv -Encoding UTF8
+    $xlsx = Join-Path $dir '指摘管理表.xlsx'
+    New-FindingBook $xlsx '指摘' @('資料名', '設計書', '内容', '指摘内容', '優先度', '重要度', '状態') @(, @('x.pptx', 'DD01.xlsx', '短い説明', '桁数が違う', '低', '高', '対応中'))
+    foreach ($file in $csv, $xlsx) {
+        $out = Join-Path $dir ('結果_{0}.xlsx' -f [System.IO.Path]::GetExtension($file).TrimStart('.'))
+        $null = & $QualityTool $file -OutXlsx $out 6>$null
+        $index = [array]::IndexOf(@((Read-XlsxSheet $out).Sheets), '未完了') + 1
+        $row = @((Read-XlsxSheet $out $index).Rows[2].Values)
+        Assert-True ($row -contains '桁数が違う') ('指摘内容: ' + (Split-Path $file -Leaf))
+        Assert-True ($row -contains '高') ('重要度: ' + (Split-Path $file -Leaf))
+        Assert-True ($row -notcontains '短い説明') ('内容は読まない: ' + (Split-Path $file -Leaf))
+    }
+}
+
 Test-Case 'Measure-ReviewQuality: -ReviewLog でレビュー工数密度を出し、指摘密度との 2 軸でゾーンに分ける' {
     $dir = New-TestDir
     $csv = New-Findings $dir
