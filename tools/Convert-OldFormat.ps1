@@ -327,7 +327,6 @@ elseif ($done.Count -gt 0) {
     else { Write-Host '元のファイルも残しています。両方あると、検索などで同じ内容が 2 回出ます。新しいファイルを開いて確かめたら、元のファイルは別のフォルダに移してください' }
 }
 if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
-if ($failed.Count -gt 0) { exit 1 }
 
 # .SYNOPSIS
 #     古い形式の Excel（.xls・.xlsb）と Word（.doc）を、まとめて新しい形式（.xlsx・.docx）で保存し直します。元のファイルは残します。
@@ -372,8 +371,7 @@ if ($failed.Count -gt 0) { exit 1 }
 #     フォルダの分け方のまま別のフォルダに保存し、結果の一覧も保存します。
 #
 # .OUTPUTS
-#     ファイルごとに 1 件。Status（変えた・もうある・変えられない・変える・取りやめた）・Name・NewName・Note・Source・Destination・Folder。
-#     変えられないファイルがあれば、終了コードは 1
+#     ファイルごとに 1 件。Status（変えた・もうある・変えられない・変える・取りやめた）・Name・NewName・Note・Source・Destination・Folder
 #
 # .NOTES
 #     要件: PowerShell 5.1 以降。同じフォルダに ExcelTools.psm1 が必要です。

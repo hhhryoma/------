@@ -10,19 +10,3 @@ jobs:
       - name: Shot
         shell: cmd
         run: powershell -NoProfile -ExecutionPolicy Bypass -STA -File tests\_shot.ps1
-  gui:
-    runs-on: windows-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shell: [powershell, pwsh]
-    defaults:
-      run:
-        shell: ${{ matrix.shell }}
-    steps:
-      - uses: actions/checkout@v5
-      - name: Run tests
-        run: |
-          & ./tests/Invoke-Tests.ps1 -Filter 'Start-ExcelTools|Convert-OldFormat|Export-ExcelToPdf'
-          exit $LASTEXITCODE

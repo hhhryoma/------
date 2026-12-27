@@ -66,7 +66,6 @@ function Invoke-ConvertOld {
     Set-Item -Path 'function:global:New-Object' -Value $replaced
     try { $script:ConvertHost = Get-HostText { & $ConvertOld @Options 3>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.WarningRecord]) { Write-Host "警告: $_" } else { $rows.Add($_) } } } }
     finally { Remove-Item -Path 'function:global:New-Object' }
-    $script:ConvertExit = $LASTEXITCODE
     $byName = @{}
     foreach ($r in $rows) { $byName[$r.Name.Replace('\', '/')] = $r }
     return $byName
@@ -140,13 +139,14 @@ Test-Case 'Convert-OldFormat: もう一度実行すると、新しい形式の�
     Assert-Equal 8 @(Get-ChildItem -LiteralPath $src -File).Count '「一覧 (3)」のようなファイルを増やさない'
 }
 
-Test-Case 'Convert-OldFormat: 開けない・保存できないファイルがあっても残りを続け、理由を知らせて終了コード 1 で終わる。書きかけのファイルは残さない' {
+Test-Case 'Convert-OldFormat: 開けない・保存できないファイルがあっても残りを続け、理由を知らせる（結果の一覧も保存する）。書きかけのファイルは残さない' {
     $src = New-TestDir
     New-OldFile $src '保護された表.xls', '書けない表.xls', '一覧.xls', '手順.doc', '議事録.doc'
     $office = New-FakeOffice -Missing Word
-    $r = Invoke-ConvertOld $office @{ Path = $src }
+    $xlsx = Join-Path (New-TestDir) '結果.xlsx'
+    $r = Invoke-ConvertOld $office @{ Path = $src; OutXlsx = $xlsx }
     Assert-Equal '変えられない|変えられない|変えた|変えられない|変えられない' (@('保護された表.xls', '書けない表.xls', '一覧.xls', '手順.doc', '議事録.doc' | ForEach-Object { $r[$_].Status }) -join '|')
-    Assert-Equal 1 $script:ConvertExit
+    Assert-Equal 4 @((Read-XlsxSheet -Path $xlsx -Index 1).Rows.Values | Where-Object { $_['A'] -eq '変えられない' }).Count
     Assert-Match $r['保護された表.xls'].Note 'パスワードを外してから、もう一度実行してください'
     Assert-Match $r['書けない表.xls'].Note 'ディスクの空き領域が不足しています'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $src '書けない表.xlsx'))) '書きかけのファイルを残さない'
