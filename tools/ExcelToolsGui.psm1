@@ -39,7 +39,7 @@ function Get-GuiCatalog {
             Output = $output; OutputName = [string](& $get 'OutputName' $t.Label); Open = $open
             WhatIf = [bool](& $get 'WhatIf' $false); Confirm = [string](& $get 'Confirm' ''); ConfirmWhen = [string](& $get 'ConfirmWhen' '')
             ConfirmArguments = (& $get 'ConfirmArguments' @{}); Console = [bool](& $get 'Console' $false)
-            BackupName = [string](& $get 'BackupName' '書き換える前'); LatestBackup = [string](& $get 'LatestBackup' '')
+            Once = @(& $get 'Once' @()); BackupName = [string](& $get 'BackupName' '書き換える前'); LatestBackup = [string](& $get 'LatestBackup' '')
             ImagePath = (Get-GuiImagePath ([string](& $get 'Image' '')))
         }
     }
@@ -663,11 +663,11 @@ function Add-GuiRecent {
 }
 
 function Get-GuiValuesToSave {
-    #     保存する入力（結果の保存先・日付・試しに実行などを除く）
+    #     保存する入力（結果の保存先・日付・試しに実行・その回だけの入力（Once）などを除く）
     param($Entry, $Fields, [hashtable] $Values)
     $keep = @{}
     foreach ($f in $Fields) {
-        if ($Entry.Output -contains $f.Name -or $f.Kind -eq 'Date') { continue }
+        if ($Entry.Output -contains $f.Name -or $Entry.Once -contains $f.Name -or $f.Kind -eq 'Date') { continue }
         $v = $Values[$f.Name]
         if ($null -eq $v) { continue }
         $keep[$f.Name] = $v

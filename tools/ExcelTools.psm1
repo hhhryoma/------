@@ -1349,6 +1349,7 @@ function Export-Workbook {
     #     Sheets: @(@{ Name; Columns = @(@{ Header; Width }); Rows = @(@{ Values = @(...); Link = @{ Column; Path; Location; Tooltip } }) })
     #       Values の数値（int / long / double）は数値のセルとして、日付（datetime）は日付のセル（yyyy/mm/dd）として書く
     #       Values に @{ Runs = @(@{ Text; Style }) } を渡すと、部分ごとに書式を付けた文字列にする（Style: Deleted / Inserted / なし）
+    #       Columns に Choices（文字の並び）を渡すと、その列に、選んで入れられるリスト（入力規則）を付ける
     #       Link は Values の Column 番目（0 始まり）のセルに付ける外部リンク。Path のファイルの Location（'シート'!セル）を開く
     #       Charts: そのシートの表から作るグラフ（ConvertTo-ChartXml）。表の右に縦に並べて置く
     #       Shapes: 図形（四角・文字・矢印。ConvertTo-ShapeAnchorXml）。Grid: @{ ColumnWidth; RowHeight } で、列と行を同じ大きさのます目にし、
@@ -1487,6 +1488,11 @@ function Export-Workbook {
         }
         [void]$xml.Append('</sheetData>')
         if ($hasTable) { [void]$xml.Append(('<autoFilter ref="A1:{0}{1}"/>' -f $lastCol, $rowCount)) }
+        $choices = @(for ($i = 0; $i -lt $colCount; $i++) {
+                if (-not $s.Columns[$i].Choices -or $rowCount -lt 2) { continue }
+                '<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="{0}2:{0}{1}"><formula1>"{2}"</formula1></dataValidation>' -f $colNames[$i], $rowCount, (ConvertTo-XmlText ($s.Columns[$i].Choices -join ','))
+            })
+        if ($choices.Count -gt 0) { [void]$xml.Append(('<dataValidations count="{0}">{1}</dataValidations>' -f $choices.Count, ($choices -join ''))) }
         if ($linkCount -gt 0) { [void]$xml.Append('<hyperlinks>').Append($links.ToString()).Append('</hyperlinks>') }
         [void]$xml.Append('<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape"/>')
         $charts = @($s.Charts | Where-Object { $_ })

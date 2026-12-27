@@ -26,6 +26,7 @@
 #       ConfirmArguments  確認で「はい」を選んだときに付ける引数（ツールの確認を省くため）
 #       Console      PowerShell の画面で実行する（Copilot とのやり取りなど、途中で入力が要るもの）
 #       Image        イメージ図（gui\images の PNG のファイル名）。書くと「イメージ図」のボタンを出し、「ツールの説明」でも見られる
+#       Once         次に開いたときに残さない入力（その回の一覧など、残すと別の実行で間違いのもとになる引数）
 #       BackupName   書き換える前のファイルを自動で残すフォルダの名前の先頭（省略時は「書き換える前」）
 #       LatestBackup いちばん新しい「書き換える前_日時」のフォルダを、最初から入れておく引数（元に戻す処理）
 #       Keywords     探すときの言葉
@@ -96,8 +97,8 @@
             Id = 'Replace'; Label = '文字を置き換える（置換）'; Group = '設計書を作る・直す'; Tool = 'Replace-Excel.ps1'
             Summary = '複数の Excel と Word の文字を、まとめて置き換えます。最初は「試しに実行」で、変わる箇所を確かめてください。'
             Image = 'replace-excel.png'
-            Main = @('Pattern', 'Replacement', 'Path', 'SimpleMatch', 'IncludeWord', 'IncludeName', 'IncludeFileName', 'ListPath', 'BackupDir', 'OutXlsx')
-            Labels = @{ Pattern = '置き換える文字'; Replacement = '置き換えた後の文字'; Path = '対象のファイル・フォルダ'; SimpleMatch = '入れた文字をそのまま置き換える'; IncludeWord = 'Word の文書も置き換える'; IncludeName = 'シートの名前も置き換える'; IncludeFileName = 'ファイルの名前も置き換える'; ListPath = '置換リスト（CSV）'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '置き換えた箇所の一覧の保存先' }
+            Main = @('Pattern', 'Replacement', 'Path', 'SimpleMatch', 'IncludeWord', 'IncludeName', 'IncludeFileName', 'Selection', 'ListPath', 'BackupDir', 'OutXlsx')
+            Labels = @{ Pattern = '置き換える文字'; Replacement = '置き換えた後の文字'; Path = '対象のファイル・フォルダ'; SimpleMatch = '入れた文字をそのまま置き換える'; IncludeWord = 'Word の文書も置き換える'; IncludeName = 'シートの名前も置き換える'; IncludeFileName = 'ファイルの名前も置き換える'; Selection = '置き換える箇所を選んだ一覧'; ListPath = '置換リスト（CSV）'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '置き換えた箇所の一覧の保存先' }
             Notes = @{
                 Pattern = '大文字と小文字は区別しません。置換リストを使うときは、空欄にします。'; Replacement = '空欄にすると、文字を消します。'
                 Path = 'フォルダを入れると、中のフォルダも全部置き換えます。いくつでも入れられます。'
@@ -105,13 +106,14 @@
                 IncludeWord = 'チェックを外すと、Excel だけを置き換えます。'
                 IncludeName = 'チェックを入れると、シートの名前と名前の定義も置き換えて、それを使っている数式やリンクも直します。'
                 IncludeFileName = 'チェックを入れると、ファイル名も変えて、中のリンクも直します。Teams やメールに貼ったリンクは切れることがあります。'
+                Selection = 'ふだんは空欄です。残したい箇所があるときは、「試しに実行」でできた Excel の「置換する」を × にして保存し、閉じてから入れます。ほかの欄は、試したときのままにします。'
                 ListPath = 'いくつもの言葉を一度に置き換えるときに使います。「置換前」「置換後」の列がある CSV です。'
                 BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'; OutXlsx = ''
             }
-            Required = @('Path'); Hide = @('Force'); Defaults = @{ SimpleMatch = $true; IncludeWord = $true }; Verbatim = @('Pattern', 'Replacement'); AllowEmpty = @('Replacement')
+            Required = @('Path'); Hide = @('Force'); Once = @('Selection'); Defaults = @{ SimpleMatch = $true; IncludeWord = $true }; Verbatim = @('Pattern', 'Replacement'); AllowEmpty = @('Replacement')
             Output = @('OutXlsx'); OutputName = '置換'
             WhatIf = $true; Confirm = 'ファイルの文字を置き換えます。よろしいですか？'; ConfirmArguments = @{ Force = $true }
-            Keywords = '置換 一括 シート名 ファイル名 リネーム 名前の定義 Word ワード docx 小文字 大文字 グラフ 図形 SmartArt コメント ヘッダー フッター 正規表現'
+            Keywords = '置換 一括 選ぶ 除外 一部だけ 残す シート名 ファイル名 リネーム 名前の定義 Word ワード docx 小文字 大文字 グラフ 図形 SmartArt コメント ヘッダー フッター 正規表現'
             Details = @{
                 Target = '置き換えるところ', '選ばなければ、数式のほかを全部置き換えます。Value はセルの文字、Formula は数式、Comment はコメント、Shape は図形やグラフの文字、HeaderFooter はヘッダーとフッター、Validation は入力規則です。Word では、Value が本文と表、Shape がテキストボックスです。'
             }

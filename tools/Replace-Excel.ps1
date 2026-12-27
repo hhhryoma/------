@@ -27,6 +27,8 @@ param(
     [string] $SheetNamePattern,
     [string] $SheetNameExclude,
 
+    [string] $Selection,
+
     [string] $BackupDir,
 
     [switch] $Force,
@@ -130,6 +132,12 @@ if ($BackupDir) { $BackupDir = $ExecutionContext.SessionState.Path.GetUnresolved
 if ($OutXlsx) {
     $OutXlsx = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutXlsx)
     if ([System.IO.Path]::GetExtension($OutXlsx) -ne '.xlsx') { throw "-OutXlsx の拡張子は .xlsx にしてください: $OutXlsx" }
+}
+
+if ($Selection) {
+    $Selection = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Selection)
+    if (-not (Test-Path -LiteralPath $Selection -PathType Leaf)) { throw "箇所の一覧（-Selection）が見つかりません: $Selection" }
+    if (@('.xlsx', '.xlsm') -notcontains [System.IO.Path]::GetExtension($Selection)) { throw "箇所の一覧（-Selection）には、-WhatIf -OutXlsx（画面では「試しに実行」）で作った Excel（.xlsx）を指定してください: $Selection" }
 }
 
 Update-TypeData -TypeName 'ReplaceExcel.Item' -DefaultDisplayPropertySet File, Location, Kind, Result, Change -Force -WhatIf:$false
@@ -311,8 +319,8 @@ function Update-SharedFormulas {
     #     共有数式（Excel が数式をコピーしたときの保存形式。先頭のセルにだけ数式があり、写しのセルはそれを位置に合わせてずらして使う）を置換する。
     #     写しのセルも、それぞれの位置の数式で置換する。置換した後も「先頭の数式をずらしたもの」になっていれば先頭の数式だけを書き換え、
     #     一部のセルだけが変わるときなどは、各セルに数式を書いて共有をやめる。
-    #     返り値: 共有数式のセル番地 → 置換したら @(置換前, 置換後)、変わらなければ $null
-    param($Cells)
+    #     返り値: 共有数式のセル番地 → 置換する箇所の記録、変わらなければ $null
+    param($Cells, [string] $SheetName)
 
     $groups = [ordered]@{}
     foreach ($x in $Cells) {
@@ -334,7 +342,9 @@ function Update-SharedFormulas {
             if ($m -ne $master) { $m.Text = Move-FormulaReference $master.Text ($m.Row - $master.Row) ($m.Col - $master.Col) }
             $m.New = $m.Text
             $res = Invoke-StringReplace $m.Text
-            if ($res) { $m.New = $res[1]; $result[$m.Ref] = $res; $changed = $true }
+            if (-not $res) { continue }
+            $result[$m.Ref] = New-ReplaceItem $SheetName $m.Ref '数式' ('=' + $res[0]) ('=' + $res[1])
+            if (Test-Chosen $result[$m.Ref] -AnyAfter:($script:Masks.Count -gt 0)) { $m.New = $res[1]; $changed = $true }
         }
         if (-not $changed) { continue }
         $keep = $true
@@ -352,7 +362,7 @@ function Update-SharedFormulas {
 
 function Update-HeaderFooter {
     #     ヘッダー・フッターの文字を置換する（書式（&"フォント" など）と、ページ番号などの項目はそのまま。項目をまたぐ一致は置換しない）。
-    #     返り値: 置換した位置ごとの @{ Name; Before; After }
+    #     返り値: 置換する位置ごとの記録
     param([System.Xml.XmlDocument] $Doc, [string] $FileName, [string] $SheetName)
 
     $result = New-Object System.Collections.Generic.List[object]
@@ -372,23 +382,25 @@ function Update-HeaderFooter {
         }
         if ($run.Count -gt 0) { $runs.Add($run) }
         $changed = $false
+        $original = @($tokens | ForEach-Object { $_.InnerText })
         foreach ($r in $runs) { if (Invoke-TextReplace $r.ToArray()) { $changed = $true } }
         if (-not $changed) { continue }
-        $text = Join-HeaderFooterText $tokens
-        if ($text.Length -gt 255) {
-            # ヘッダー・フッターは 255 文字まで（超えると Excel が開くときに修復する）
-            Write-Warning ("{0}: シート「{1}」の{2}は、置換すると 255 文字を超えるため置換しません。" -f $FileName, $SheetName, $label)
-            continue
-        }
+        # ヘッダー・フッターは 255 文字まで（超えると Excel が開くときに修復する）
+        $tooLong = '{0}: シート「{1}」の{2}は、置換すると 255 文字を超えるため置換しません。' -f $FileName, $SheetName, $label
+        if ((Join-HeaderFooterText $tokens).Length -gt 255) { Write-Warning $tooLong; continue }
         $after = Get-HeaderFooterSections $tokens
+        $items = New-Object System.Collections.Generic.List[object]
         foreach ($key in @('L', 'C', 'R')) {
             $b = [string](@($before | Where-Object { $_.Key -eq $key }) | ForEach-Object { $_.Text })
             $a = [string](@($after | Where-Object { $_.Key -eq $key }) | ForEach-Object { $_.Text })
-            if ($a -cne $b) {
-                $section = @{ L = '左'; C = '中央'; R = '右' }[$key]
-                $result.Add([pscustomobject]@{ Name = ('{0}（{1}）' -f $label, $section); Before = $b; After = $a })
-            }
+            if ($a -ceq $b) { continue }
+            $item = New-ReplaceItem $SheetName $null 'ヘッダー・フッター' $b $a ('{0}（{1}）' -f $label, @{ L = '左'; C = '中央'; R = '右' }[$key])
+            if (-not (Test-Chosen $item)) { for ($i = 0; $i -lt $tokens.Count; $i++) { if ($tokens[$i].Section -eq $key) { $tokens[$i].InnerText = $original[$i] } } }
+            $items.Add($item)
         }
+        $text = Join-HeaderFooterText $tokens
+        if ($text.Length -gt 255) { Write-Warning $tooLong; continue }
+        foreach ($item in $items) { $result.Add($item) }
         $hf.InnerText = $text
     }
     return , $result
@@ -397,7 +409,7 @@ function Update-HeaderFooter {
 function Update-DataValidations {
     #     入力規則のリスト（"未着手,完了" のように直接書いたもの）と、入力時・エラーのメッセージを置換する。
     #     ほかのシートの範囲を参照するリストや条件の数式は、-Target Formula のときだけ置換する。
-    #     返り値: 置換した箇所ごとの @{ Cell; Name; Before; After }
+    #     返り値: 置換する箇所ごとの記録
     param([System.Xml.XmlDocument] $Doc, [string] $FileName, [string] $SheetName)
 
     $result = New-Object System.Collections.Generic.List[object]
@@ -418,13 +430,15 @@ function Update-DataValidations {
                     Write-Warning ("{0}: 入力規則のリスト（{1}!{2}）は、置換すると 255 文字を超えるため置換しません。" -f $FileName, $SheetName, $range)
                     continue
                 }
-                $v.Node.InnerText = '"' + $new.Replace('"', '""') + '"'
             }
-            elseif ($v.Attribute) { $v.Node.SetAttribute($v.Attribute, $new) }
-            else { $v.Node.InnerText = $new }
             $before = $res[0]; $after = $new
             if ($isFormula) { $before = '=' + $before; $after = '=' + $after }
-            $result.Add([pscustomobject]@{ Cell = $first; Name = ('{0}（{1}）' -f $v.Name, $range); Before = $before; After = $after })
+            $item = New-ReplaceItem $SheetName $first '入力規則' $before $after ('{0}（{1}）' -f $v.Name, $range)
+            $result.Add($item)
+            if (-not (Test-Chosen $item -AnyAfter:($isFormula -and $script:Masks.Count -gt 0))) { continue }
+            if ($v.IsList) { $v.Node.InnerText = '"' + $new.Replace('"', '""') + '"' }
+            elseif ($v.Attribute) { $v.Node.SetAttribute($v.Attribute, $new) }
+            else { $v.Node.InnerText = $new }
         }
     }
     return , $result
@@ -682,6 +696,18 @@ function Invoke-LinesReplace {
     return @($before, $after)
 }
 
+function Test-ShapeMatch {
+    #     図形の文字が、どれかの規則に一致するか（段落ごと・段落をつないだ文字のどちらかで。一致しない図形を手早く除く）
+    param($Body)
+    $all = New-Object System.Text.StringBuilder
+    foreach ($line in (Get-ShapeTextLines (Get-BodyParagraphs $Body))) {
+        $text = -join @($line.Nodes | ForEach-Object { $_.InnerText })
+        if (Test-AnyRuleMatch $text) { return $true }
+        [void]$all.Append($text)
+    }
+    return Test-AnyRuleMatch $all.ToString()
+}
+
 function Get-ShapeText {
     #     図形の文字（Get-ShapeTextLines の行）を、改行でつなぐ（Search-Excel と同じ）
     param($Lines)
@@ -705,8 +731,166 @@ function New-ReplaceItem {
     param([string] $Sheet, [string] $Cell, [string] $Kind, [string] $Before, [string] $After, [string] $Name)
     $location = $Sheet
     if ($Cell) { $location = '{0}!{1}' -f $Sheet, $Cell }
-    return [pscustomobject]@{ Sheet = $Sheet; Cell = $Cell; Location = $location; Kind = $Kind; Before = (ConvertTo-OneLine (Expand-Mask $Before -Old)); After = (ConvertTo-OneLine (Expand-Mask $After)); Name = $Name }
+    return [pscustomobject]@{ Sheet = $Sheet; Cell = $Cell; Location = $location; Kind = $Kind; Before = (ConvertTo-OneLine (Expand-Mask $Before -Old)); After = (ConvertTo-OneLine (Expand-Mask $After)); Name = $Name; Keep = '' }
 }
+
+# ---------------------------------------------------------------- 置換する箇所の一覧（-Selection）
+
+
+$script:Places = $null    # -Selection のとき: ファイル → (箇所 → @{ Rows（一覧の行の順の @{ Chosen; After }）; Seen（見つけた数） })
+$script:PlaceFile = ''    # いま調べているファイル（一覧の「ファイル」の列と同じ書き方）
+$script:PlaceLast = $null # いま調べているファイルの、箇所 → 最後に決めた「置換しない理由」（同じ箇所の写しを、同じように扱うため）
+$keepUnchosen = '一覧で ○ にしていない箇所です'
+$keepUnlisted = '一覧に無い箇所です'
+$keepChanged = '置換後の文字が、一覧と違います'
+
+function ConvertTo-PlaceText {
+    #     一覧の文字と比べる形にする（Excel に書けない文字と、前後の空白を除く）
+    param([string] $Text)
+    if ($Text.Length -gt 32767) { $Text = $Text.Substring(0, 32767) }
+    return [regex]::Replace((ConvertFrom-OoxmlEscape $Text), '[\x00-\x1F\uFFFE\uFFFF]', '').Trim()
+}
+
+function Get-PlaceKey {
+    param([string] $Location, [string] $Kind, [string] $Before)
+    if ($Kind.Trim() -eq 'ファイル名') { $Location = '' }
+    return (ConvertTo-PlaceText $Location) + "`n" + $Kind.Trim() + "`n" + (ConvertTo-PlaceText $Before)
+}
+
+function Read-PlaceList {
+    #     置換する箇所の一覧（-WhatIf -OutXlsx の結果の Excel）を読む。「置換する」が ○ の行だけを置換する
+    param([string] $FilePath)
+
+    # 開いたままだと、保存していない × を読めない（× を付けた箇所まで置換してしまう）
+    if (-not (New-Object System.IO.FileInfo($FilePath)).IsReadOnly -and (Test-FileLocked $FilePath)) { throw "箇所の一覧を開いているようです。保存して閉じてから、もう一度実行してください: $FilePath" }
+    $rows = [ordered]@{}
+    foreach ($hit in @(& (Join-Path $PSScriptRoot 'Search-Excel.ps1') -Pattern '(?s).' -Path $FilePath -Target Value -SheetNamePattern '^置換結果$' 6>$null 3>$null)) {
+        if ($hit.Cell -notmatch '^([A-Z]+)(\d+)$') { continue }
+        $no = $Matches[2]
+        if (-not $rows.Contains($no)) { $rows[$no] = @{} }
+        $rows[$no][$Matches[1]] = [string]$hit.Text
+    }
+    $names = @('置換する', 'ファイル', '場所', '種類', '置換前', '置換後')
+    $column = @{}
+    $head = @($rows.Keys | Where-Object { @($rows[$_].Values) -contains '置換する' })[0]
+    if ($head) { foreach ($c in $rows[$head].Keys) { $column[$rows[$head][$c].Trim()] = $c } }
+    $lack = @($names | Where-Object { -not $column.ContainsKey($_) })
+    if ($lack.Count -gt 0) { throw ('箇所の一覧に、「{0}」の列がありません。-WhatIf -OutXlsx（画面では「試しに実行」）で作った Excel を指定してください: {1}' -f ($lack -join '」「'), $FilePath) }
+
+    $script:Places = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $chosen = 0; $kept = 0
+    $odd = New-Object System.Collections.Generic.List[string]
+    $links = New-Object System.Collections.Generic.List[string]
+    foreach ($no in $rows.Keys) {
+        if ([int]$no -le [int]$head) { continue }
+        $v = @{}
+        foreach ($n in $names) { $v[$n] = [string]$rows[$no][$column[$n]] }
+        if (-not $v['種類'].Trim() -or -not $v['ファイル'].Trim()) { continue }
+        $mark = $v['置換する'].Trim()
+        $yes = '○〇◯OoＯｏ'.Contains($mark) -and $mark.Length -eq 1
+        $no_ = -not $mark -or ($mark.Length -eq 1 -and '×✕✖✗✘☓XxＸｘ'.Contains($mark))
+        if (@('リンク', 'プロパティ') -contains $v['種類'].Trim()) {
+            # 名前や、つながっている文字に合わせて直すので、1 つずつは選べない
+            if ($mark -and $no_) { $links.Add("$no 行目") }
+            continue
+        }
+        if (-not $yes -and -not $no_) { $odd.Add("$no 行目「$mark」"); continue }
+        if ($yes) { $chosen++ } else { $kept++ }
+        $file = $v['ファイル'].Trim().Replace('/', '\')
+        if (-not $script:Places.ContainsKey($file)) { $script:Places[$file] = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::Ordinal) }
+        $key = Get-PlaceKey $v['場所'] $v['種類'] $v['置換前']
+        if (-not $script:Places[$file].ContainsKey($key)) { $script:Places[$file][$key] = [pscustomobject]@{ Rows = (New-Object System.Collections.Generic.List[object]); Seen = 0; Label = ('{0} {1}' -f $v['ファイル'].Trim(), $v['場所'].Trim()).Trim() } }
+        $script:Places[$file][$key].Rows.Add([pscustomobject]@{ Chosen = $yes; After = (ConvertTo-PlaceText $v['置換後']) })
+    }
+    if ($odd.Count -gt 0) { throw ('箇所の一覧の「置換する」には、○ か × を入れてください: {0}' -f (Join-FileName $odd)) }
+    if ($chosen + $kept -eq 0) { throw "箇所の一覧に、置換する箇所の行がありません: $FilePath" }
+    if ($links.Count -gt 0) { Write-Warning ('種類が「リンク」「プロパティ」の行は、ファイル名やシート名などに合わせて直すので、× にしても直します: {0}' -f (Join-FileName $links)) }
+    Write-Host ('箇所の一覧: {0}（置換する {1} か所・そのままにする {2} か所）' -f $FilePath, $chosen, $kept)
+}
+
+function Set-PlaceFile {
+    #     これから調べるファイル（Test-Chosen で使う）
+    param([string] $Relative)
+    $script:PlaceFile = $Relative.Replace('/', '\')
+    $script:PlaceLast = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::Ordinal)
+}
+
+function Test-Chosen {
+    #     -Selection の一覧で ○ の箇所か（-Selection が無ければ、いつも置換する）。置換しないときは、記録の Keep に理由を入れる。
+    #     同じ場所に同じ文字の箇所がいくつもあるときは、見つけた順に、一覧の行の順と合わせる。
+    #     AnyAfter: 置換後の文字は比べない（シート名を × にすると、数式の中のシート名も変わらないため）
+    #     Unique: 1 つしかない箇所（シート名など。何度調べても同じ答えにする）
+    #     Copy: 前に決めた箇所の写し（互換用の代替表示など）。前と同じ答えにする
+    param($Item, [switch] $AnyAfter, [switch] $Unique, [switch] $Copy)
+    if ($null -eq $script:Places) { return $true }
+    $key = Get-PlaceKey $Item.Location $Item.Kind $Item.Before
+    $reason = $keepUnlisted
+    if ($Copy) { $reason = ''; if ($script:PlaceLast.ContainsKey($key)) { $reason = $script:PlaceLast[$key] } }
+    elseif ($script:Places.ContainsKey($script:PlaceFile) -and $script:Places[$script:PlaceFile].ContainsKey($key)) {
+        $place = $script:Places[$script:PlaceFile][$key]
+        if ($Unique) { $place.Seen = 1 } else { $place.Seen++ }
+        if ($place.Seen -le $place.Rows.Count) {
+            $row = $place.Rows[$place.Seen - 1]
+            $reason = ''
+            if (-not $row.Chosen) { $reason = $keepUnchosen }
+            elseif (-not $AnyAfter -and $row.After -cne (ConvertTo-PlaceText $Item.After)) { $reason = $keepChanged }
+        }
+    }
+    $script:PlaceLast[$key] = $reason
+    $Item.Keep = $reason
+    return -not $reason
+}
+
+function Assert-PlaceCount {
+    #     同じ場所に同じ文字の箇所がいくつもあり、数が一覧と違うときは、どれを残すのか決められないので例外にする
+    if ($null -eq $script:Places -or -not $script:Places.ContainsKey($script:PlaceFile)) { return }
+    foreach ($place in $script:Places[$script:PlaceFile].Values) {
+        if ($place.Seen -eq 0 -or $place.Seen -eq $place.Rows.Count) { continue }
+        $chosen = @($place.Rows | Where-Object { $_.Chosen }).Count
+        if ($chosen -gt 0 -and ($chosen -lt $place.Rows.Count -or $place.Seen -gt $place.Rows.Count)) {
+            throw ('同じ文字の箇所の数が一覧と違うため、どれを残すのか決められません（{0}）。もう一度 -WhatIf（画面では「試しに実行」）で一覧を作り、選び直してください' -f $place.Label)
+        }
+    }
+}
+
+function Write-PlaceNotice {
+    #     一覧と合わなかった箇所を知らせる。Broken: 読めなかった・書き換えないファイル（Relative）
+    param($Kept, $Broken)
+    if ($null -eq $script:Places) { return }
+    $seen = 0
+    $missing = New-Object System.Collections.Generic.List[string]
+    foreach ($file in $script:Places.Keys) {
+        foreach ($place in $script:Places[$file].Values) {
+            $seen += $place.Seen
+            if (@($Broken | Where-Object { $_.Replace('/', '\') -eq $file }).Count -gt 0) { continue }
+            for ($i = $place.Seen; $i -lt $place.Rows.Count; $i++) { if ($place.Rows[$i].Chosen) { $missing.Add($place.Label) } }
+        }
+    }
+    foreach ($reason in @($keepUnlisted, $keepChanged)) {
+        $list = @($Kept | Where-Object { $_.Item.Keep -eq $reason } | ForEach-Object { ('{0} {1}' -f $_.File, $_.Item.Location).Trim() })
+        if ($list.Count -gt 0) { Write-Warning ('{0}ので、置換しません（{1} か所）: {2}' -f $(if ($reason -eq $keepUnlisted) { '一覧に無い箇所な' } else { '置換後の文字が一覧と違う' }), $list.Count, (Join-FileName $list)) }
+    }
+    if ($seen -eq 0) { Write-Warning '一覧の箇所が、1 つも見つかりません。置換前・置換後の文字や、調べるフォルダが、一覧を作ったときと同じか確かめてください（もう置換したときも、見つかりません）' }
+    elseif ($missing.Count -gt 0) { Write-Warning ('一覧で ○ の箇所のうち、見つからないものがあります（{0} か所）。もう置換したか、一覧を作った後に変わっています: {1}' -f $missing.Count, (Join-FileName $missing)) }
+}
+
+function Invoke-Place {
+    #     文書の 1 つの要素（Element）を置換し、記録を返す（変わらなければ $null）。-Selection で選んでいない箇所は、元に戻して、記録の Keep に理由を入れる。
+    #     Replace: 要素を置換して @(置換前, 置換後) を返す処理。Place: @{ Sheet; Cell; Name; Copy（前に決めた箇所の写しか） }
+    param([System.Xml.XmlNode] $Element, [scriptblock] $Replace, $Place, [string] $Kind)
+    $original = $null
+    if ($null -ne $script:Places) { $original = $Element.CloneNode($true) }
+    $res = & $Replace $Element
+    if (-not $res) { return $null }
+    $item = New-ReplaceItem $Place.Sheet $Place.Cell $Kind $res[0] $res[1] $Place.Name
+    if (-not (Test-Chosen $item -Copy:([bool]$Place.Copy))) { [void]$Element.ParentNode.ReplaceChild($original, $Element) }
+    return $item
+}
+
+$replaceText = { param($e) Invoke-TextReplace @($e) }
+$replaceEscapedText = { param($e) Invoke-TextReplace @($e) -Escaped }
+$replaceRichText = { param($e) Invoke-RichTextReplace $e }
+$replaceShapeText = { param($e) Invoke-ShapeTextReplace (Get-BodyParagraphs $e) }
 
 # ---------------------------------------------------------------- 図形・グラフ・SmartArt
 
@@ -720,31 +904,37 @@ function Update-ChartText {
     #     グラフの部品（chartN.xml・chartExN.xml）に書き込んだ文字（タイトル・軸ラベル・データラベル・セルを参照しない系列名）と、
     #     グラフの中に置いた図形（userShapes）の文字を置換する。セルを参照する文字はセルの置換で変わるので、ここでは変えない。
     #     Shown: 表を参照して表示している系列名・項目名も置換し、置換したときはグラフの部品の名前を足す（Word のグラフ。元の表は文書の中に隠れている）。
-    #     返り値: 置換した箇所ごとの @(置換前, 置換後)
-    param($Package, [string] $PartName, [hashtable] $Changes, [hashtable] $Shown)
+    #     Place: グラフのある場所（Invoke-Place と同じ）。返り値: 置換する箇所ごとの記録
+    param($Package, [string] $PartName, [hashtable] $Changes, $Place, [hashtable] $Shown)
 
     $result = New-Object System.Collections.Generic.List[object]
     $doc = Read-PartXmlForEdit -Package $Package -PartName $PartName
     if ($null -eq $doc) { return , $result }
     $edited = $false
     if ($null -ne $Shown) {
-        $said = @{}    # 項目名は系列ごとに同じものがあるので、記録は 1 回だけ
+        $said = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)    # 項目名は系列ごとに同じものがあるので、記録は 1 回だけ（置換前の文字 → 記録）
         foreach ($n in @($doc.SelectNodes("//*[local-name()='strCache' or local-name()='multiLvlStrCache']//*[local-name()='v'] | //*[local-name()='txData'][*[local-name()='f']]/*[local-name()='v'] | //*[local-name()='strDim']//*[local-name()='pt']"))) {
             $res = Invoke-TextReplace @($n)
             if (-not $res) { continue }
+            if (-not $said.ContainsKey($res[0])) {
+                $said[$res[0]] = New-ReplaceItem $Place.Sheet $Place.Cell '図形' $res[0] $res[1] $Place.Name
+                [void](Test-Chosen $said[$res[0]] -Copy:([bool]$Place.Copy))
+                $result.Add($said[$res[0]])
+            }
+            if ($said[$res[0]].Keep) { $n.InnerText = $res[0]; continue }
             $edited = $true
             $Shown[$PartName] = $true
-            if (-not $said.ContainsKey($res[0])) { $said[$res[0]] = $true; $result.Add($res) }
         }
     }
     # どの文字かの決め方は Search-Excel と同じ
     foreach ($n in @($doc.SelectNodes("//*[local-name()='rich'] | //*[local-name()='ser']/*[local-name()='tx']/*[local-name()='v'] | //*[local-name()='txData'][not(*[local-name()='f'])]/*[local-name()='v']"))) {
-        if ($n.LocalName -eq 'rich') { $res = Invoke-ShapeTextReplace (Get-BodyParagraphs $n) } else { $res = Invoke-TextReplace @($n) }
-        if ($res) { $result.Add($res); $edited = $true }
+        $item = Invoke-Place $n $(if ($n.LocalName -eq 'rich') { $replaceShapeText } else { $replaceText }) $Place '図形'
+        if ($item) { $result.Add($item); if (-not $item.Keep) { $edited = $true } }
     }
     if ($edited) {
         # 新しい種類のグラフ（chartEx）のタイトルは、書式（cx:txPr）の中にも同じ文字の写しがある
-        foreach ($n in @($doc.SelectNodes("//*[local-name()='txPr'][.//*[local-name()='t']]"))) { [void](Invoke-ShapeTextReplace (Get-BodyParagraphs $n)) }
+        $copy = @{ Sheet = $Place.Sheet; Cell = $Place.Cell; Name = $Place.Name; Copy = $true }
+        foreach ($n in @($doc.SelectNodes("//*[local-name()='txPr'][.//*[local-name()='t']]"))) { [void](Invoke-Place $n $replaceShapeText $copy '図形') }
         $Changes[$PartName.ToLowerInvariant()] = ConvertTo-XmlString $doc
     }
     foreach ($u in @((Get-PartRelationships -Package $Package -PartName $PartName) | Where-Object { $_.Kind -eq 'chartUserShapes' })) {
@@ -752,8 +942,8 @@ function Update-ChartText {
         if ($null -eq $userDoc) { continue }
         $edited = $false
         foreach ($body in @($userDoc.SelectNodes("//*[local-name()='sp']/*[local-name()='txBody']"))) {
-            $res = Invoke-ShapeTextReplace (Get-BodyParagraphs $body)
-            if ($res) { $result.Add($res); $edited = $true }
+            $item = Invoke-Place $body $replaceShapeText $Place '図形'
+            if ($item) { $result.Add($item); if (-not $item.Keep) { $edited = $true } }
         }
         if ($edited) { $Changes[$u.Target.ToLowerInvariant()] = ConvertTo-XmlString $userDoc }
     }
@@ -762,19 +952,24 @@ function Update-ChartText {
 
 function Update-SmartArtText {
     #     SmartArt の文字（ノードごと）を置換する。Excel が表示に使う絵の写し（diagrams/drawingN.xml）の同じ文字も、同じように置換する。
-    #     返り値: 置換したノードごとの @(置換前, 置換後)
-    param($Package, [string] $PartName, $DrawingRels, [hashtable] $Changes)
+    #     Place: SmartArt のある場所（Invoke-Place と同じ）。返り値: 置換するノードごとの記録
+    param($Package, [string] $PartName, $DrawingRels, [hashtable] $Changes, $Place)
 
     $result = New-Object System.Collections.Generic.List[object]
     $doc = Read-PartXmlForEdit -Package $Package -PartName $PartName
     if ($null -eq $doc) { return , $result }
-    $nodes = @{}    # 置換前の文字 → 段落の数（同じ文字のノードは、同じように置換される）
+    # 段落の数と置換前の文字 → @{ Count（段落の数）; Keep（同じ文字のノードごとの、置換しないか。文書の順）; At（絵の写しで、次に見るノード） }
+    $nodes = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)
     foreach ($t in @($doc.SelectNodes("//*[local-name()='pt']/*[local-name()='t']"))) {
         $paras = Get-BodyParagraphs $t
-        $res = Invoke-ShapeTextReplace $paras
-        if ($res) { $result.Add($res); $nodes[('{0}|{1}' -f $paras.Count, $res[0])] = $paras.Count }
+        $key = '{0}|{1}' -f $paras.Count, (Get-ShapeText (Get-ShapeTextLines $paras))
+        $item = Invoke-Place $t $replaceShapeText $Place '図形'
+        if (-not $item) { continue }
+        $result.Add($item)
+        if (-not $nodes.ContainsKey($key)) { $nodes[$key] = @{ Count = $paras.Count; Keep = (New-Object System.Collections.Generic.List[bool]); At = 0 } }
+        $nodes[$key].Keep.Add([bool]$item.Keep)
     }
-    if ($result.Count -eq 0) { return , $result }
+    if (@($result | Where-Object { -not $_.Keep }).Count -eq 0) { return , $result }
     $Changes[$PartName.ToLowerInvariant()] = ConvertTo-XmlString $doc
 
     $ext = $doc.SelectSingleNode("//*[local-name()='dataModelExt']")
@@ -783,7 +978,7 @@ function Update-SmartArtText {
     if ($null -eq $rel) { return , $result }
     $picture = Read-PartXmlForEdit -Package $Package -PartName $rel.Target
     if ($null -eq $picture) { return , $result }
-    $counts = @($nodes.Values | Sort-Object -Unique -Descending)
+    $counts = @($nodes.Values | ForEach-Object { $_.Count } | Sort-Object -Unique -Descending)
     $edited = $false
     foreach ($body in @($picture.SelectNodes("//*[local-name()='sp']/*[local-name()='txBody']"))) {
         # 1 つの図形に、いくつかのノードの文字が段落で並ぶことがあるので、ノードの分の段落ごとに置換する
@@ -794,8 +989,11 @@ function Update-SmartArtText {
             foreach ($n in $counts) {
                 if ($i + $n -gt $paras.Count) { continue }
                 $group = @($paras[$i..($i + $n - 1)])
-                if (-not $nodes.ContainsKey(('{0}|{1}' -f $n, (Get-ShapeText (Get-ShapeTextLines $group))))) { continue }
-                if (Invoke-ShapeTextReplace $group) { $edited = $true }
+                $node = $nodes[('{0}|{1}' -f $n, (Get-ShapeText (Get-ShapeTextLines $group)))]
+                if ($null -eq $node) { continue }
+                $keep = $node.Keep[[math]::Min($node.At, $node.Keep.Count - 1)]
+                $node.At++
+                if (-not $keep -and (Invoke-ShapeTextReplace $group)) { $edited = $true }
                 $step = $n
                 break
             }
@@ -807,8 +1005,8 @@ function Update-SmartArtText {
 }
 
 function Update-GraphicText {
-    #     グラフ・SmartArt（a:graphic か、それを持つ要素）の文字を置換する。返り値: 置換した箇所ごとの @(置換前, 置換後)
-    param($Package, $Node, $Rels, [hashtable] $Changes, [hashtable] $Shown)
+    #     グラフ・SmartArt（a:graphic か、それを持つ要素）の文字を置換する。返り値: 置換する箇所ごとの記録
+    param($Package, $Node, $Rels, [hashtable] $Changes, $Place, [hashtable] $Shown)
     $none = New-Object System.Collections.Generic.List[object]
     $data = $Node.SelectSingleNode(".//*[local-name()='graphicData']")
     if ($null -eq $data) { return , $none }
@@ -820,12 +1018,26 @@ function Update-GraphicText {
     if (-not $id) { return , $none }
     $target = @($Rels | Where-Object { $_.Id -eq $id })[0]
     if ($null -eq $target) { return , $none }
-    if ($chart) { return , (Update-ChartText $Package $target.Target $Changes $Shown) }
-    return , (Update-SmartArtText $Package $target.Target $Rels $Changes)
+    if ($chart) { return , (Update-ChartText $Package $target.Target $Changes $Place $Shown) }
+    return , (Update-SmartArtText $Package $target.Target $Rels $Changes $Place)
+}
+
+function Get-ShapePlace {
+    #     シートの図形（xdr:sp・xdr:graphicFrame）の場所（Invoke-Place の Place）
+    param($Node, [string] $SheetName)
+    $place = @{ Sheet = $SheetName; Cell = $null; Name = $null; Copy = ($null -ne $Node.SelectSingleNode("ancestor::*[local-name()='Fallback']")) }
+    $nv = $Node.SelectSingleNode("*[local-name()='nvSpPr' or local-name()='nvGraphicFramePr']/*[local-name()='cNvPr']")
+    if ($nv) { $place.Name = $nv.GetAttribute('name') }
+    $from = $Node.SelectSingleNode("ancestor::*[local-name()='twoCellAnchor' or local-name()='oneCellAnchor'][1]/*[local-name()='from']")
+    if ($from) {
+        $col = $from.SelectSingleNode("*[local-name()='col']"); $row = $from.SelectSingleNode("*[local-name()='row']")
+        if ($col -and $row) { $place.Cell = (ConvertTo-ColumnName ([int]$col.InnerText + 1)) + ([int]$row.InnerText + 1) }
+    }
+    return $place
 }
 
 function Update-SheetShapes {
-    #     シートの描画（drawingN.xml）の図形・テキストボックスと、グラフ・SmartArt の文字を置換する。返り値: 置換した箇所の記録（グラフ・SmartArt は、タイトルやノードごと）
+    #     シートの描画（drawingN.xml）の図形・テキストボックスと、グラフ・SmartArt の文字を置換する。返り値: 置換する箇所の記録（グラフ・SmartArt は、タイトルやノードごと）
     param($Package, $Rels, [string] $SheetName, [hashtable] $Changes)
 
     $items = New-Object System.Collections.Generic.List[object]
@@ -838,29 +1050,22 @@ function Update-SheetShapes {
             $found = @()
             if ($node.LocalName -eq 'sp') {
                 $body = $node.SelectSingleNode("*[local-name()='txBody']")
-                if ($null -eq $body) { continue }
-                $res = Invoke-ShapeTextReplace (Get-BodyParagraphs $body)
-                if (-not $res) { continue }
-                $edited = $true
-                $found = @(, $res)
+                # 場所を調べるのは、一致する図形だけにする
+                if ($null -eq $body -or -not (Test-ShapeMatch $body)) { continue }
+                $place = Get-ShapePlace $node $SheetName
+                $item = Invoke-Place $body $replaceShapeText $place '図形'
+                if (-not $item) { continue }
+                if (-not $item.Keep) { $edited = $true }
+                $found = @($item)
             }
             else {
                 if ($null -eq $drawingRels) { $drawingRels = Get-PartRelationships -Package $Package -PartName $rel.Target }
-                $found = Update-GraphicText $Package $node $drawingRels $Changes
-                if ($found.Count -eq 0) { continue }
+                $place = Get-ShapePlace $node $SheetName
+                $found = Update-GraphicText $Package $node $drawingRels $Changes $place
             }
             # 互換用の代替表示（mc:Fallback）は同じ図形の写しなので、置換はするが記録はしない
-            if ($node.SelectSingleNode("ancestor::*[local-name()='Fallback']")) { continue }
-            $shapeName = $null
-            $nv = $node.SelectSingleNode("*[local-name()='nvSpPr' or local-name()='nvGraphicFramePr']/*[local-name()='cNvPr']")
-            if ($nv) { $shapeName = $nv.GetAttribute('name') }
-            $cell = $null
-            $from = $node.SelectSingleNode("ancestor::*[local-name()='twoCellAnchor' or local-name()='oneCellAnchor'][1]/*[local-name()='from']")
-            if ($from) {
-                $col = $from.SelectSingleNode("*[local-name()='col']"); $row = $from.SelectSingleNode("*[local-name()='row']")
-                if ($col -and $row) { $cell = (ConvertTo-ColumnName ([int]$col.InnerText + 1)) + ([int]$row.InnerText + 1) }
-            }
-            foreach ($res in $found) { $items.Add((New-ReplaceItem $SheetName $cell '図形' $res[0] $res[1] $shapeName)) }
+            if ($place.Copy) { continue }
+            foreach ($item in $found) { $items.Add($item) }
         }
         if ($edited) { $Changes[$rel.Target.ToLowerInvariant()] = ConvertTo-XmlString $doc }
     }
@@ -920,10 +1125,18 @@ function Get-DefinedNameProblem {
     return ''
 }
 
+function New-NameItem {
+    #     名前の定義を置換する記録
+    param([string] $Name, [string] $New)
+    $item = New-ReplaceItem '' $null '名前の定義' $Name $New $Name
+    $item.Location = $Name
+    return $item
+}
+
 function Get-NameChange {
     #     ブックのシート名・名前の定義を置換すると、どう変わるかを求める。
     #     戻り値: Sheets・Names（変わるものだけの 元の名前 → 新しい名前）・All（元のシート名）・Final・FinalNames（置換した後のシート名・名前の定義）・
-    #     Notes（置換できないものの知らせ）・Protected（ブックの構成が保護されているか）
+    #     Notes（置換できないものの知らせ）・Protected（ブックの構成が保護されているか）・Kept（-Selection で選んでいないので変えないものの記録）
     param($Package, [System.Xml.XmlDocument] $Workbook)
 
     $ignoreCase = [System.StringComparer]::OrdinalIgnoreCase
@@ -934,6 +1147,7 @@ function Get-NameChange {
         Final = New-Object 'System.Collections.Generic.HashSet[string]' $ignoreCase
         FinalNames = New-Object 'System.Collections.Generic.HashSet[string]' $ignoreCase
         Notes = New-Object System.Collections.Generic.List[string]
+        Kept = New-Object System.Collections.Generic.List[object]
         ReadOnly = $false
     }
     # 全角・半角や大文字・小文字だけが違う名前は、Excel では同じ名前とみなされることがあるので、同じものとして重なりを調べる
@@ -954,18 +1168,27 @@ function Get-NameChange {
             }
             [pscustomobject]@{ Name = $name; New = $new; Included = (Test-SheetIncluded $name $s.GetAttribute('state')) }
         })
-    # ほかのシートと同じ名前になるものは変えない。戻した名前がまた重なることがあるので、重ならなくなるまで繰り返す
-    do {
-        $again = $false
-        $count = @{}
-        foreach ($x in $list) { $count[(& $fold $x.New)] = 1 + $count[(& $fold $x.New)] }
+    # ほかのシートと同じ名前になるものは変えない。戻した名前がまた重なることがあるので、重ならなくなるまで繰り返す。
+    # -Selection で選んでいないものは、その後で元の名前に戻し、もう一度重なりを調べる
+    foreach ($last in $false, $true) {
+        do {
+            $again = $false
+            $count = @{}
+            foreach ($x in $list) { $count[(& $fold $x.New)] = 1 + $count[(& $fold $x.New)] }
+            foreach ($x in $list) {
+                if ($x.New -ceq $x.Name -or $count[(& $fold $x.New)] -le 1) { continue }
+                $result.Notes.Add(('シート名「{0}」（ほかのシートと同じ「{1}」になるため）' -f $x.Name, $x.New))
+                $x.New = $x.Name
+                $again = $true
+            }
+        } while ($again)
+        if ($last -or -not $IncludeName -or $null -eq $script:Places) { break }
         foreach ($x in $list) {
-            if ($x.New -ceq $x.Name -or $count[(& $fold $x.New)] -le 1) { continue }
-            $result.Notes.Add(('シート名「{0}」（ほかのシートと同じ「{1}」になるため）' -f $x.Name, $x.New))
-            $x.New = $x.Name
-            $again = $true
+            if ($x.New -ceq $x.Name) { continue }
+            $item = New-ReplaceItem $x.Name $null 'シート名' $x.Name $x.New
+            if (-not (Test-Chosen $item -Unique)) { $result.Kept.Add($item); $x.New = $x.Name }
         }
-    } while ($again)
+    }
     foreach ($x in $list) {
         [void]$result.Final.Add($x.New)
         if ($x.New -cne $x.Name) { $result.Sheets[$x.Name] = $x.New }
@@ -998,6 +1221,10 @@ function Get-NameChange {
         $reason = Get-DefinedNameProblem $new
         if (-not $reason -and $used.ContainsKey((& $fold $new)) -and (& $fold $new) -cne (& $fold $name)) { $reason = "ほかと同じ「$new」になる" }
         if ($reason) { $result.Notes.Add(('名前の定義「{0}」（{1}ため）' -f $name, $reason)); continue }
+        if ($IncludeName) {
+            $item = New-NameItem $name $new
+            if (-not (Test-Chosen $item -Unique)) { $result.Kept.Add($item); continue }
+        }
         $used[(& $fold $new)] = $true
         $result.Names[$name] = $new
     }
@@ -1252,6 +1479,7 @@ function Get-ExternalTarget {
 
 
 $script:FileNames = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)   # 名前を変えるファイルのパス → 新しい名前
+$script:KeptFileNames = @{}   # -Selection で選んでいないので名前を変えないファイルのパス → 記録
 $script:WebLinks = New-Object System.Collections.Generic.List[string]     # 名前を変えるファイルと同じ名前のファイルを指す、URL のリンク（直せない）
 $script:CodeFiles = New-Object System.Collections.Generic.List[string]    # マクロ・外部データの接続のあるブック（中のファイル名は直せない）
 $script:DocumentLeaf = '[^\\/\[\]#*?"<>|]+?\.(?:xl[st][xm]|doc[xm])'
@@ -1301,7 +1529,10 @@ function Get-FileNamePlan {
     }
     foreach ($x in $found) {
         if (-not $x.Reason -and $count[$x.New.ToLowerInvariant()] -gt 1) { $x.Reason = 'ほかのファイルと同じ「{0}」になる' -f $x.Leaf }
-        if ($x.Reason) { '{0}（{1}ため）' -f $x.Entry.Relative, $x.Reason } else { $script:FileNames[$x.Old] = $x.Leaf }
+        if ($x.Reason) { '{0}（{1}ため）' -f $x.Entry.Relative, $x.Reason; continue }
+        $item = New-ReplaceItem '' $null 'ファイル名' $x.Entry.Info.Name $x.Leaf
+        Set-PlaceFile $x.Entry.Relative
+        if (Test-Chosen $item -Unique) { $script:FileNames[$x.Old] = $x.Leaf } else { $script:KeptFileNames[$x.Old] = $item }
     }
 }
 
@@ -1879,11 +2110,8 @@ function Get-ReplacePlan {
         if ($IncludeName) {
             foreach ($n in $change.Notes) { $warnings.Add("置換できません: $n") }
             foreach ($s in $change.Sheets.Keys) { $items.Add((New-ReplaceItem $s $null 'シート名' $s $change.Sheets[$s])) }
-            foreach ($n in $change.Names.Keys) {
-                $item = New-ReplaceItem '' $null '名前の定義' $n $change.Names[$n] $n
-                $item.Location = $n
-                $items.Add($item)
-            }
+            foreach ($n in $change.Names.Keys) { $items.Add((New-NameItem $n $change.Names[$n])) }
+            foreach ($it in $change.Kept) { $items.Add($it) }
         }
         else {
             foreach ($s in $change.Sheets.Keys) { $leftNames.Add($s) }
@@ -1920,13 +2148,17 @@ function Get-ReplacePlan {
                 if (-not (Test-RichTextMatch $siList[$i])) { continue }
                 $orig = $siList[$i].CloneNode($true)
                 $res = Invoke-RichTextReplace $siList[$i]
-                if ($res) { $sstChanged[$i] = [pscustomobject]@{ Before = $res[0]; After = $res[1]; Orig = $orig; New = $siList[$i]; In = New-Object System.Collections.Generic.List[object]; Out = 0 } }
+                if ($res) { $sstChanged[$i] = [pscustomobject]@{ Before = $res[0]; After = $res[1]; Orig = $orig; New = $siList[$i]; In = New-Object System.Collections.Generic.List[object]; Out = 0; Items = New-Object System.Collections.Generic.List[object] } }
             }
             if ($sstChanged.Count -gt 0) {
                 foreach ($sh in $sheets) {
                     if ($sh.IsChart) { continue }
                     foreach ($x in (Get-SharedStringCells $pkg $sh $sstChanged)) {
-                        if ($sh.Included -and $x.Ref -and -not $sh.Headers.ContainsKey($x.Ref)) { $sstChanged[$x.Index].In.Add(@($sh, $x.Ref)) }
+                        if ($sh.Included -and $x.Ref -and -not $sh.Headers.ContainsKey($x.Ref)) {
+                            $item = New-ReplaceItem $sh.Name $x.Ref '値' $sstChanged[$x.Index].Before $sstChanged[$x.Index].After
+                            $sstChanged[$x.Index].Items.Add($item)
+                            if (Test-Chosen $item) { $sstChanged[$x.Index].In.Add(@($sh, $x.Ref)) } else { $sstChanged[$x.Index].Out++ }
+                        }
                         else {
                             $sstChanged[$x.Index].Out++
                             if ($sh.Included -and $x.Ref) { $skippedHeaders.Add(('{0}!{1}' -f $sh.Name, $x.Ref)) }
@@ -1937,9 +2169,10 @@ function Get-ReplacePlan {
                 $appended = 0
                 foreach ($i in @($sstChanged.Keys | Sort-Object)) {
                     $c = $sstChanged[$i]
+                    foreach ($item in $c.Items) { $items.Add($item) }
                     if ($c.In.Count -eq 0) { [void]$root.ReplaceChild($c.Orig, $c.New); continue }
                     if ($c.Out -gt 0) {
-                        # 対象外のシートでも使っている文字列は元のまま残し、置換後の文字列を末尾に足して対象のセルだけ付け替える
+                        # 対象外のシートや、置換しないセルでも使っている文字列は元のまま残し、置換後の文字列を末尾に足して対象のセルだけ付け替える
                         [void]$root.ReplaceChild($c.Orig, $c.New)
                         [void]$root.AppendChild($c.New)
                         $newIndex = $siList.Count + $appended
@@ -1949,7 +2182,6 @@ function Get-ReplacePlan {
                             $repoint[$x[0].Part][$x[1]] = $newIndex
                         }
                     }
-                    foreach ($x in $c.In) { $items.Add((New-ReplaceItem $x[0].Name $x[1] '値' $c.Before $c.After)) }
                 }
                 if (@($sstChanged.Values | Where-Object { $_.In.Count -gt 0 }).Count -gt 0) {
                     if ($appended -gt 0 -and $root.HasAttribute('uniqueCount')) { $root.SetAttribute('uniqueCount', [string]([int]$root.GetAttribute('uniqueCount') + $appended)) }
@@ -1987,7 +2219,7 @@ function Get-ReplacePlan {
                 $cells = @()
                 if ($needCells) { $cells = Get-SheetCells $doc }
                 $shared = @{}
-                if ($wantFormula) { $shared = Update-SharedFormulas $cells }
+                if ($wantFormula) { $shared = Update-SharedFormulas $cells $sh.Name }
                 foreach ($x in $cells) {
                     $c = $x.Cell; $ref = $x.Ref
                     if ($map -and $map.ContainsKey($ref)) {
@@ -2001,25 +2233,31 @@ function Get-ReplacePlan {
                             if (Test-AnyRuleMatch (ConvertFrom-OoxmlEscape $is.InnerText)) { $skippedHeaders.Add(('{0}!{1}' -f $sh.Name, $ref)) }
                         }
                         elseif ($is -and (Test-RichTextMatch $is)) {
-                            $res = Invoke-RichTextReplace $is
-                            if ($res) { $items.Add((New-ReplaceItem $sh.Name $ref '値' $res[0] $res[1])); $edited = $true; $valueChanged = $true }
+                            $item = Invoke-Place $is $replaceRichText @{ Sheet = $sh.Name; Cell = $ref } '値'
+                            if ($item) { $items.Add($item); if (-not $item.Keep) { $edited = $true; $valueChanged = $true } }
                         }
                     }
                     if ($wantFormula) {
-                        $res = $null
-                        if ($shared.ContainsKey($ref)) { $res = $shared[$ref] }
+                        $item = $null
+                        if ($shared.ContainsKey($ref)) { $item = $shared[$ref] }
                         else {
                             $f = $c.SelectSingleNode("*[local-name()='f']")
-                            if ($f -and $f.InnerText) { $res = Invoke-TextReplace @($f) }
+                            if ($f -and $f.InnerText) {
+                                $res = Invoke-TextReplace @($f)
+                                if ($res) {
+                                    $item = New-ReplaceItem $sh.Name $ref '数式' ('=' + $res[0]) ('=' + $res[1])
+                                    if (-not (Test-Chosen $item -AnyAfter:($script:Masks.Count -gt 0))) { $f.InnerText = $res[0] }
+                                }
+                            }
                         }
-                        if ($res) { $items.Add((New-ReplaceItem $sh.Name $ref '数式' ('=' + $res[0]) ('=' + $res[1]))); $edited = $true; $formulaChanged = $true }
+                        if ($item) { $items.Add($item); if (-not $item.Keep) { $edited = $true; $formulaChanged = $true } }
                     }
                 }
                 if ($wantHeaderFooter) {
-                    foreach ($h in (Update-HeaderFooter $doc ([System.IO.Path]::GetFileName($FilePath)) $sh.Name)) { $items.Add((New-ReplaceItem $sh.Name $null 'ヘッダー・フッター' $h.Before $h.After $h.Name)); $edited = $true }
+                    foreach ($h in (Update-HeaderFooter $doc ([System.IO.Path]::GetFileName($FilePath)) $sh.Name)) { $items.Add($h); if (-not $h.Keep) { $edited = $true } }
                 }
                 if ($wantValidation -or $wantFormula) {
-                    foreach ($v in (Update-DataValidations $doc ([System.IO.Path]::GetFileName($FilePath)) $sh.Name)) { $items.Add((New-ReplaceItem $sh.Name $v.Cell '入力規則' $v.Before $v.After $v.Name)); $edited = $true }
+                    foreach ($v in (Update-DataValidations $doc ([System.IO.Path]::GetFileName($FilePath)) $sh.Name)) { $items.Add($v); if (-not $v.Keep) { $edited = $true } }
                 }
                 if ($edited) { $changes[$sh.Part.ToLowerInvariant()] = ConvertTo-XmlString $doc }
             }
@@ -2029,6 +2267,7 @@ function Get-ReplacePlan {
             if ($wantComment) {
                 # スレッド形式のコメントは本文を置換する。互換用のメモにも同じ文字があるので、メモも置換して記録は 1 回だけにする
                 $threaded = @{}
+                $keptThread = @{}   # -Selection で選んでいないコメントのあるスレッドのセル（互換用のメモも変えない）
                 foreach ($rel in @($rels | Where-Object { $_.Kind -eq 'threadedComment' })) {
                     $doc = Read-PartXmlForEdit -Package $pkg -PartName $rel.Target
                     if ($null -eq $doc) { continue }
@@ -2036,8 +2275,8 @@ function Get-ReplacePlan {
                     foreach ($tc in $doc.SelectNodes("//*[local-name()='threadedComment']")) {
                         $text = $tc.SelectSingleNode("*[local-name()='text']")
                         if ($null -eq $text) { continue }
-                        $res = Invoke-TextReplace @($text) -Escaped
-                        if ($res) { $items.Add((New-ReplaceItem $sh.Name $tc.GetAttribute('ref') 'コメント' $res[0] $res[1])); $edited = $true }
+                        $item = Invoke-Place $text $replaceEscapedText @{ Sheet = $sh.Name; Cell = $tc.GetAttribute('ref') } 'コメント'
+                        if ($item) { $items.Add($item); if ($item.Keep) { $keptThread[$tc.GetAttribute('ref')] = $true } else { $edited = $true } }
                         $threaded[$tc.GetAttribute('ref')] = $true
                     }
                     if ($edited) { $changes[$rel.Target.ToLowerInvariant()] = ConvertTo-XmlString $doc }
@@ -2049,10 +2288,13 @@ function Get-ReplacePlan {
                     foreach ($cm in $doc.SelectNodes("//*[local-name()='commentList']/*[local-name()='comment']")) {
                         $text = $cm.SelectSingleNode("*[local-name()='text']")
                         if ($null -eq $text) { continue }
-                        $res = Invoke-RichTextReplace $text
-                        if (-not $res) { continue }
-                        $edited = $true
-                        if (-not $threaded.ContainsKey($cm.GetAttribute('ref'))) { $items.Add((New-ReplaceItem $sh.Name $cm.GetAttribute('ref') 'コメント' $res[0] $res[1])) }
+                        $ref = $cm.GetAttribute('ref')
+                        if ($threaded.ContainsKey($ref)) {
+                            if (-not $keptThread.ContainsKey($ref) -and (Invoke-RichTextReplace $text)) { $edited = $true }
+                            continue
+                        }
+                        $item = Invoke-Place $text $replaceRichText @{ Sheet = $sh.Name; Cell = $ref } 'コメント'
+                        if ($item) { $items.Add($item); if (-not $item.Keep) { $edited = $true } }
                     }
                     if ($edited) { $changes[$rel.Target.ToLowerInvariant()] = ConvertTo-XmlString $doc }
                 }
@@ -2341,9 +2583,11 @@ function Get-WordReplacePlan {
                         $pieces = Get-WordPieces $p $nsm
                         $res = Invoke-TextReplace $pieces
                         if (-not $res) { continue }
+                        $item = New-ReplaceItem $part.Name $b.Cell $itemKind $res[0].Trim() $res[1].Trim()
+                        $items.Add($item)
+                        if (-not (Test-Chosen $item)) { continue }
                         $edited = $true
                         foreach ($t in @(Write-WordPieces $pieces $nsm)) { $written.Add($t) }
-                        $items.Add((New-ReplaceItem $part.Name $b.Cell $itemKind $res[0].Trim() $res[1].Trim()))
                     }
                 }
             }
@@ -2351,9 +2595,22 @@ function Get-WordReplacePlan {
             if ($wantShape -and ($part.Name -eq '本文' -or $want)) {
                 # 互換用の写し（mc:Fallback）も同じように置換する（記録は 1 回だけ）
                 $boxes = @(Get-WordTextBoxes $part.Doc $nsm) + @($part.Doc.SelectNodes('//w:txbxContent[ancestor::mc:Fallback]', $nsm) | ForEach-Object { [pscustomobject]@{ Name = $null; Node = $_ } })
+                $keptBoxes = @{}   # -Selection で選んでいないテキストボックス（mc:AlternateContent）
                 foreach ($box in $boxes) {
                     $lines = Get-WordTextLines (Get-WordTextBoxParagraphs $box.Node $nsm) $nsm
                     $pieces = @($lines | ForEach-Object { $_.Nodes })
+                    $parent = $box.Node.SelectSingleNode('ancestor::mc:AlternateContent[1]', $nsm)
+                    if (-not $box.Name -and $parent -and $keptBoxes.ContainsKey($parent)) { continue }
+                    if ($box.Name -and $null -ne $script:Places) {
+                        # 行を消すと元に戻せないので、先に、すぐ後ろに置いた写しで試して決める
+                        $copy = $box.Node.CloneNode($true)
+                        [void]$box.Node.ParentNode.InsertAfter($copy, $box.Node)
+                        $res = Invoke-LinesReplace (Get-WordTextLines (Get-WordTextBoxParagraphs $copy $nsm) $nsm) 'Remove-WordLine'
+                        [void]$copy.ParentNode.RemoveChild($copy)
+                        if (-not $res) { continue }
+                        $item = New-ReplaceItem $part.Name $box.Name '図形' $res[0] $res[1] $box.Name
+                        if (-not (Test-Chosen $item)) { $items.Add($item); if ($parent) { $keptBoxes[$parent] = $true }; continue }
+                    }
                     $res = Invoke-LinesReplace $lines 'Remove-WordLine'
                     if (-not $res) { continue }
                     $edited = $true
@@ -2364,7 +2621,7 @@ function Get-WordReplacePlan {
                 foreach ($g in @(Get-WordGraphics $part.Doc)) {
                     if ($null -eq $rels) { $rels = Get-PartRelationships -Package $pkg -PartName $part.Part }
                     $shown = @{}
-                    foreach ($res in (Update-GraphicText $pkg $g.Node $rels $changes $shown)) { $items.Add((New-ReplaceItem $part.Name $g.Name '図形' $res[0] $res[1] $g.Name)) }
+                    foreach ($it in (Update-GraphicText $pkg $g.Node $rels $changes @{ Sheet = $part.Name; Cell = $g.Name; Name = $g.Name } $shown)) { $items.Add($it) }
                     if ($shown.Count -gt 0) { $charts.Add($g.Name) }
                 }
             }
@@ -2384,9 +2641,11 @@ function Get-WordReplacePlan {
                         $pieces = Get-WordPieces $p $nsm
                         $res = Invoke-TextReplace $pieces
                         if (-not $res) { continue }
+                        $item = New-ReplaceItem '本文' ([string]$commentAt[$cm.GetAttribute('id', $wordNs)]) 'コメント' $res[0].Trim() $res[1].Trim() $cm.GetAttribute('author', $wordNs)
+                        $items.Add($item)
+                        if (-not (Test-Chosen $item)) { continue }
                         $null = @(Write-WordPieces $pieces $nsm)
                         $edited = $true
-                        $items.Add((New-ReplaceItem '本文' ([string]$commentAt[$cm.GetAttribute('id', $wordNs)]) 'コメント' $res[0].Trim() $res[1].Trim() $cm.GetAttribute('author', $wordNs)))
                     }
                 }
                 if ($edited) { $changes['word/comments.xml'] = ConvertTo-XmlString $doc }
@@ -2457,6 +2716,7 @@ function Get-FileSignature {
 # ---------------------------------------------------------------- 実行
 
 
+if ($Selection) { Read-PlaceList $Selection }
 $files = New-Object System.Collections.Generic.List[object]
 $otherNames = New-Object System.Collections.Generic.List[string]   # 中を置換しない文書（.xls・PowerPoint・PDF など）
 $seen = @{}
@@ -2494,6 +2754,7 @@ foreach ($p in $Path) {
             }
             if ($backupPrefix -and $f.FullName.StartsWith($backupPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($OutXlsx -and [string]::Equals($f.FullName, $OutXlsx, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($Selection -and [string]::Equals($f.FullName, $Selection, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
             if ($seen.ContainsKey($f.FullName)) { continue }
             if ($item.PSIsContainer) {
                 $kept = Get-BackupFolderOf $f.FullName $root $markerOf
@@ -2554,6 +2815,7 @@ if ($IncludeName) {
             try {
                 $doc = Read-PartXml -Package $package -PartName (Get-WorkbookPart $package)
                 if ($null -eq $doc) { continue }
+                Set-PlaceFile $entry.Relative
                 $change = Get-NameChange $package $doc
                 $change.ReadOnly = $entry.Info.IsReadOnly
                 $script:Renames[$entry.Info.FullName] = $change
@@ -2564,6 +2826,7 @@ if ($IncludeName) {
     }
 }
 $notMoved = New-Object System.Collections.Generic.List[string]   # 名前を変えられなかったファイル
+$keptPlaces = New-Object System.Collections.Generic.List[object]   # -Selection で選んでいないので置換しない箇所
 $index = 0
 $progressWatch = [System.Diagnostics.Stopwatch]::StartNew()   # 進み具合を最後に出してからの時間（表示にも時間がかかるので、0.2 秒おきに出す）
 foreach ($entry in $files) {
@@ -2576,16 +2839,26 @@ foreach ($entry in $files) {
         if ((Get-FileSignature $entry.Info.FullName) -ne 'Zip') { $results.Add((& $newResult $entry $null 'スキップ' 'パスワードで保護されているか、Excel・Word のファイルではないため読めません')); continue }
         # 読む前の更新日時と大きさ（書き換える直前に、変わっていないかを確かめる）
         $stamp = Get-FileStamp $entry.Info.FullName
+        Set-PlaceFile $entry.Relative
         if ($entry.IsWord) { $plan = Get-WordReplacePlan $entry.Info.FullName } else { $plan = Get-ReplacePlan $entry.Info.FullName }
         if ($plan.LeftNames) { foreach ($n in $plan.LeftNames) { $leftNames.Add(('{0}（{1}）' -f $n, $entry.Relative)) } }
         if ($script:FileNames.ContainsKey($entry.Info.FullName)) { $plan.Items.Insert(0, (New-ReplaceItem '' $null 'ファイル名' $entry.Info.Name $script:FileNames[$entry.Info.FullName])) }
+        elseif ($script:KeptFileNames.ContainsKey($entry.Info.FullName)) { $plan.Items.Insert(0, $script:KeptFileNames[$entry.Info.FullName]) }
         if ($plan.Items.Count -eq 0) { continue }
+        # -Selection で選んでいない箇所（Keep に理由）は、置換しないで記録だけする
+        $all = $plan.Items.ToArray()
+        if ($null -ne $script:Places) {
+            Assert-PlaceCount
+            $plan.Items = New-Object System.Collections.Generic.List[object]
+            foreach ($it in $all) { if ($it.Keep) { $keptPlaces.Add([pscustomobject]@{ File = $entry.Relative; Item = $it }) } else { $plan.Items.Add($it) } }
+            if ($plan.Items.Count -eq 0) { foreach ($it in $all) { $results.Add((& $newResult $entry $it 'そのまま' $it.Keep)) }; continue }
+        }
         if ($entry.Info.IsReadOnly) {
             # 確定版などで意図的に読み取り専用にしていることが多いので、書き換えない
             $results.Add((& $newResult $entry $null 'スキップ' ('読み取り専用のファイルです（一致した箇所: {0} か所）' -f $plan.Items.Count)))
             continue
         }
-        $plans.Add([pscustomobject]@{ Entry = $entry; Plan = $plan; Stamp = $stamp })
+        $plans.Add([pscustomobject]@{ Entry = $entry; Plan = $plan; Stamp = $stamp; All = $all })
     }
     catch {
         $ex = $_.Exception
@@ -2605,6 +2878,8 @@ if ($script:FileNames.Count -gt 0) {
     if ($script:WebLinks.Count -gt 0) { $web = @($script:WebLinks | Select-Object -Unique); Write-Warning ('SharePoint などの URL のリンクは直していません。名前を変えるファイルを指していないか確かめてください（{0} 件）: {1}' -f $web.Count, (Join-FileName $web)) }
     if ($script:CodeFiles.Count -gt 0) { Write-Warning ('マクロや外部データの接続（Power Query など）の中にあるファイルの名前は直していません。動くか確かめてください（{0} 件）: {1}' -f $script:CodeFiles.Count, (Join-FileName $script:CodeFiles)) }
 }
+
+Write-PlaceNotice $keptPlaces @($results | Where-Object { $_.Result -ne 'そのまま' } | ForEach-Object { $_.File })
 
 $total = 0
 $references = 0
@@ -2684,7 +2959,13 @@ foreach ($p in $plans) {
     }
     if ($result -eq '置換' -and @($p.Plan.Items | Where-Object { $_.Kind -eq 'リンク' }).Count -gt 0) { $linksWritten = $true }
     if ($newPath -and ($result -eq '失敗' -or $moveError)) { $notMoved.Add($entry.Relative) }
-    foreach ($it in $p.Plan.Items) {
+    foreach ($it in $p.All) {
+        if ($it.Keep) {
+            $r = & $newResult $entry $it 'そのまま' $it.Keep
+            if ($result -eq '置換' -and $newPath -and -not $moveError) { $r.Path = $newPath }
+            $results.Add($r)
+            continue
+        }
         $r = & $newResult $entry $it $result $detail
         if ($it.Kind -eq 'ファイル名' -and $moveError) { $r.Result = '失敗'; $r.Detail = $moveError; $r.Change = $moveError }
         if ($result -eq '置換' -and $newPath -and -not $moveError) { $r.Path = $newPath }
@@ -2700,20 +2981,24 @@ $results
 if ($OutXlsx) {
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($r in $results) {
-        $row = @{ Values = @($r.File, $r.Location, $r.Kind, $r.Result, $r.Before, $r.After, $r.Detail) }
+        # 「置換する」の列は、× にしてから -Selection に指定すると、その箇所を残せる（Read-PlaceList）
+        $choice = '○'
+        if (-not $r.Kind) { $choice = '' } elseif (@('リンク', 'プロパティ') -contains $r.Kind) { $choice = '自動' } elseif ($r.Result -eq 'そのまま') { $choice = '×' }
+        $row = @{ Values = @($choice, $r.File, $r.Location, $r.Kind, $r.Result, $r.Before, $r.After, $r.Detail) }
         if ($r.Sheet -or $r.Kind -eq 'ファイル名') {
             $loc = ''
             $sheet = $r.Sheet
             if ($newSheets.ContainsKey($r.Path) -and $newSheets[$r.Path].ContainsKey($sheet)) { $sheet = $newSheets[$r.Path][$sheet] }
             if ($r.Cell -and -not (Test-WordPath $r.Path)) { $loc = "'{0}'!{1}" -f $sheet.Replace("'", "''"), $r.Cell }
-            $row.Link = @{ Column = 1; Path = $r.Path; Location = $loc }
+            # ファイル名の行は場所が無いので、ファイルの列に付ける
+            $row.Link = @{ Column = $(if ($r.Location) { 2 } else { 1 }); Path = $r.Path; Location = $loc }
         }
         $rows.Add($row)
     }
     try {
         Export-Workbook -FilePath $OutXlsx -Sheets @(@{
             Name = '置換結果'
-            Columns = @(@{ Header = 'ファイル'; Width = 36 }, @{ Header = '場所'; Width = 20 }, @{ Header = '種類'; Width = 9 }, @{ Header = '結果'; Width = 9 },
+            Columns = @(@{ Header = '置換する'; Width = 10; Choices = @('○', '×') }, @{ Header = 'ファイル'; Width = 36 }, @{ Header = '場所'; Width = 20 }, @{ Header = '種類'; Width = 9 }, @{ Header = '結果'; Width = 9 },
                 @{ Header = '置換前'; Width = 45 }, @{ Header = '置換後'; Width = 45 }, @{ Header = '詳細'; Width = 30 })
             Rows = $rows
         })
@@ -2729,7 +3014,10 @@ $counts = $results | Group-InOrder Result | ForEach-Object { '{0} {1}' -f $_.Nam
 Write-Host ("{0} ファイルを調べました: {1}" -f $files.Count, ($counts -join ' / '))
 if ($BackupDir -and @($results | Where-Object Result -eq '置換').Count -gt 0) { Write-Host "置換前のファイル: $BackupDir" }
 if ($renamed.Count -gt 0) { Write-Host ('  前に残したファイルと名前が同じため、上書きせずに番号を付けて残したもの: {0}' -f ($renamed -join '、')) }
-if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
+if ($OutXlsx) {
+    Write-Host "結果を保存しました: $OutXlsx"
+    if ($WhatIfPreference) { Write-Host '  置換したくない箇所があれば、この Excel の「置換する」を × にして保存し、-Selection（画面では「置き換える箇所を選んだ一覧」）に指定してください' }
+}
 
 # .SYNOPSIS
 #     複数の Excel ファイル（-IncludeWord で Word の文書も）の文字を一括で置換します（Excel・Word 不要）。
@@ -2813,6 +3101,12 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 # .PARAMETER SheetNameExclude
 #     この正規表現に一致する名前のシートは置換しません。
 #
+# .PARAMETER Selection
+#     置換する箇所を選んだ Excel ファイル。-WhatIf -OutXlsx で作った一覧の「置換する」の列を、置換したくない行だけ × にして保存し、閉じてから指定します。
+#     ○ の行の箇所だけを置換します。×・空欄の行、消した行、一覧に無い箇所（一覧を作った後に増えたものなど）は置換しません。
+#     ほかの指定（置換前・置換後の文字、フォルダなど）は、一覧を作ったときと同じにしてください。選べるのはセルや図形ごとです（1 つのセルの中の一部だけは選べません）。
+#     種類が「リンク」「プロパティ」の行（自動）は、ファイル名・シート名などに合わせて直すので、選べません。
+#
 # .PARAMETER BackupDir
 #     書き換える前のファイルを、このフォルダに同じ相対パスで残します。
 #     -Path に別々のフォルダ（ファイルならそのフォルダ）を指定したときは、そのフォルダの名前のフォルダ（同じ名前があれば「第1回 (2)」）に分けます。
@@ -2823,7 +3117,7 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #     確認せずに置換します。
 #
 # .PARAMETER OutXlsx
-#     置換した（する）箇所の一覧を、該当セルへのリンク付きで xlsx に保存します。
+#     置換した（する）箇所の一覧を、該当セルへのリンク付きで xlsx に保存します。「置換する」の列を × にすると、-Selection でその箇所を残せます。
 #
 # .EXAMPLE
 #     # Word の文書も一緒に置換する
@@ -2840,6 +3134,11 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 # .EXAMPLE
 #     # 確認してから置換し、元のファイルを残す
 #     .\Replace-Excel.ps1 '受注管理システム' '販売管理システム' D:\設計書 -SimpleMatch -BackupDir D:\置換前
+#
+# .EXAMPLE
+#     # 置換したくない箇所を残す: 一覧を作り、「置換する」を × にして保存してから、同じ指定に -Selection を付ける
+#     .\Replace-Excel.ps1 '受注' '販売' D:\設計書 -SimpleMatch -WhatIf -OutXlsx D:\置換する箇所.xlsx
+#     .\Replace-Excel.ps1 '受注' '販売' D:\設計書 -SimpleMatch -Selection D:\置換する箇所.xlsx -BackupDir D:\置換前
 #
 # .EXAMPLE
 #     # 置換リスト（Test-ExcelTerms.ps1 -OutCsv で作ったものなど）でまとめて置換する
