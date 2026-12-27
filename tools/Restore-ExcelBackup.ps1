@@ -268,6 +268,8 @@ Write-Host ('{0} ファイル: {1}' -f $results.Count, (@($results | Group-InOrd
 if ($skipped -gt 0) { Write-Host ('-File に合わない {0} ファイルは、見ていません' -f $skipped) }
 if (@($results | Where-Object Status -eq 'あとから変更').Count -gt 0) { Write-Host '「あとから変更」のファイルは、直した内容が消えないように、戻していません。あとで別の置換などもしたときは、新しいほうのフォルダから順に戻してください。直した内容が消えてもよいときは、「あとから直したファイルも戻す」（-IncludeChanged）で戻せます' }
 if ($namesBack -gt 0 -and ($skipped -gt 0 -or @($results | Where-Object { @('戻した', '変更なし') -notcontains $_.Status }).Count -gt 0)) { Write-Warning ('{0} ファイルの名前を元に戻しました。戻していないファイルから、このファイルへのリンクは切れることがあります。全部のファイルを一緒に戻すと、リンクも元に戻ります' -f $namesBack) }
+$left = @($results | Where-Object { $_.Status -eq '戻せない' -and (Test-Path -LiteralPath $_.Kept -PathType Leaf) })
+if ($left.Count -gt 0) { Write-Host ('「戻せない」のファイルも、書き換える前の中身は残っています。要るものは、次のファイルを手でコピーしてください: {0}' -f (Join-FileName @($left | ForEach-Object { $_.Kept }))) }
 if ($BackupDir -and @($results | Where-Object Status -eq '戻した').Count -gt 0) { Write-Host "戻す前のファイル: $BackupDir" }
 
 # .SYNOPSIS

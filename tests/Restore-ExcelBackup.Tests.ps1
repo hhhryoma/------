@@ -219,6 +219,10 @@ Test-Case 'Restore-ExcelBackup: 元の場所に無い・残したファイルが
         Assert-Match (& $detail 'B.xlsx') '残したファイルが、このフォルダにありません'
         Assert-Match (& $detail 'C.xlsx') '読み取り専用'
         Assert-Match $r.Text '元の場所の記録が無いファイルが 1 件あります.*メモ\.txt'
+        $hint = @($r.Text -split "`n" | Where-Object { $_ -match '書き換える前の中身は残っています' })
+        Assert-Equal 1 $hint.Count
+        Assert-Match $hint[0] '控え[\\/]A\.xlsx、.*控え[\\/]C\.xlsx' '残したファイルの場所'
+        Assert-NotMatch $hint[0] 'B\.xlsx' '残っていないファイルは書かない'
         Assert-True (-not (Test-Path -LiteralPath $files[0])) '名前を変えたファイルを、元の名前で作らない'
     }
     finally { Set-ItemProperty -LiteralPath $files[2] -Name IsReadOnly -Value $false }

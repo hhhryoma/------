@@ -6,7 +6,7 @@ param(
     [ValidateSet('View', 'Hidden', 'Comment', 'Revision', 'Word', 'Property', 'Link', 'Error', 'Macro', 'Print', 'Version', 'Picture')]
     [string[]] $Check = @('View', 'Hidden', 'Comment', 'Revision', 'Word', 'Property', 'Link', 'Error', 'Macro', 'Print', 'Version', 'Picture'),
 
-    [string] $Words = 'TODO|TBD|FIXME|要確認|未定|検討中|仮置き|（仮）|\(仮\)|XXX|○○|××',
+    [string] $Words = 'TODO|TBD|FIXME|ＴＯＤＯ|ＴＢＤ|要確認|未定|検討中|調整中|仮置き|（仮）|\(仮\)|ここに(?:記入|記載|入力)|XXX|ＸＸＸ|(?<![一二三四五六七八九○〇◯●])[○〇◯●]{2}|××|△△|？？',
 
     [string] $AllowedNames,
 
@@ -1733,7 +1733,7 @@ if ($Fix) {
 #
 # .PARAMETER Words
 #     消し忘れとして探す文言の正規表現（大文字小文字は区別しません）。
-#     既定は TODO / TBD / FIXME / 要確認 / 未定 / 検討中 / 仮置き / （仮） / XXX / ○○ / ××
+#     既定は TODO / TBD / FIXME / 要確認 / 未定 / 検討中 / 調整中 / 仮置き / （仮） / ここに記入 / XXX / ○○ / ●● / ×× / △△ / ？？
 #
 # .PARAMETER AllowedNames
 #     プロパティに残っていてもよい名前の正規表現（例: 自社名や部署名）。一致するものは指摘しません。
