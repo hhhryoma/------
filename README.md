@@ -30,6 +30,7 @@
 | --- | --- | --- |
 | 前の版から変わったところを見る | **2 つを比べる（差分）** | [図](tools/gui/images/compare-excel.png) |
 | いくつものファイルを 1 つにする | **1 つの Excel にまとめる** | [図](tools/gui/images/merge-excel.png) |
+| 設計書をまとめて Copilot に渡す | **Copilot に渡す 1 つのファイルにまとめる** | [図](tools/gui/images/export-exceltomarkdown-one.png) |
 | 担当者ごとの課題一覧を 1 つの表にする | **同じ形の一覧を 1 つの表につなげる** | [図](tools/gui/images/join-exceltable.png) |
 
 ### 出す前に確かめる

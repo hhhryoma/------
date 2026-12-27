@@ -727,6 +727,15 @@ Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行する
         Assert-Equal (Join-Path $mdDir 'sample.md') $s.ResultPath ($s.Log.Text)
         Assert-Equal $mdDir $s.ResultDir
 
+        # 1 つのファイルにまとめる処理は、空欄なら、.txt の名前を入れて実行する
+        Select-GuiTool 'MarkdownOne'
+        Set-GuiValue 'Path' @((Join-Path $script:Fixtures 'grep/sample.xlsx'))
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.ResultPath '設計書のまとめ_[\d_]+\.txt$' ($s.Log.Text)
+        Assert-True (Test-Path -LiteralPath $s.ResultPath) $s.Log.Text
+        Assert-Match $s.Log.Text '確認の番号'
+
         # 途中で入力が要るツールは PowerShell の画面で実行する（テストでは起動しない）
         Select-GuiTool 'Analysis'
         Assert-Equal 'PowerShell の画面で実行' $s.RunButton.Text

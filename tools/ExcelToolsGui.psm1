@@ -152,6 +152,7 @@ function Get-GuiExtension {
     $first = ($Help -split '。')[0]
     if ($first -match 'CSV') { return '.csv' }
     if ($first -match 'xlsx') { return '.xlsx' }
+    if ($first -match '\.txt') { return '.txt' }
     return ''
 }
 

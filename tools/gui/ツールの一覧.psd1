@@ -363,7 +363,7 @@
                 OutDir = '画像があれば、画像のファイルも一緒に保存します。'
                 CellAddress = 'AI に「どこに書いてあるか」も答えさせたいときに、チェックを入れます。'
             }
-            Required = @('Path', 'OutDir'); Hide = @('TextConv'); Open = @('OutDir'); Keywords = 'Markdown テキスト git Word ワード Copilot AI 差分'
+            Required = @('Path', 'OutDir'); Hide = @('TextConv', 'OutFile'); Open = @('OutDir'); Keywords = 'Markdown テキスト git Word ワード Copilot AI 差分'
             Details = @{
                 Force = '前に作った分も作り直す', 'チェックを入れないと、前に作ったあとで変わっていないファイルは飛ばします。'
             }
@@ -433,6 +433,20 @@
                 TextFormat = '設計書の送り方', '選ばなければ Rows（1 行ずつの文字）です。Markdown は表の形で送るので伝わりやすくなりますが、文字が 1 割ほど増えます。'
                 AnswerMode = '回答の受け取り方', 'Auto か空欄なら、画面に合う方法を使います。Watch は、回答をコピーすると自動で次へ進みます。Enter は、コピーしてから Enter キーを押します。'
             }
+        }
+        @{
+            Id = 'MarkdownOne'; Label = 'Copilot に渡す 1 つのファイルにまとめる'; Group = 'レビュー・提出'; Tool = 'Export-ExcelToMarkdown.ps1'
+            Summary = 'いくつもの Excel と Word を、1 つの文字のファイル（.txt）にまとめます。添付できるファイルの数が少ないときに使います。'
+            Image = 'export-exceltomarkdown-one.png'
+            Main = @('Path', 'OutFile', 'CellAddress')
+            Labels = @{ Path = 'Excel・Word のファイル・フォルダ'; OutFile = 'まとめたファイルの保存先'; CellAddress = 'セル番地・段落の番号を付ける' }
+            Notes = @{
+                Path = 'フォルダを入れると、中のフォルダも全部まとめます。いくつでも入れられます。'
+                OutFile = '最後の行に「確認の番号」が付きます。Copilot に番号を聞くと、最後まで読んだかが分かります。'
+                CellAddress = 'Copilot に「どこに書いてあるか」も答えさせたいときに、チェックを入れます。'
+            }
+            Hide = @('TextConv', 'OutDir', 'Force')
+            Required = @('Path'); Output = @('OutFile'); OutputName = '設計書のまとめ'; Keywords = 'Copilot AI 添付 1 ファイル まとめる 結合 テキスト txt 文字 Word ワード Markdown 複数'
         }
         @{
             Id = 'Merge'; Label = '1 つの Excel にまとめる'; Group = 'レビュー・提出'; Tool = 'Merge-Excel.ps1'
