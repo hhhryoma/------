@@ -811,6 +811,39 @@ Test-Case 'Replace-Excel: 付けないときはシート名を変えず、置換
     Assert-Equal 0 @($locations | Where-Object { $_ -like '*受注*' }).Count
 }
 
+Test-Case 'Replace-Excel: 置換していない、数式の中の文字と条件付き書式の条件を、場所と一緒に知らせる' {
+    $dir = New-TestDir
+    $path = Join-Path $dir '状態.xlsx'
+    New-SheetsBook $path ([ordered]@{ '受注一覧' = @(@('状態', '件数'), @('受注', 'x1'), @('出荷', 'x2'), @('受注', 'x3'), @('受注', 'x4'), @('保留', 'x5'), @('保留', 'x6')) })
+    $xml = Read-ZipEntryText $path 'xl/worksheets/sheet1.xml'
+    # 文字のある数式、共有数式、シート名だけの数式（別に知らせる）、文字の無い数式、関係の無い文字の数式
+    $formulas = [ordered]@{ B2 = '<f>COUNTIF(A2:A7,"受注")</f>'; B3 = '<f t="shared" ref="B3:B4" si="0">IF(A3=&quot;受注&quot;,1,0)</f>'; B4 = '<f t="shared" si="0"/>'; B5 = '<f>INDIRECT("受注一覧!A"&amp;2)</f>'; B6 = '<f>受注一覧!A2</f>'; B7 = '<f>IF(A7="出荷",1,0)</f>' }
+    foreach ($ref in $formulas.Keys) { $xml = [regex]::Replace($xml, ('<c r="{0}"([^>]*?) t="\w+"([^>]*)>.*?</c>' -f $ref), ('<c r="{0}"$1$2>{1}<v>0</v></c>' -f $ref, $formulas[$ref].Replace('$', '$$'))) }
+    Assert-Equal 6 ([regex]::Matches($xml, '<f[ >]').Count) 'テスト用の数式'
+    $rule = '<conditionalFormatting sqref="{0}"><cfRule type="{1}" priority="{2}"{3}><formula>{4}</formula></cfRule></conditionalFormatting>'
+    $xml = [regex]::Replace($xml, '<autoFilter[^>]*/>', '').Replace('</sheetData>', '</sheetData>' + ($rule -f 'A2:A7', 'cellIs', 1, ' operator="equal"', '"受注"') + ($rule -f 'B2:B7', 'expression', 2, '', '$A2="出荷"'))
+    Set-TestZipParts $path @{ 'xl/worksheets/sheet1.xml' = $xml }
+
+    $run = { param([hashtable] $Options) @(& $ReplaceExcel -Pattern 受注 -Replacement 販売 -Path $path @Options 6>$null 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { "$_" }) }
+    $w = & $run @{ WhatIf = $true }
+    Assert-Equal 3 $w.Count '試しに実行: シート名・数式・条件付き書式'
+    Assert-Match $w[1] '数式の中に " " で書いた文字は置換していません（2 か所）: 受注一覧!B2 など 2 か所（状態\.xlsx）' 'シート名だけの数式と、一致しない数式は数えない'
+    Assert-Match $w[1] '「置き換えるところ」で Formula だけを選ぶ'
+    Assert-Match $w[2] '条件付き書式の条件にある文字は置換していません（1 か所）: 受注一覧!A2:A7（状態\.xlsx）'
+    Assert-Equal 0 @(& $run @{ WhatIf = $true; Target = 'Shape', 'Comment' }).Count 'セルを置換しないときは知らせない'
+
+    # 案内のとおりに、もう一度 -Target Formula で実行すれば、数式の知らせは無くなる
+    $w = & $run @{ Force = $true; IncludeName = $true }
+    Assert-Equal 2 $w.Count '本番'
+    Assert-Match $w[0] '販売一覧!B2 など 2 か所' '本番では、変えた後のシート名で知らせる'
+    $w = @(& $run @{ Force = $true; Target = 'Formula' })
+    Assert-Equal 1 $w.Count
+    Assert-Match $w[0] '条件付き書式の条件'
+    $xml = Read-ZipEntryText $path 'xl/worksheets/sheet1.xml'
+    Assert-Match $xml 'COUNTIF\(A2:A7,"販売"\)'
+    Assert-Match $xml '<formula>"受注"</formula>' '条件付き書式は変えない'
+}
+
 Test-Case 'Replace-Excel: 置換していないファイル（PowerPoint・PDF など）を、名前と一緒に知らせる' {
     $dir = New-TestDir
     New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '一覧' = @(@('受注'), @('1')) })
@@ -887,8 +920,9 @@ Test-Case 'Replace-Excel: -IncludeFileName で、ファイルの名前を置換�
     Assert-Equal @('S!A13', 'S!A8', 'S!C1') @($r | Where-Object { $_.File -eq '参照.xlsx' -and @('S!C1', 'S!A8', 'S!A13') -contains $_.Location } | ForEach-Object { $_.Location } | Sort-Object) '直したリンクの場所も一覧に出す'
     foreach ($x in $r) { Assert-True (Test-Path -LiteralPath $x.Path) ('結果の Path は新しい場所: {0}' -f $x.Path) }
     Assert-Match (Read-PartText $out 'xl/worksheets/_rels/sheet1.xml.rels') '%E8%B2%A9%E5%A3%B2%E4%B8%80%E8%A6%A7\.xlsx|販売一覧\.xlsx'
-    Assert-Equal 1 $warnings.Count
-    Assert-Match $warnings[0] 'SharePoint などの URL のリンクは直していません。.*（1 件）: 受注一覧\.xlsx'
+    Assert-Equal 2 $warnings.Count
+    Assert-Match $warnings[0] '数式の中に " " で書いた文字は置換していません（1 か所）: S!A12（参照\.xlsx）' 'ファイルを指していない文字は、残っていることを知らせる（直したリンクは数えない）'
+    Assert-Match $warnings[1] 'SharePoint などの URL のリンクは直していません。.*（1 件）: 受注一覧\.xlsx'
     Assert-Equal 0 (Invoke-Replace $options).Count '2 回目は何も変わらない'
 }
 

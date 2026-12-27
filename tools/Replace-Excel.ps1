@@ -199,6 +199,59 @@ function Invoke-TextReplace {
     return @($before, $after)
 }
 
+function Find-LeftText {
+    #     シートの XML から、置換する文字の残っている数式のセル（Formulas）と、条件付き書式の範囲（Formats）を探す。
+    #     数式は、" " で囲んで直接書いた文字だけを見る（セル番地・関数の名前などは、置換する文字ではない）。その中のシート名（INDIRECT("受注一覧!B2") など）は、
+    #     置換していないシート名として別に知らせるので除く
+    param([string] $Xml, [string[]] $SheetNames)
+
+    # 同じ文字の数式がいくつも並ぶことが多いので、" " の文字の種類ごとに 1 回だけ調べる。返り値: 残っている文字（" " 付き）
+    $findLeft = {
+        param([string[]] $Texts)
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+        foreach ($m in [regex]::Matches(($Texts -join "`n"), '"(?:[^"]|"")*"')) { [void]$seen.Add($m.Value) }
+        foreach ($quoted in $seen) {
+            $text = $quoted.Substring(1, $quoted.Length - 2).Replace('""', '"')
+            if ($text.Contains('!')) { foreach ($n in $SheetNames) { $text = $text.Replace("'" + $n.Replace("'", "''") + "'!", '').Replace($n + '!', '') } }
+            if ($text -and (Test-AnyRuleMatch $text)) { $quoted }
+        }
+    }
+    $formulas = New-Object System.Collections.Generic.List[string]
+    if (-not $wantFormula) {
+        $cells = [regex]::Matches($Xml, '<(?:\w+:)?c(\s[^>]*)?>\s*<(?:\w+:)?f(\s[^>]*)?>([^<]*?(?:"|&quot;)[^<]*)<')
+        $texts = @(foreach ($m in $cells) { [System.Net.WebUtility]::HtmlDecode($m.Groups[3].Value) })
+        $words = @(& $findLeft $texts)
+        for ($i = 0; $words.Count -gt 0 -and $i -lt $texts.Count; $i++) {
+            $left = $false
+            foreach ($w in $words) { if ($texts[$i].Contains($w)) { $left = $true; break } }
+            if (-not $left) { continue }
+            # コピーした数式（共有数式）は、先頭のセルにだけ数式があるので、範囲で書く
+            $place = [regex]::Match($cells[$i].Groups[2].Value, '\bref="([^"]+)"').Groups[1].Value
+            if (-not $place) { $place = [regex]::Match($cells[$i].Groups[1].Value, '\br="([^"]+)"').Groups[1].Value }
+            $formulas.Add($place)
+        }
+    }
+    $formats = New-Object System.Collections.Generic.List[string]
+    foreach ($m in [regex]::Matches($Xml, '(?s)<(?:\w+:)?conditionalFormatting[\s>].*?</(?:\w+:)?conditionalFormatting>')) {
+        $texts = @(foreach ($x in [regex]::Matches($m.Value, '<(?:\w+:)?(?:formula|f)>([^<]+)<')) { [System.Net.WebUtility]::HtmlDecode($x.Groups[1].Value) })
+        if (@(& $findLeft $texts).Count -eq 0) { continue }
+        $place = [regex]::Match($m.Value, '\bsqref="([^"]+)"|<(?:\w+:)?sqref>([^<]+)<')
+        $place = ($place.Groups[1].Value + $place.Groups[2].Value).Trim()
+        if (-not $formats.Contains($place)) { $formats.Add($place) }
+    }
+    return [pscustomobject]@{ Formulas = $formulas; Formats = $formats }
+}
+
+function Get-LeftPlace {
+    #     残っている場所（Find-LeftText）の書き方。1 つのシートで 1 つにまとめる（受注一覧!C1 など 3 か所）
+    param([string] $Sheet, $Places)
+    if ($Places.Count -eq 0) { return }
+    $text = $Sheet
+    if ($Places[0]) { $text = '{0}!{1}' -f $Sheet, $Places[0] }
+    if ($Places.Count -gt 1) { $text += ' など {0} か所' -f $Places.Count }
+    return [pscustomobject]@{ Text = $text; Count = $Places.Count }
+}
+
 function Invoke-StringReplace {
     #     文字列に置換の規則を当てる。返り値: 置換したら @(置換前, 置換後)、一致しなければ $null
     param([string] $Text)
@@ -2074,6 +2127,7 @@ function Get-ReplacePlan {
     $changes = @{}
     $warnings = New-Object System.Collections.Generic.List[string]
     $leftNames = New-Object System.Collections.Generic.List[string]   # 置換していないシート名・名前の定義
+    $leftFormulas = @(); $leftFormats = @()   # 置換していない、数式の中の文字・条件付き書式の条件
     $references = 0
     $script:Masks.Clear()
     $pkg = Open-ZipPackage -FilePath $FilePath
@@ -2099,7 +2153,7 @@ function Get-ReplacePlan {
             $sheetRels = $null
             if ($included) { $sheetRels = Get-PartRelationships -Package $pkg -PartName $rel.Target }
             if ($included -and $rel.Kind -ne 'chartsheet') { $headers = Get-TableHeaderCells $pkg $sheetRels }
-            $sheets.Add([pscustomobject]@{ Name = $name; Part = $rel.Target; Included = $included; Headers = $headers; IsChart = ($rel.Kind -eq 'chartsheet'); Rels = $sheetRels; Text = $null })
+            $sheets.Add([pscustomobject]@{ Name = $name; Part = $rel.Target; Included = $included; Headers = $headers; IsChart = ($rel.Kind -eq 'chartsheet'); Rels = $sheetRels; Text = $null; Left = $null })
         }
         $skippedHeaders = New-Object System.Collections.Generic.List[string]
 
@@ -2203,6 +2257,7 @@ function Get-ReplacePlan {
             $raw = Get-SheetText $pkg $sh
             if ($null -eq $raw) { continue }
             $sh.Text = $null   # もう使わない
+            if ($wantValue -or $wantFormula) { $sh.Left = Find-LeftText $raw $sheets.Name }
             $needCells = $repoint.ContainsKey($sh.Part) -or ($wantValue -and $raw.Contains('inlineStr')) -or ($wantFormula -and $raw -match '<(\w+:)?f[ >]')
             $needSheet = $needCells -or
                 ($wantHeaderFooter -and $raw -match '<(\w+:)?(odd|even|first)(Header|Footer)>') -or (($wantValidation -or $wantFormula) -and $raw -match '<(\w+:)?dataValidation[ >]')
@@ -2328,6 +2383,18 @@ function Get-ReplacePlan {
             $linkFormula = $found.Formula
         }
 
+        # ---- 数式の中の文字と条件付き書式の条件は、置換しないで知らせる（COUNTIF の結果や色が変わっても、気づけないため）。シート名などに合わせて直したものは除く
+        foreach ($sh in $sheets) {
+            if (-not $sh.Left -or $sh.Left.Formulas.Count + $sh.Left.Formats.Count -eq 0) { continue }
+            $xml = $changes[$sh.Part.ToLowerInvariant()]
+            if ($xml) { $sh.Left = Find-LeftText $xml $sheets.Name }
+            # 書き換えた後に見て探せるように、変えた後のシート名で知らせる
+            $name = $sh.Name
+            if ($IncludeName -and -not $WhatIfPreference -and $change.Sheets.ContainsKey($name)) { $name = $change.Sheets[$name] }
+            $leftFormulas += @(Get-LeftPlace $name $sh.Left.Formulas)
+            $leftFormats += @(Get-LeftPlace $name $sh.Left.Formats)
+        }
+
         # ---- 数式を変えたとき・数式のあるブックでセルの文字を変えたときは、開いたときに再計算させる。
         #      保存されている計算結果は古く、指定しないと、置換したセルを参照する数式（=表紙!C3 など）が古い文字のまま表示されるため
         #      シート名を変えたときも同じ（シート名を表示する数式や、シート名を文字で組み立てる数式があるため）
@@ -2351,7 +2418,7 @@ function Get-ReplacePlan {
         Write-Warning ("{0}: テーブルの見出しのセルは、テーブルの列名と一致している必要があるため置換しません: {1}" -f [System.IO.Path]::GetFileName($FilePath), (($skippedHeaders | Select-Object -Unique) -join ', '))
     }
     foreach ($w in $warnings) { Write-Warning ('{0}: {1}' -f [System.IO.Path]::GetFileName($FilePath), $w) }
-    return [pscustomobject]@{ Items = $items; Changes = $changes; Sheets = $change.Sheets; References = $references; LeftNames = $leftNames }
+    return [pscustomobject]@{ Items = $items; Changes = $changes; Sheets = $change.Sheets; References = $references; LeftNames = $leftNames; LeftFormulas = $leftFormulas; LeftFormats = $leftFormats }
 }
 
 # ---------------------------------------------------------------- Word（.docx / .docm）
@@ -2825,6 +2892,8 @@ if ($IncludeName) {
         catch { continue }
     }
 }
+$leftFormulas = New-Object System.Collections.Generic.List[object]   # 置換していない、数式の中の文字
+$leftFormats = New-Object System.Collections.Generic.List[object]    # 置換していない、条件付き書式の条件
 $notMoved = New-Object System.Collections.Generic.List[string]   # 名前を変えられなかったファイル
 $keptPlaces = New-Object System.Collections.Generic.List[object]   # -Selection で選んでいないので置換しない箇所
 $index = 0
@@ -2842,6 +2911,8 @@ foreach ($entry in $files) {
         Set-PlaceFile $entry.Relative
         if ($entry.IsWord) { $plan = Get-WordReplacePlan $entry.Info.FullName } else { $plan = Get-ReplacePlan $entry.Info.FullName }
         if ($plan.LeftNames) { foreach ($n in $plan.LeftNames) { $leftNames.Add(('{0}（{1}）' -f $n, $entry.Relative)) } }
+        foreach ($x in $plan.LeftFormulas) { $leftFormulas.Add([pscustomobject]@{ Text = ('{0}（{1}）' -f $x.Text, $entry.Relative); Count = $x.Count }) }
+        foreach ($x in $plan.LeftFormats) { $leftFormats.Add([pscustomobject]@{ Text = ('{0}（{1}）' -f $x.Text, $entry.Relative); Count = $x.Count }) }
         if ($script:FileNames.ContainsKey($entry.Info.FullName)) { $plan.Items.Insert(0, (New-ReplaceItem '' $null 'ファイル名' $entry.Info.Name $script:FileNames[$entry.Info.FullName])) }
         elseif ($script:KeptFileNames.ContainsKey($entry.Info.FullName)) { $plan.Items.Insert(0, $script:KeptFileNames[$entry.Info.FullName]) }
         if ($plan.Items.Count -eq 0) { continue }
@@ -2873,6 +2944,12 @@ foreach ($entry in $files) {
 Write-Progress -Activity '置換する箇所を探しています' -Completed
 
 if ($leftNames.Count -gt 0 -and ($wantValue -or $wantFormula)) { Write-Warning ('シート名・名前の定義にも、置換する文字があります（{0} 件）: {1}。これも置換するときは、-IncludeName（画面では「シートの名前も置き換える」）を付けてください' -f $leftNames.Count, (Join-FileName $leftNames)) }
+if ($leftFormulas.Count -gt 0) {
+    Write-Warning ('数式の中に " " で書いた文字は置換していません（{0} か所）: {1}。COUNTIF などの結果が変わることがあります。これも置換するときは、もう一度、-Target Formula（画面では「詳細な設定」の「置き換えるところ」で Formula だけを選ぶ）で実行してください' -f ($leftFormulas | Measure-Object -Property Count -Sum).Sum, (Join-FileName $leftFormulas.Text))
+}
+if ($leftFormats.Count -gt 0) {
+    Write-Warning ('条件付き書式の条件にある文字は置換していません（{0} か所）: {1}。セルの色などが変わることがあるので、Excel の「条件付き書式」の「ルールの管理」で直してください' -f ($leftFormats | Measure-Object -Property Count -Sum).Sum, (Join-FileName $leftFormats.Text))
+}
 
 if ($script:FileNames.Count -gt 0) {
     if ($script:WebLinks.Count -gt 0) { $web = @($script:WebLinks | Select-Object -Unique); Write-Warning ('SharePoint などの URL のリンクは直していません。名前を変えるファイルを指していないか確かめてください（{0} 件）: {1}' -f $web.Count, (Join-FileName $web)) }
