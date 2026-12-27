@@ -157,6 +157,58 @@ function Test-PartText {
     try { return $sr.ReadToEnd().Contains($Text) } finally { $sr.Dispose() }
 }
 
+function Get-GapPattern {
+    #     語の途中に改行や空白が入った文字（「受注↵番号」「氏　名」）を探す正規表現。受注番号 → 受\s*注\s*番\s*号。
+    #     英数字の間には入れない（「ID」で「API Design」に一致しないように）。短い語・空白のある語・英数字だけの語は空
+    param([string] $Word)
+    if ($Word.Length -lt 2 -or $Word.Length -gt 60 -or $Word -match '\s') { return '' }
+    $sb = New-Object System.Text.StringBuilder
+    $any = $false
+    for ($i = 0; $i -lt $Word.Length; $i++) {
+        [void]$sb.Append([regex]::Escape([string]$Word[$i]))
+        if ($i + 1 -lt $Word.Length -and -not [char]::IsLowSurrogate($Word[$i + 1]) -and ([int]$Word[$i] -gt 127 -or [int]$Word[$i + 1] -gt 127)) { [void]$sb.Append('\s*'); $any = $true }
+    }
+    if ($any) { return $sb.ToString() }
+    return ''
+}
+
+function Find-GapText {
+    #     セルの文字のうち、語の途中に改行や空白が入っているもの（前後の文字を付けて 1 行にしたもの。同じものは 1 つ）。
+    #     セルの検索・置換は改行や空白をまたいでは一致しないので、残っていることに気づけるようにする。Regex: Get-GapPattern の正規表現。
+    #     PartName: 共有文字列のパーツ。Excel 以外が作ったブックには無いことがあるので、そのときはシート（セルに直接書いた文字）を見る
+    #     Text: 共有文字列の XML をもう読んであれば、その文字（読み直さない）
+    param($Package, [string] $PartName, [string[]] $SheetParts, [regex] $Regex, [string] $Text)
+    $parts = @($PartName)
+    if (-not $PartName) { $parts = @($SheetParts); $Text = '' }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($part in $parts) {
+        $xml = $Text
+        if (-not $xml) {
+            $entry = Get-PackageEntry -Package $Package -PartName $part
+            if ($null -eq $entry) { continue }
+            $sr = New-Object System.IO.StreamReader($entry.Open())
+            try { $xml = $sr.ReadToEnd() } finally { $sr.Dispose() }
+        }
+        $xml = $xml.Replace('_x000D_', '')
+        # Excel 以外が作ったブックでは、日本語が &#21463; の形で書かれていることがある
+        if ($xml.IndexOf('&#', [System.StringComparison]::Ordinal) -ge 0) {
+            $xml = [regex]::Replace($xml, '&#([0-9]{2,5});', { param($c) $n = [int]$c.Groups[1].Value; if ($n -eq 10 -or $n -eq 13 -or ($n -gt 127 -and $n -lt 65536)) { [string][char]$n } else { $c.Value } })
+        }
+        foreach ($hit in $Regex.Matches($xml)) {
+            if ($hit.Value -notmatch '\s') { continue }
+            $from = $xml.LastIndexOf([char]'>', $hit.Index) + 1
+            # セルの文字（<t>）だけを見る（シートの XML には、数式・入力規則などの文字もある）
+            if ($xml.LastIndexOf('<t', $hit.Index, [System.StringComparison]::Ordinal) -ne $xml.LastIndexOf([char]'<', $hit.Index)) { continue }
+            $from = [math]::Max($from, $hit.Index - 8)
+            $to = $xml.IndexOf([char]'<', $hit.Index)
+            if ($to -lt 0) { $to = $xml.Length }
+            $to = [math]::Min($to, $hit.Index + $hit.Length + 8)
+            $found = [regex]::Replace($xml.Substring($from, $to - $from).Trim(), '[\r\n]+', '↵')
+            if ($seen.Add($found)) { $found }
+        }
+    }
+}
+
 function Read-PartXml {
     #     KeepSpace: 空白だけの要素（図形の文字の <a:t> </a:t> など）の空白も残す。付けないと空の要素になる
     param($Package, [string] $PartName, [switch] $KeepSpace)

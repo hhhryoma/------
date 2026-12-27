@@ -708,6 +708,41 @@ Test-Case 'Search-Excel: 探していないファイル（Word・PowerPoint・PD
     Assert-Match (Get-HostText { & $SearchExcel 受注 (Join-Path $dir '説明.pptx') 3>$null }) '探していないファイル 1 件（PowerPoint 1 件）: 説明\.pptx'
 }
 
+Test-Case 'Search-Excel: セルの中で、途中に改行や空白が入った語は、見つけていないことを知らせる' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '一覧.xlsx') ([ordered]@{ '一覧' = @(@("受注`n番号", '氏　名'), @('受 注 番 号', '受注番号'), @('API Design', "受注`n番号")) })
+    $run = { param([string] $Pattern, [hashtable] $Options = @{ SimpleMatch = $true }) Get-HostText { $script:r = @(& $SearchExcel -Pattern $Pattern -Path $dir @Options) } }
+    $text = & $run '受注番号'
+    Assert-Equal @('一覧!B2') @($r | ForEach-Object Location)
+    Assert-Match $text '途中に改行や空白が入った文字は見つけていません（2 件）: ' '見つかったときも、見落とさないように知らせる'
+    foreach ($p in '「受 注 番 号」（一覧.xlsx）', '「受注↵番号」（一覧.xlsx）') { Assert-True $text.Contains($p) $p }
+    Assert-Match $text ([regex]::Escape('「受\s*注\s*番\s*号」を探してください'))
+    Assert-NotMatch (& $run '受\s*注\s*番\s*号' @{}) '途中に改行' '案内した正規表現では、全部見つかる'
+    Assert-Equal @('一覧!A1', '一覧!A2', '一覧!B2', '一覧!B3') @($r | ForEach-Object Location | Sort-Object)
+    Assert-Match (& $run '氏名' @{}) '「氏　名」（一覧\.xlsx）' '正規表現の記号の無い語も同じ'
+    Assert-NotMatch (& $run 'ID') '途中に改行' '英数字の間の空白は、別の語の区切り'
+    foreach ($o in @{ Target = 'Comment' }, @{ SheetNamePattern = '一覧' }) { Assert-NotMatch (& $run '受注番号' (@{ SimpleMatch = $true } + $o)) '途中に改行' }
+    Assert-NotMatch (& $run '注番') '前か後ろに空白' '案内は 1 つだけ'
+}
+
+Test-Case 'Find-GapText: 共有文字列とシートに直接書いた文字のどちらからも、途中に改行や空白が入った語を探す' {
+    $path = Join-Path (New-TestDir) 'b.xlsx'
+    New-SheetsBook $path ([ordered]@{ 'S' = @(, @('x')) })
+    Set-TestZipParts $path @{
+        'xl/sharedStrings.xml' = "<sst><si><t>前の説明が長い文の受注_x000D_`n番号と後の説明が長い文</t></si><si><t>受注</t></si><si><t>番号</t></si></sst>"
+        'xl/worksheets/s.xml'  = '<worksheet><f>受注 番号</f><is><t>&#21463;&#27880;&#12288;&#30058;&#21495;</t></is></worksheet>'
+    }
+    $rx = [regex](Get-GapPattern '受注番号')
+    $pkg = Open-ZipPackage -FilePath $path
+    try {
+        Assert-Equal @('の説明が長い文の受注↵番号と後の説明が長い') @(Find-GapText $pkg 'xl/sharedStrings.xml' @() $rx) '前後 8 文字まで。別のセルの文字とはつながない'
+        Assert-Equal @('受注　番号') @(Find-GapText $pkg '' @('xl/worksheets/s.xml') $rx) '数式の文字は見ない。&#…; の文字も読む'
+    }
+    finally { $pkg.Zip.Dispose() }
+    Assert-Equal @('ID', '受', 'あ い', '') @('ID', '受', 'あ い', '' | Where-Object { -not (Get-GapPattern $_) }) '調べない語'
+    Assert-Equal '画\s*面\s*ID\s*一\s*覧' (Get-GapPattern '画面ID一覧')
+}
+
 Test-Case 'Search-Excel: 日付・金額を画面に見える形で探したとき、全角・半角の違いや空白で見つからないときに、探し方を案内する' {
     $dir = New-TestDir
     New-SheetsBook (Join-Path $dir '一覧.xlsx') ([ordered]@{ '一覧' = @(@('コード', '状態'), @('ＡＢＣ－１', '受注'), @('2026/12/1 に変更', '出荷')) })

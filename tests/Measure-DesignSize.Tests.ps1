@@ -43,6 +43,17 @@ Test-Case 'Measure-DesignSize: イベントの使用テーブルで外部入力�
     Assert-Equal 29 $s.FpEstimated
 }
 
+Test-Case 'Measure-DesignSize: 種類が分からず、数えていないファイルを知らせる' {
+    $dir = Copy-Fixture (Join-Path $sampleDir '.')
+    Copy-Item -LiteralPath (Join-Path $dir 'DD02_画面設計書_SCR001_受注一覧.xlsx') -Destination (Join-Path $dir '画面仕様_SCR001.xlsx')
+    $text = Get-HostText { $null = & $MeasureSize -Path $dir }
+    Assert-Match $text '数えていないファイル（2 件。画面一覧などの、規模を数えない設計書も含みます）: DD01_画面一覧\.xlsx、画面仕様_SCR001\.xlsx。'
+    # 1 つも数えられないとき
+    $text = Get-HostText { $null = & $MeasureSize -Path (Join-Path $dir '画面仕様_SCR001.xlsx') }
+    Assert-Match $text '数えていないファイル（1 件'
+    Assert-Match $text '4 × EI 0 \+ 5 × EO 0 \+ 4 × EQ 0'
+}
+
 Test-Case 'Measure-DesignSize: 見出しが見つからない設計書と、0 件の表を警告する' {
     $w = $null
     $null = & $MeasureSize -Path $sizeDir -WarningVariable w -WarningAction SilentlyContinue 6>$null

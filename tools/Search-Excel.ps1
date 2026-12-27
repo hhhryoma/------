@@ -324,6 +324,7 @@ function Select-SharedStrings {
     if (-not $sharedPick) { return $null }
     $xml = Read-PartText -Package $Package -PartName $PartName
     if ($null -eq $xml) { return $null }
+    $script:SharedText = $xml
     $first = $xml.IndexOf('<si', [System.StringComparison]::Ordinal)
     if ($first -lt 0) { return $null }
     $found = $sharedPick.Matches($xml, $first)
@@ -974,8 +975,14 @@ function Search-OpenXmlWorkbook {
         $shared = $null
         $dateStyles = $null
         if ($wantValue) {
+            $script:SharedText = ''   # 共有文字列の XML（Select-SharedStrings で読んだもの）
             $shared     = Read-SharedStrings -Package $pkg -PartName $sstPart
             $dateStyles = Read-DateStyles -Package $pkg -PartName $stylesPart
+            if ($gapRx) {
+                $sheetParts = @()
+                if (-not $sstPart) { $sheetParts = @($wbRels | Where-Object { $_.Kind -eq 'worksheet' } | ForEach-Object { $_.Target }) }
+                $script:GapTexts = @(Find-GapText $pkg $sstPart $sheetParts $gapRx $script:SharedText)
+            }
         }
         else {
             $shared = [pscustomobject]@{ Strings = @(); Hits = @(); OneLine = @(); HitIds = ''; DropNumbers = $true; Filters = @{} }
@@ -1492,6 +1499,12 @@ $sharedPick    = $null
 if ($literalWords.Count -gt 0 -and -not $IgnoreWidth -and @($literalWords -match '[\x00-\x1F]').Count -eq 0) {
     $sharedPick = [regex]::new('<r[\s>]|&|_x|' + $literalRx.ToString(), $regexOptions)
 }
+# セルの中で、途中に改行や空白が入った語（Find-GapText）。決まった語を探すときだけ。シートを選んで探すときは、選ばなかったシートの文字か分からないので見ない
+$gapRx = $null
+if ($wantValue -and -not ($SheetNamePattern -or $SheetNameExclude -or $SkipHiddenSheets) -and ($SimpleMatch -or [regex]::Escape($Pattern) -ceq $Pattern)) {
+    $gapPattern = Get-GapPattern $Pattern
+    if ($gapPattern) { $gapRx = [regex]::new($gapPattern, $regexOptions) }
+}
 $sharedItem    = [regex]::new('<si[\s/>]')
 $maxPicked     = 500
 $maxSharedIds  = 200
@@ -1507,14 +1520,15 @@ $sheetXmlSettings.XmlResolver    = $null
 $sheetXmlSettings.IgnoreComments = $true
 
 function Read-SearchFile {
-    #     1 つのファイルを検索する。戻り値: @{ Hits; Error（読めなかった理由。読めたら $null）; Later }
+    #     1 つのファイルを検索する。戻り値: @{ Hits; Error（読めなかった理由。読めたら $null）; Later; Gaps（途中に改行や空白が入った語） }
     #     Ahead: 順番より先に読むとき。Excel で読むものと読めなかったものは、Later を $true にして返し、順番が来たときに 1 つだけで読む
     param($Entry, [switch] $Ahead)
 
     $file = $Entry.Info
     $script:CurrentFile = $Entry.Relative
     $script:CurrentPath = $file.FullName
-    $result = @{ Hits = @(); Error = $null; Later = $false }
+    $result = @{ Hits = @(); Error = $null; Later = $false; Gaps = @() }
+    $script:GapTexts = @()
     try {
         $ext = $file.Extension.ToLowerInvariant()
         $sig = Get-FileSignature -FilePath $file.FullName
@@ -1533,6 +1547,7 @@ function Read-SearchFile {
         }
         else {
             $result.Hits = @(Search-OpenXmlWorkbook -FilePath $file.FullName)
+            $result.Gaps = $script:GapTexts
         }
     }
     catch {
@@ -1625,6 +1640,7 @@ if ($files.Count -eq 0) {
 $allHits    = New-Object System.Collections.Generic.List[object]
 $failures   = New-Object System.Collections.Generic.List[object]
 $hitFiles   = 0
+$gapFound   = New-Object System.Collections.Generic.List[string]   # 途中に改行や空白が入った語（「受注↵番号（ファイル）」）
 $stopwatch  = [System.Diagnostics.Stopwatch]::StartNew()
 $progressWatch = [System.Diagnostics.Stopwatch]::StartNew()   # 進み具合を最後に出してからの時間
 
@@ -1681,6 +1697,7 @@ try {
         else {
             # 使い回す分は写しを置く（呼び出し側が結果を書き換えても、次の呼び出しに響かないように）
             if ($cacheKey) { $cache[$cacheKey] = @($result.Hits | ForEach-Object { $_.PSObject.Copy() }) }
+            foreach ($g in $result.Gaps) { $gapFound.Add(('「{0}」（{1}）' -f $g, $entry.Relative)) }
             if ($result.Hits.Count -gt 0) {
                 $hitFiles++
                 foreach ($h in $result.Hits) {
@@ -1741,7 +1758,10 @@ if ($files.Count -gt 0) {
         $stored = Get-StoredForm $Pattern -IgnoreWidth:$IgnoreWidth
         if ($stored) { Write-Host ('数や日付のセルは、画面の表示とは違う形で探します。「{0}」でも探してください（「{1}」では、文字で入力したものだけが見つかります）' -f $stored, $Pattern) -ForegroundColor Yellow }
     }
-    if (-not $stored -and $allHits.Count -eq 0) {
+    if ($gapFound.Count -gt 0) {
+        Write-Host ('セルの中で、途中に改行や空白が入った文字は見つけていません（{0} 件）: {1}。これも探すときは、正規表現（画面では「入れた文字をそのまま探す」のチェックを外す）で「{2}」を探してください' -f $gapFound.Count, (Join-FileName $gapFound), $gapPattern) -ForegroundColor Yellow
+    }
+    elseif (-not $stored -and $allHits.Count -eq 0) {
         if ($Pattern -cne $Pattern.Trim()) { Write-Host '探す文字の前か後ろに空白があります。空白を消して、もう一度探してください' -ForegroundColor Yellow }
         elseif (-not $IgnoreWidth -and $Pattern -match '[0-9A-Za-z０-９Ａ-Ｚａ-ｚァ-ヶｦ-ﾟ]') { Write-Host '全角と半角は、違う文字として探しました。区別しないで探すときは、-IgnoreWidth（画面では「詳細な設定」の「全角と半角を区別しない」）を付けてください' -ForegroundColor Yellow }
     }

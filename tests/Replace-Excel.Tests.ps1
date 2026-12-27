@@ -385,6 +385,24 @@ function Invoke-ShapeReplace {
     return [pscustomobject]@{ Xml = $xml; Changes = @($r | ForEach-Object { '{0}|{1}' -f $_.Location, $_.Change }) }
 }
 
+Test-Case 'Replace-Excel: セルの中で、途中に改行や空白が入った語は、置換していないことを知らせる' {
+    $dir = New-TestDir
+    $path = Join-Path $dir '一覧.xlsx'
+    New-SheetsBook $path ([ordered]@{ '一覧' = @(@("受注`n番号", '氏　名'), @('受注番号', 'x')) })
+    $text = Get-HostText { & $ReplaceExcel -SimpleMatch 受注番号 注文番号 -Path $path -WhatIf }
+    Assert-Match $text '途中に改行や空白が入った文字は置換していません（1 件）: 「受注↵番号」（一覧\.xlsx）.*で「受\\s\*注\\s\*番\\s\*号」を置換してください（途中の改行や空白は消えます）'
+    # 案内した正規表現で置換できる
+    $r = @(& $ReplaceExcel '受\s*注\s*番\s*号' 注文番号 -Path $path -WhatIf 3>$null 6>$null)
+    Assert-Equal @('一覧!A1|注文番号', '一覧!A2|注文番号') @($r | ForEach-Object { '{0}|{1}' -f $_.Location, $_.After })
+    # 置換リスト。途中に空白の入った語が無ければ知らせない
+    $list = Join-Path $dir 'list.csv'
+    [System.IO.File]::WriteAllText($list, "置換前,置換後`r`n氏名,お名前`r`n受注番号,注文番号`r`n", (New-Object System.Text.UTF8Encoding $true))
+    $text = Get-HostText { & $ReplaceExcel -ListPath $list -Path $path -WhatIf }
+    Assert-Match $text '置換していません（2 件）: .*「正規表現」の列を ○ にした行'
+    foreach ($p in '「氏　名」（一覧.xlsx）', '「受注↵番号」（一覧.xlsx）') { Assert-True $text.Contains($p) $p }
+    Assert-NotMatch (Get-HostText { & $ReplaceExcel -SimpleMatch x y -Path $path -WhatIf }) '途中に改行'
+}
+
 Test-Case 'Replace-Excel: 図形は、改行（段落・Shift+Enter の <a:br>）をまたぐ文字も置換し、改行の位置は変えない' {
     $p = { param([string[]] $Lines) '<a:p>' + (@($Lines | ForEach-Object { "<a:r><a:t>$_</a:t></a:r>" }) -join '<a:br/>') + '</a:p>' }
     $r = Invoke-ShapeReplace ((& $p '受注', '管理システム') + (& $p '受注管理')) @{ Pattern = '受注管理'; Replacement = '販売管理'; SimpleMatch = $true }
