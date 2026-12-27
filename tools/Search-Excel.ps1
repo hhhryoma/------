@@ -1113,7 +1113,7 @@ function Get-ExcelApplication {
         $xl = New-Object -ComObject Excel.Application
     }
     catch {
-        $script:ExcelError = "Excel を起動できないため .xls / .xlsb は検索できません。 詳細: $($_.Exception.Message)"
+        $script:ExcelError = "Excel を起動できないため、.xls / .xlsb を読めません。詳細: $($_.Exception.Message)"
         throw $script:ExcelError
     }
     $after = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
@@ -1532,18 +1532,29 @@ function Read-SearchFile {
     try {
         $ext = $file.Extension.ToLowerInvariant()
         $sig = Get-FileSignature -FilePath $file.FullName
+        if ($file.Length -eq 0) { throw '中身が空のファイル（0 バイト）です。コピーや保存が途中で止まっていないか確かめてください' }
 
         if (Test-WordFile $file.FullName) {
-            if ($sig -eq 'Ole') { throw 'パスワードで保護されているため読めません' }
+            if ($sig -eq 'Ole') { throw 'パスワードか秘密度ラベルで保護（暗号化）されているため読めません' }
             $result.Hits = @(Search-WordDocument -FilePath $file.FullName)
         }
         elseif ($ext -eq '.xlsb' -or ($sig -eq 'Ole' -and $ext -eq '.xls') -or $sig -eq 'Unknown') {
             if ($Ahead) { $result.Later = $true }
+            elseif ($ext -ne '.xlsb' -and $ext -ne '.xls') {
+                # .xlsx なのに中身が Excel の形式でないもの。暗号化のソフトを通すと Excel では開けることがあるので、Excel でも開いてみる
+                $reason = 'ファイルが壊れているか、Excel 形式ではありません'
+                if ($NoExcel) { throw $reason }
+                try { $result.Hits = @(Search-ComWorkbook -FilePath $file.FullName) }
+                catch {
+                    if (-not $script:ExcelError) { $reason += '（Excel でも開けませんでした）' }
+                    throw $reason
+                }
+            }
             elseif ($NoExcel) { Write-Verbose "スキップ（-NoExcel 指定のため .xls / .xlsb は対象外）: $($Entry.Relative)" }
             else { $result.Hits = @(Search-ComWorkbook -FilePath $file.FullName) }
         }
         elseif ($sig -eq 'Ole') {
-            throw 'パスワードで保護されているため読めません'
+            throw 'パスワードか秘密度ラベルで保護（暗号化）されているため読めません'
         }
         else {
             $result.Hits = @(Search-OpenXmlWorkbook -FilePath $file.FullName)
@@ -1555,7 +1566,7 @@ function Read-SearchFile {
         $ex = $_.Exception
         while ($ex -is [System.Management.Automation.MethodInvocationException] -and $null -ne $ex.InnerException) { $ex = $ex.InnerException }
         $result.Error = $ex.Message
-        if ($ex -is [System.IO.InvalidDataException]) { $result.Error = "ファイルが壊れているか Excel 形式ではありません（$($ex.Message)）" }
+        if ($ex -is [System.IO.InvalidDataException]) { $result.Error = "ファイルが壊れているか、Excel・Word の形式ではありません（$($ex.Message)）" }
     }
     return $result
 }

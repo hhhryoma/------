@@ -393,9 +393,9 @@ elseif ($Baseline) { $changes }
 else { $results }
 
 Write-Host ''
-Write-Host ('{0} ファイルを数えました（係数表: {1}）' -f $books.Count, [System.IO.Path]::GetFileName($Coefficients))
 $counted = @{}
 foreach ($item in $items.Values) { $counted[$item.Path] = $true }
+Write-Host ('{0} ファイルを読み、{1} ファイルの規模を数えました（係数表: {2}）' -f $books.Count, $counted.Count, [System.IO.Path]::GetFileName($Coefficients))
 $notCounted = @($books.Values | Where-Object { -not $counted.ContainsKey($_.Path) } | ForEach-Object { $_.File })
 if ($notCounted.Count -gt 0) {
     Write-Host ('数えていないファイル（{0} 件。画面一覧などの、規模を数えない設計書も含みます）: {1}。数えたい設計書があれば、ファイルの名前に「画面設計書」「テーブル定義書」などを入れるか、-Rules（規模の数え方）を社内の名前と見出しに合わせてください' -f $notCounted.Count, (Join-FileName $notCounted)) -ForegroundColor Yellow
