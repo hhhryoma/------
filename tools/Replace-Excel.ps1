@@ -121,6 +121,21 @@ $script:RuleChecks = @($script:Rules | Where-Object { -not $_.Literal } | ForEac
 $literals = @($script:Rules | Where-Object { $_.Literal } | ForEach-Object { [regex]::Escape($_.Find) })
 if ($literals.Count -gt 0) { $script:RuleChecks += New-Object System.Text.RegularExpressions.Regex(($literals -join '|'), $regexOptions) }
 
+# 数・日付のセルに一致するかもしれない規則（2026/12/01・1234567・\d{4} など）。画面に見える形（2026年12月1日・1,234,567）は、セルの値の形にする
+$numberRules = @(foreach ($r in $script:Rules) {
+        if (-not $r.Literal) {
+            # SCR\d{3} のように、英字や漢字などを必ず含むもの（|・? などで省けないもの）は、数・日付のセルには一致しないので、確かめない（速さのため）
+            if ($r.Rx.ToString() -notmatch '[|?*(\[]|\{0' -and ($r.Rx.ToString() -replace '\\.', '') -match '(?![Ee])\p{L}') { continue }
+            # 前の一致を指す \1 などは、ほかの規則とつなぐと番号がずれるので除く
+            if ($r.Rx.ToString() -match '[\d.\[/:+-]|\\[a-zA-Z]' -and ($script:Rules.Count -eq 1 -or $r.Rx.ToString() -notmatch '\\[1-9k]')) { '(?:' + $r.Rx.ToString() + ')' }
+        }
+        else {
+            $stored = Get-StoredForm $r.Find
+            if ($stored) { [regex]::Escape($stored) } elseif ($r.Find -match '^[\d./:+Ee -]*\d[\d./:+Ee -]*$') { [regex]::Escape($r.Find) }
+        }
+    })
+$script:NumberPattern = $numberRules -join '|'
+
 foreach ($p in @($SheetNamePattern, $SheetNameExclude)) {
     if ($p) {
         try { [void][regex]::new($p) }
@@ -240,6 +255,27 @@ function Find-LeftText {
         if (-not $formats.Contains($place)) { $formats.Add($place) }
     }
     return [pscustomobject]@{ Formulas = $formulas; Formats = $formats }
+}
+
+function Find-NumberCells {
+    #     置換する文字に一致する、数・日付のセルを探す（Search-Excel では見つかるのに、文字ではないので置換しない）。返り値: Search-Excel の結果
+    param([string] $FilePath)
+
+    if (-not $script:NumberPattern) { return }
+    $options = @{ Pattern = $script:NumberPattern; Path = $FilePath; Target = 'Value'; CaseSensitive = $CaseSensitive; SkipHiddenSheets = $SkipHiddenSheets }
+    if ($SheetNamePattern) { $options.SheetNamePattern = $SheetNamePattern }
+    if ($SheetNameExclude) { $options.SheetNameExclude = $SheetNameExclude }
+    # 数の書式の文字（空白など）だけの一致は除く
+    & (Join-Path $PSScriptRoot 'Search-Excel.ps1') @options 6>$null 3>$null | Where-Object { [regex]::Match($_.Text, $script:NumberPattern, $regexOptions).Value -match '\d' }
+}
+
+function Select-NumberCell {
+    #     Find-NumberCells の結果のうち、数・日付を直接入力したセル（文字のセルと、数式のセルを除く）の番地を、シートの XML を見て選ぶ
+    param([string] $Xml, $Hits)
+    foreach ($h in $Hits) {
+        $m = [regex]::Match($Xml, ('<(?:\w+:)?c\s(?=[^>]*\br="{0}")([^>]*)>\s*<(?:\w+:)?v[ >]' -f $h.Cell))
+        if ($m.Success -and $m.Groups[1].Value -notmatch '\bt="(?!n"|d")') { $h.Cell }
+    }
 }
 
 function Get-LeftPlace {
@@ -2127,7 +2163,9 @@ function Get-ReplacePlan {
     $changes = @{}
     $warnings = New-Object System.Collections.Generic.List[string]
     $leftNames = New-Object System.Collections.Generic.List[string]   # 置換していないシート名・名前の定義
-    $leftFormulas = @(); $leftFormats = @()   # 置換していない、数式の中の文字・条件付き書式の条件
+    $leftFormulas = @(); $leftFormats = @(); $leftNumbers = @()   # 置換していない、数式の中の文字・条件付き書式の条件・数や日付のセル
+    $numberCells = @{}
+    if ($wantValue) { foreach ($h in @(Find-NumberCells $FilePath)) { $numberCells[$h.Sheet] = @($numberCells[$h.Sheet] | Where-Object { $_ }) + $h } }
     $references = 0
     $script:Masks.Clear()
     $pkg = Open-ZipPackage -FilePath $FilePath
@@ -2258,6 +2296,7 @@ function Get-ReplacePlan {
             if ($null -eq $raw) { continue }
             $sh.Text = $null   # もう使わない
             if ($wantValue -or $wantFormula) { $sh.Left = Find-LeftText $raw $sheets.Name }
+            if ($numberCells.ContainsKey($sh.Name)) { $leftNumbers += @(Get-LeftPlace $sh.Name @(Select-NumberCell $raw $numberCells[$sh.Name])) }
             $needCells = $repoint.ContainsKey($sh.Part) -or ($wantValue -and $raw.Contains('inlineStr')) -or ($wantFormula -and $raw -match '<(\w+:)?f[ >]')
             $needSheet = $needCells -or
                 ($wantHeaderFooter -and $raw -match '<(\w+:)?(odd|even|first)(Header|Footer)>') -or (($wantValidation -or $wantFormula) -and $raw -match '<(\w+:)?dataValidation[ >]')
@@ -2418,7 +2457,7 @@ function Get-ReplacePlan {
         Write-Warning ("{0}: テーブルの見出しのセルは、テーブルの列名と一致している必要があるため置換しません: {1}" -f [System.IO.Path]::GetFileName($FilePath), (($skippedHeaders | Select-Object -Unique) -join ', '))
     }
     foreach ($w in $warnings) { Write-Warning ('{0}: {1}' -f [System.IO.Path]::GetFileName($FilePath), $w) }
-    return [pscustomobject]@{ Items = $items; Changes = $changes; Sheets = $change.Sheets; References = $references; LeftNames = $leftNames; LeftFormulas = $leftFormulas; LeftFormats = $leftFormats }
+    return [pscustomobject]@{ Items = $items; Changes = $changes; Sheets = $change.Sheets; References = $references; LeftNames = $leftNames; LeftFormulas = $leftFormulas; LeftFormats = $leftFormats; LeftNumbers = $leftNumbers }
 }
 
 # ---------------------------------------------------------------- Word（.docx / .docm）
@@ -2894,6 +2933,7 @@ if ($IncludeName) {
 }
 $leftFormulas = New-Object System.Collections.Generic.List[object]   # 置換していない、数式の中の文字
 $leftFormats = New-Object System.Collections.Generic.List[object]    # 置換していない、条件付き書式の条件
+$leftNumbers = New-Object System.Collections.Generic.List[object]    # 置換していない、数や日付のセル
 $notMoved = New-Object System.Collections.Generic.List[string]   # 名前を変えられなかったファイル
 $keptPlaces = New-Object System.Collections.Generic.List[object]   # -Selection で選んでいないので置換しない箇所
 $index = 0
@@ -2912,6 +2952,7 @@ foreach ($entry in $files) {
         if ($entry.IsWord) { $plan = Get-WordReplacePlan $entry.Info.FullName } else { $plan = Get-ReplacePlan $entry.Info.FullName }
         if ($plan.LeftNames) { foreach ($n in $plan.LeftNames) { $leftNames.Add(('{0}（{1}）' -f $n, $entry.Relative)) } }
         foreach ($x in $plan.LeftFormulas) { $leftFormulas.Add([pscustomobject]@{ Text = ('{0}（{1}）' -f $x.Text, $entry.Relative); Count = $x.Count }) }
+        foreach ($x in $plan.LeftNumbers) { $leftNumbers.Add([pscustomobject]@{ Text = ('{0}（{1}）' -f $x.Text, $entry.Relative); Count = $x.Count }) }
         foreach ($x in $plan.LeftFormats) { $leftFormats.Add([pscustomobject]@{ Text = ('{0}（{1}）' -f $x.Text, $entry.Relative); Count = $x.Count }) }
         if ($script:FileNames.ContainsKey($entry.Info.FullName)) { $plan.Items.Insert(0, (New-ReplaceItem '' $null 'ファイル名' $entry.Info.Name $script:FileNames[$entry.Info.FullName])) }
         elseif ($script:KeptFileNames.ContainsKey($entry.Info.FullName)) { $plan.Items.Insert(0, $script:KeptFileNames[$entry.Info.FullName]) }
@@ -2944,6 +2985,9 @@ foreach ($entry in $files) {
 Write-Progress -Activity '置換する箇所を探しています' -Completed
 
 if ($leftNames.Count -gt 0 -and ($wantValue -or $wantFormula)) { Write-Warning ('シート名・名前の定義にも、置換する文字があります（{0} 件）: {1}。これも置換するときは、-IncludeName（画面では「シートの名前も置き換える」）を付けてください' -f $leftNames.Count, (Join-FileName $leftNames)) }
+if ($leftNumbers.Count -gt 0) {
+    Write-Warning ('数や日付として入力したセルは置換していません（{0} か所）: {1}。文字ではないので、変えるときは Excel で直してください' -f ($leftNumbers | Measure-Object -Property Count -Sum).Sum, (Join-FileName $leftNumbers.Text))
+}
 if ($leftFormulas.Count -gt 0) {
     Write-Warning ('数式の中に " " で書いた文字は置換していません（{0} か所）: {1}。COUNTIF などの結果が変わることがあります。これも置換するときは、もう一度、-Target Formula（画面では「詳細な設定」の「置き換えるところ」で Formula だけを選ぶ）で実行してください' -f ($leftFormulas | Measure-Object -Property Count -Sum).Sum, (Join-FileName $leftFormulas.Text))
 }
