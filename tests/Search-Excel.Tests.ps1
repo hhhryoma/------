@@ -690,17 +690,18 @@ Test-Case 'Search-Excel: 探していないファイル（Word・PowerPoint・PD
     $dir = New-TestDir
     New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '一覧' = @(@('受注'), @('1')) })
     New-WordDoc (Join-Path $dir '手順.docx') @('受注')
-    foreach ($n in '説明.pptx', '~$説明.pptx', '図/構成.vsdx', '手順.PDF', '写真.png', 'メモ.txt') {
+    foreach ($n in '説明.pptx', '~$説明.pptx', '図/構成.vsdx', '手順.PDF', '写真.png', 'メモ.txt', '取込.csv', '前の結果.csv', '部品.xlam', '書き換える前のファイル.txt') {
         $f = Join-Path $dir $n
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
         [System.IO.File]::WriteAllText($f, 'x')
     }
     $slash = [System.IO.Path]::DirectorySeparatorChar
-    $text = Get-HostText { & $SearchExcel 受注 $dir }
+    $text = Get-HostText { & $SearchExcel 受注 $dir -OutCsv (Join-Path $dir '前の結果.csv') }
     Assert-Match $text 'Word の文書は探していません（1 件）: 手順\.docx。Word も探すときは、-IncludeWord（画面では「Word の文書も探す」）'
-    Assert-Match $text ([regex]::Escape(('中の文字を読めないため、探していないファイル 3 件（PDF 1 件・PowerPoint 1 件・Visio 1 件）: ' )))
-    foreach ($n in '手順.PDF', '説明.pptx', ('図{0}構成.vsdx' -f $slash)) { Assert-Match $text ([regex]::Escape($n)) }
-    Assert-NotMatch $text '写真|メモ|~\$'
+    Assert-Match $text ([regex]::Escape('Excel・Word ではないため、探していないファイル 6 件（'))
+    foreach ($n in 'PDF 1 件', 'PowerPoint 1 件', 'Visio 1 件', 'CSV 1 件', 'テキスト 1 件', 'アドイン 1 件') { Assert-Match $text $n }
+    foreach ($n in '手順.PDF', '説明.pptx', ('図{0}構成.vsdx' -f $slash), 'メモ.txt', '取込.csv', '部品.xlam') { Assert-Match $text ([regex]::Escape($n)) }
+    Assert-NotMatch ($text -replace '結果を保存しました.*', '') '写真|~\$|前の結果|書き換える前' '画像・一時ファイル・前回の結果・印のファイルは知らせない'
     Assert-NotMatch (Get-HostText { & $SearchExcel 受注 $dir -IncludeWord }) 'Word の文書は探していません'
     Assert-NotMatch (Get-HostText { & $SearchExcel 受注 $dir -Extensions .xlsx }) '探していない'
     # 読める文書が 1 つも無いときも、理由が分かるように知らせる

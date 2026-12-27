@@ -1565,7 +1565,7 @@ $unread = @{}    # 中の文字を読めない文書（PowerPoint・PDF など�
 $writeUnread = {
     #     探していないファイルを知らせる（黙って飛ばすと、「見つからない」と「探していない」の区別が付かない）
     if ($wordFiles.Count -gt 0) { Write-Host ('Word の文書は探していません（{0} 件）: {1}。Word も探すときは、-IncludeWord（画面では「Word の文書も探す」）を付けてください' -f $wordFiles.Count, (Join-FileName $wordFiles.Values)) }
-    if ($unread.Count -gt 0) { Write-Host ('中の文字を読めないため、探していないファイル {0}' -f (Format-UnreadFile $unread)) }
+    if ($unread.Count -gt 0) { Write-Host ('Excel・Word ではないため、探していないファイル {0}' -f (Format-UnreadFile $unread)) }
 }
 
 foreach ($p in $Path) {
@@ -1592,7 +1592,9 @@ foreach ($p in $Path) {
                 if ($PSBoundParameters.ContainsKey('Extensions') -or $f.Name.StartsWith('~$')) { continue }
                 $rel = $f.FullName.Substring($root.Length).TrimStart('\', '/')
                 if (-not $IncludeWord -and @('.docx', '.docm', '.doc') -contains $f.Extension) { $wordFiles[$f.FullName] = $rel; continue }
-                $kind = Get-UnreadKind $f.Extension
+                # 前回の -OutCsv の出力は知らせない
+                if ($OutCsv -and [string]::Equals($f.FullName, $OutCsv, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+                $kind = Get-OtherFileKind $f
                 if ($kind) { $unread[$f.FullName] = @{ Kind = $kind; Name = $rel } }
                 continue
             }

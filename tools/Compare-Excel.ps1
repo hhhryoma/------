@@ -4604,7 +4604,9 @@ function Get-UnreadPair {
             $map = @{}
             $root = (Resolve-Path -LiteralPath $dir).ProviderPath.TrimEnd('\', '/')
             foreach ($f in (Get-FolderFile $root -NoRecurse:$NoRecurse)) {
-                if (-not (Get-UnreadKind $f.Extension) -or $f.Name.StartsWith('~$')) { continue }
+                if (-not (Get-OtherFileKind $f) -or $f.Name.StartsWith('~$')) { continue }
+                # 前回の結果（-OutHtml）が比べるフォルダの中にあっても、知らせない
+                if ($OutHtml -and $f.FullName -eq $OutHtml) { continue }
                 $rel = $f.FullName.Substring($root.Length).TrimStart('\', '/')
                 $map[$rel.ToLowerInvariant()] = [pscustomobject]@{ Relative = $rel; Path = $f.FullName; Length = $f.Length }
             }
@@ -4965,7 +4967,7 @@ if ($script:SkippedOutputs.Count -gt 0) {
 
 $unread = @($pairs | Where-Object { $_.Unread })
 if ($unread.Count -gt 0) {
-    Write-Warning ('中身を比べられないファイル（PowerPoint・PDF など）に、旧と新で違うものが {0} 件あります。開いて確かめてください: {1}' -f $unread.Count, (Join-FileName @($unread | ForEach-Object { '{0}（{1}）' -f $_.Relative, $_.Unread })))
+    Write-Warning ('中身を比べられないファイル（PowerPoint・PDF・CSV など）に、旧と新で違うものが {0} 件あります。開いて確かめてください: {1}' -f $unread.Count, (Join-FileName @($unread | ForEach-Object { '{0}（{1}）' -f $_.Relative, $_.Unread })))
 }
 
 $summary = New-Object System.Collections.Generic.List[object]

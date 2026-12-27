@@ -877,9 +877,10 @@ Test-Case 'Replace-Excel: 数・日付として入力したセルは置換せず
 Test-Case 'Replace-Excel: 置換していないファイル（PowerPoint・PDF など）を、名前と一緒に知らせる' {
     $dir = New-TestDir
     New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '一覧' = @(@('受注'), @('1')) })
-    foreach ($n in '説明.pptx', '手順.pdf', '写真.png') { [System.IO.File]::WriteAllText((Join-Path $dir $n), 'x') }
+    foreach ($n in '説明.pptx', '手順.pdf', '写真.png', '取込.csv') { [System.IO.File]::WriteAllText((Join-Path $dir $n), 'x') }
     $text = Get-HostText { $null = & $ReplaceExcel 受注 販売 $dir -Force }
-    Assert-Match $text '中の文字を読めないため、置換していないファイル 2 件（PDF 1 件・PowerPoint 1 件）: '
+    Assert-Match $text 'Excel・Word ではないため、置換していないファイル 3 件（CSV 1 件・PDF 1 件・PowerPoint 1 件）: '
+    Assert-Match $text '取込\.csv'
     Assert-Match $text '説明\.pptx'
     Assert-NotMatch $text '写真'
 }

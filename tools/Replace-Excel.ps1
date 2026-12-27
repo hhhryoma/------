@@ -2852,9 +2852,9 @@ foreach ($p in $Path) {
             if (@('.xls', '.xlsb') -contains $f.Extension -and -not $f.Name.StartsWith('~$')) { $oldFormat[$f.FullName] = $f.FullName.Substring($root.Length).TrimStart('\', '/') }
             if ($f.Name.StartsWith('~$')) { continue }
             $isWord = Test-WordPath $f.FullName
-            if (@('.doc', '.xls', '.xlsb') -contains $f.Extension -or ($isWord -and -not $IncludeWord) -or (Get-UnreadKind $f.Extension)) { $otherNames.Add($f.FullName.Substring($root.Length).TrimStart('\', '/')) }
+            if (@('.doc', '.xls', '.xlsb') -contains $f.Extension -or ($isWord -and -not $IncludeWord) -or (Get-OtherFileKind $f)) { $otherNames.Add($f.FullName.Substring($root.Length).TrimStart('\', '/')) }
             if (-not $isWord -and @('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains $f.Extension) {
-                $kind = Get-UnreadKind $f.Extension
+                $kind = Get-OtherFileKind $f
                 if ($kind) { $unread[$f.FullName] = @{ Kind = $kind; Name = $f.FullName.Substring($root.Length).TrimStart('\', '/') } }
                 continue
             }
@@ -2876,7 +2876,7 @@ if ($keptFolders.Count -gt 0) { Write-Host ('前に残した「書き換える�
 Write-OldFormatNotice $oldFormat '置換していない'
 Write-OldFormatNotice $oldWord '置換していない' -Word
 if ($wordFiles.Count -gt 0) { Write-Warning ('Word の文書は置換していません（{0} 件）: {1}。Word も置換するときは、-IncludeWord（画面では「Word の文書も置き換える」）を付けてください' -f $wordFiles.Count, (Join-FileName $wordFiles.Values)) }
-if ($unread.Count -gt 0) { Write-Host ('中の文字を読めないため、置換していないファイル {0}' -f (Format-UnreadFile $unread)) }
+if ($unread.Count -gt 0) { Write-Host ('Excel・Word ではないため、置換していないファイル {0}' -f (Format-UnreadFile $unread)) }
 if ($files.Count -eq 0) { Write-Warning ('対象の Excel ファイル（.xlsx / .xlsm）{0}がありません。' -f $(if ($IncludeWord) { 'と Word の文書（.docx / .docm）' })); return }
 $backupFolders = Get-BackupFolderNames $files.ToArray()
 $renamed = New-Object System.Collections.Generic.List[string]   # 前に残したファイルと名前が同じため、番号を付けて残したもの
