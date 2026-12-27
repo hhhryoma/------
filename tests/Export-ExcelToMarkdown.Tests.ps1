@@ -50,6 +50,52 @@ Test-Case 'Export-ExcelToMarkdown: -OutDir にフォルダ構成のまま保存�
     Assert-Match $text '2 ファイルを Markdown にしました'
 }
 
+Test-Case 'Export-ExcelToMarkdown: -OutFile で Excel と Word を 1 つの文字のファイルにまとめ、最後に確認の番号を書く' {
+    $dir = New-TestDir
+    foreach ($n in '受注', '出荷') { New-Item -ItemType Directory -Path (Join-Path $dir $n) | Out-Null }
+    New-SheetsBook (Join-Path $dir '受注/一覧.xlsx') ([ordered]@{ '一覧' = @(, @('No', '項目名', '型')) + @(, @('1', '受注番号', '文字')) + @(, @('2', '受注日', '日付')) })
+    New-SheetsBook (Join-Path $dir '出荷/一覧.xlsx') ([ordered]@{ '一覧' = @(, @('No', '項目名', '型')) + @(, @('1', '出荷番号', '文字')) + @(, @('2', '出荷日', '日付')) })
+    New-WordDoc (Join-Path $dir '手順書.docx') @('手順', '受注を登録する')
+    [System.IO.File]::WriteAllText((Join-Path $dir '壊れた.docx'), 'x')
+    $out = Join-Path (New-TestDir) 'sub/まとめ.txt'
+    $run = { param([hashtable] $Options) Get-HostText { $null = & $MarkdownTool @Options 3>$null } }
+    $text = & $run @{ Path = $dir; OutFile = $out }
+    $bytes = [System.IO.File]::ReadAllBytes($out)
+    Assert-Equal '239,187,191' ($bytes[0..2] -join ',') 'メモ帳や Windows PowerShell でも文字化けしない（BOM 付きの UTF-8）'
+    $all = [System.IO.File]::ReadAllText($out)
+    Assert-NotMatch $all '(?<!\r)\n' '改行は CRLF'
+    $md = $all.Replace("`r`n", "`n")
+    $heads = [string[]]@([regex]::Matches($md, '(?m)^# .+$') | ForEach-Object { $_.Value })
+    [array]::Sort($heads, [System.StringComparer]::Ordinal)
+    Assert-Equal @('# 出荷/一覧.xlsx', '# 受注/一覧.xlsx', '# 手順書.docx') $heads '読めないファイルは入れない'
+    Assert-Match $md '(?m)^\| 1 \| 受注番号 \| 文字 \|$'
+    Assert-Match $md '(?m)^受注を登録する$'
+    $m = [regex]::Match($md, '\n\n---\n\n（ここで終わりです。全部で 3 ファイル。確認の番号: (\d{4})）\n$')
+    Assert-True $m.Success $md.Substring([math]::Max(0, $md.Length - 80))
+    Assert-Match $text ('3 ファイルを 1 つのファイルにまとめました（[\d,]+ 文字）: .*まとめ\.txt')
+    Assert-Match $text ('番号 ' + $m.Groups[1].Value)
+
+    # 中身が同じなら同じファイルになる（上書き）。別々に入れたフォルダの同じ名前のファイルは、見出しをフルパスにする
+    $null = & $run @{ Path = $dir; OutFile = $out }
+    Assert-Equal $all ([System.IO.File]::ReadAllText($out))
+    $null = & $run @{ Path = @((Join-Path $dir '受注'), (Join-Path $dir '出荷'), (Join-Path $dir '手順書.docx')); OutFile = $out; CellAddress = $true }
+    $md = [System.IO.File]::ReadAllText($out)
+    foreach ($n in '受注', '出荷') { Assert-Match $md ('(?m)^# ' + [regex]::Escape((Get-Item -LiteralPath (Join-Path $dir "$n/一覧.xlsx")).FullName) + '\r$') }
+    Assert-Match $md '(?m)^# 手順書\.docx\r$'
+    Assert-Match $md '\| 行 \| No \|'
+
+    # 設計書は上書きしない。まとめるものが無ければ作らない
+    $book = Join-Path $dir '受注/一覧.xlsx'
+    $before = (Get-FileHash -LiteralPath $book).Hash
+    Assert-Throws { & $MarkdownTool -Path $dir -OutFile $book } '\.txt か \.md'
+    Assert-Equal $before (Get-FileHash -LiteralPath $book).Hash
+    Assert-Throws { & $MarkdownTool -Path $dir -OutFile $out -OutDir $dir } '同時に指定できません'
+    $none = Join-Path (New-TestDir) '無し.txt'
+    $warn = @(& $MarkdownTool -Path (New-TestDir) -OutFile $none 6>$null 3>&1)
+    Assert-Match ($warn -join ' ') 'ファイルを作っていません'
+    Assert-True (-not (Test-Path -LiteralPath $none))
+}
+
 Test-Case 'Export-ExcelToMarkdown: [ ] を含む名前のファイルも Markdown にする（ワイルドカードとして読まない）' {
     $src = New-TestDir
     Copy-Item -LiteralPath $scr001 -Destination (Join-Path $src '画面設計書[旧].xlsx')

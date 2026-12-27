@@ -5,6 +5,8 @@ param(
 
     [string] $OutDir,
 
+    [string] $OutFile,
+
     [switch] $Force,
 
     [switch] $CellAddress,
@@ -22,6 +24,13 @@ Import-Module (Join-Path $PSScriptRoot 'ExcelTools.psm1') -Force -DisableNameChe
 $searchScript = Join-Path $PSScriptRoot 'Search-Excel.ps1'
 
 if ($OutDir) { $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir) }
+if ($OutFile) {
+    if ($OutDir) { throw '-OutFile と -OutDir は同時に指定できません' }
+    if ($TextConv) { throw '-TextConv と -OutFile は同時に指定できません' }
+    $OutFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutFile)
+    # 設計書を上書きしないように、文字のファイルの名前だけにする
+    if (@('.txt', '.md') -notcontains [System.IO.Path]::GetExtension($OutFile).ToLowerInvariant()) { throw "-OutFile には .txt か .md のファイルを指定してください: $OutFile" }
+}
 if ($TextConv) {
     # git の textconv から呼ばれるとき: 標準出力には Markdown だけを書く（進捗の表示も出さない）
     if ($OutDir) { throw '-TextConv と -OutDir は同時に指定できません' }
@@ -619,10 +628,14 @@ if ($books.Count -gt 0) {
     }
 }
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+$parts = New-Object System.Collections.Generic.List[string]   # -OutFile: ファイルごとの Markdown
+$titles = @{}                                                 # -OutFile: 見出し（ファイル名）の数。別のフォルダの同じ名前のファイルは、見出しをフルパスにして見分ける
+if ($OutFile) { foreach ($f in $todo) { $titles[$f.Relative] = 1 + [int]$titles[$f.Relative] } }
 foreach ($f in $todo) {
     # -TextConv: 一時ファイルの名前は毎回変わるので、見出しにファイル名を入れない
     $title = ''
     if (-not $TextConv) { $title = $f.Relative.Replace('\', '/') }
+    if ($OutFile -and $titles[$f.Relative] -gt 1) { $title = $f.Info.FullName }
     # 画像は一覧にする。-OutDir なら、.md と同じ名前の .assets フォルダ（設計書.assets）に画像のファイルも書き出してリンクする
     $assets = New-AssetWriter
     if ($OutDir) {
@@ -658,8 +671,25 @@ foreach ($f in $todo) {
         if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
         [System.IO.File]::WriteAllText($f.Target, $md, $utf8)
     }
+    elseif ($OutFile) { $parts.Add($md) }
     else { $md }
     $converted++
+}
+
+if ($OutFile) {
+    if ($converted -eq 0) { Write-Warning "まとめる Excel・Word がないため、ファイルを作っていません: $OutFile"; return }
+    $body = $parts -join "`n"
+    # 確認の番号: 中身から決める（同じ中身なら同じ番号）。AI に聞くと、最後まで読んだかが分かる
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $hash = $sha.ComputeHash($utf8.GetBytes($body)) } finally { $sha.Dispose() }
+    $number = 1000 + ([int]$hash[0] * 256 + $hash[1]) % 9000
+    $text = '{0}{1}---{1}{1}（ここで終わりです。全部で {2} ファイル。確認の番号: {3}）{1}' -f $body, "`n", $converted, $number
+    $dir = [System.IO.Path]::GetDirectoryName($OutFile)
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($OutFile, $text.Replace("`r`n", "`n").Replace("`n", "`r`n"), (New-Object System.Text.UTF8Encoding($true)))
+    Write-Host ''
+    Write-Host ('{0} ファイルを 1 つのファイルにまとめました（{1:N0} 文字）: {2}' -f $converted, $text.Length, $OutFile)
+    Write-Host ('AI が最後まで読んだかを確かめるときは、「# で始まる見出しを全部」と「最後の行の確認の番号」を聞いてください（{0} ファイル・番号 {1}）' -f $converted, $number)
 }
 
 if ($OutDir) {
@@ -696,7 +726,13 @@ if ($OutDir) {
 #     名前に拡張子も含めます（設計書.xlsx.md・設計書.docx.md）。
 #     画像（.xlsx / .xlsm / .docx / .docm）は、.md と同じ名前の .assets フォルダ（設計書.assets）に書き出し、Markdown からリンクします
 #     （変換し直すと、元のファイルから無くなった画像のファイルは消します）。
-#     指定しないときは Markdown の文字列を出力します。
+#     -OutFile も指定しないときは Markdown の文字列を出力します。
+#
+# .PARAMETER OutFile
+#     全部を 1 つにまとめて保存する、文字のファイル（.txt か .md）。AI（Copilot など）に添付できるファイルの数が少ないときに使います。
+#     ファイルごとに「# ファイル名」の見出しを付けます（別のフォルダの同じ名前のファイルは、見出しをフルパスにします）。
+#     最後の行に、ファイルの数と「確認の番号」を書きます。大きなファイルは、AI が何も言わずに途中までしか読まないことがあるので、
+#     番号と見出しを聞いて確かめてください。すでにあるファイルは上書きします。-OutDir とは一緒に使えません。
 #
 # .PARAMETER Force
 #     -OutDir に新しい .md があっても変換し直します。
@@ -719,7 +755,7 @@ if ($OutDir) {
 #
 # .EXAMPLE
 #     # フォルダの Excel と Word を、AI に渡す 1 つのテキストファイルにまとめる
-#     .\Export-ExcelToMarkdown.ps1 D:\設計書 | Set-Content D:\設計書_まとめ.txt -Encoding UTF8
+#     .\Export-ExcelToMarkdown.ps1 D:\設計書 -OutFile D:\設計書_まとめ.txt
 #
 # .EXAMPLE
 #     # git diff で Excel の変更を文字の差分で見る（.gitattributes に「*.xlsx diff=excel」を書いておく）
