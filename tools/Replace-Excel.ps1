@@ -604,6 +604,33 @@ function Get-TableHeaderCells {
     return $cells
 }
 
+function Get-PivotHeaderPlace {
+    #     置換したセルのうち、ピボットテーブルの元の表の見出しのもの（シート名!セル）を返す。見出しの文字が変わると、ピボットテーブルを
+    #     更新したときに、その項目が表から外れるため
+    param($Package, $Items)
+    $places = New-Object System.Collections.Generic.List[string]
+    foreach ($key in @($Package.Entries.Keys)) {
+        if ($key -notmatch '^xl/pivotcache/pivotcachedefinition\d*\.xml$') { continue }
+        $doc = Read-PartXml -Package $Package -PartName $key
+        if ($null -eq $doc) { continue }
+        foreach ($source in @($doc.SelectNodes("//*[local-name()='worksheetSource'][@sheet][@ref]"))) {
+            if (Get-RelationshipIdAttribute $source) { continue }   # ほかのブックの表
+            $m = [regex]::Match($source.GetAttribute('ref'), '^\$?([A-Z]+)\$?(\d*):\$?([A-Z]+)\$?\d*$')
+            if (-not $m.Success) { continue }
+            $row = $m.Groups[2].Value
+            if (-not $row) { $row = '1' }   # 列だけの範囲（A:D）
+            $first = Get-ColumnIndex $m.Groups[1].Value
+            $last = Get-ColumnIndex $m.Groups[3].Value
+            foreach ($it in $Items) {
+                if ($it.Keep -or $it.Kind -ne '値' -or $it.Sheet -ne $source.GetAttribute('sheet') -or $it.Cell -notmatch ('^([A-Z]+)' + $row + '$')) { continue }
+                $col = Get-ColumnIndex $Matches[1]
+                if ($col -ge $first -and $col -le $last -and -not $places.Contains($it.Location)) { $places.Add($it.Location) }
+            }
+        }
+    }
+    return , $places
+}
+
 function Get-SheetText {
     #     シートの XML を文字列で返す（1 回だけ読む）。パーツが無ければ $null
     param($Package, $Sheet)
@@ -2457,6 +2484,11 @@ function Get-ReplacePlan {
                 }
             }
             if ($wantShape) { foreach ($it in (Update-SheetShapes $pkg $rels $sh.Name $changes)) { $items.Add($it) } }
+        }
+
+        $pivotHeaders = Get-PivotHeaderPlace $pkg $items
+        if ($pivotHeaders.Count -gt 0) {
+            $warnings.Add(('ピボットテーブルの元の表の見出しを置換{0}（{1}）。ピボットテーブルを更新すると、その項目が表から外れるので、項目を置き直してください' -f $(if ($WhatIfPreference) { 'します' } else { 'しました' }), (Join-FileName $pivotHeaders)))
         }
 
         # ---- シート名・名前の定義を参照するところ（ほかのブックのシートへのリンクも）
