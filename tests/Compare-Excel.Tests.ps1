@@ -904,6 +904,111 @@ Test-Case 'Compare-Excel: 行の挿入やシート名の変更で、セルと一
     Assert-Equal @(@('行.xlsx|一覧!A5|行|追加', '行.xlsx|一覧!A6:A9|連番|変更', 'シート名.xlsx|項目の 一覧|シート|名前変更', '削除.xlsx|一覧!A5|行|削除', '削除.xlsx|一覧!A5:A8|連番|変更') | Sort-Object) (Get-DiffKeys $d)
 }
 
+function New-ViewBook {
+    #     見え方の設定（条件付き書式・フィルター・行と列の非表示・保護）のあるブック。シート「一覧」は、見出しが 1 行目、項目が 2 行目から。
+    #     Head: 列の設定（cols）、Rows: 非表示にする行、Filter・Format: セルより後ろに入れる XML（保護・フィルター / 条件付き書式など）、Dxfs: 書式の XML、Insert: 3 行目に 1 行足す
+    param([string] $Path, [string] $Head, [int[]] $Rows, [string] $Filter, [string] $Format, [string] $Dxfs, [string] $Workbook, [switch] $Insert, [string] $Table)
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    $items = @('受注番号', '受注日', '顧客名', '支払方法', '配送先', '備考', '合計', '担当')
+    if ($Insert) { $items = @('受注番号', '受付区分') + $items[1..7] }
+    New-SheetsBook $Path ([ordered]@{ '一覧' = @(, @('項目名', '状態', '桁', '説明')) + @($items | ForEach-Object { , @($_, '未', "$($_.Length)", ($_ + 'の説明')) }) })
+    $xml = Read-ZipEntryText $Path 'xl/worksheets/sheet1.xml'
+    if ($Head) { $xml = [regex]::Replace($xml, '<cols>.*?</cols>', $Head) }
+    foreach ($r in $Rows) { $xml = $xml.Replace(('<row r="{0}"' -f $r), ('<row r="{0}" hidden="1"' -f $r)) }
+    $xml = [regex]::Replace($xml, '<autoFilter[^>]*/>', '').Replace('</sheetData>', '</sheetData>' + $Filter + $Format)
+    if ($Table) { $xml = $xml.Replace('</worksheet>', '<tableParts count="1"><tablePart xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></tableParts></worksheet>') }
+    Set-TestZipParts $Path @{ 'xl/worksheets/sheet1.xml' = $xml; 'xl/styles.xml' = [regex]::Replace((Read-ZipEntryText $Path 'xl/styles.xml'), '<dxfs.*?</dxfs>|<dxfs[^>]*/>|(?=</styleSheet>)', ('<dxfs>' + $Dxfs + '</dxfs>')) }
+    if ($Workbook) { Set-TestZipParts $Path @{ 'xl/workbook.xml' = (Read-ZipEntryText $Path 'xl/workbook.xml').Replace('<sheets>', $Workbook + '<sheets>') } }
+    if ($Table) {
+        Set-TestZipParts $Path @{
+            'xl/worksheets/_rels/sheet1.xml.rels' = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>'
+            'xl/tables/table1.xml' = '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="項目表" ref="A1:D9">' + $Table + '</table>'
+        }
+    }
+}
+
+$redFill = '<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>'
+$boldFont = '<dxf><font><b/><color rgb="FF0070C0"/></font></dxf>'
+
+Test-Case 'Compare-Excel: 条件付き書式・フィルター・行と列の非表示・保護の変更も出し、-Ignore 設定 で外す' {
+    $dir = New-TestDir
+    $rule = { param([string] $Ref, [string] $Attributes, [string] $Body) '<conditionalFormatting sqref="{0}"><cfRule {1}>{2}</cfRule></conditionalFormatting>' -f $Ref, $Attributes, $Body }
+    $same = & $rule 'D2:D9' 'type="containsText" dxfId="0" priority="9" operator="containsText" text="A1"' '<formula>NOT(ISERROR(SEARCH("A1",D2)))</formula>'
+    New-ViewBook (Join-Path $dir 'v1/設計書.xlsx') -Dxfs ($redFill + $boldFont) -Rows 9 -Filter '<autoFilter ref="A1:D9"/>' -Format ($same +
+        (& $rule 'B2:B9' 'type="cellIs" dxfId="0" priority="1" operator="equal"' '<formula>"未"</formula>') +
+        (& $rule 'A2:A9' 'type="expression" dxfId="1" priority="2"' '<formula>$C2&gt;3</formula>') +
+        (& $rule 'C2:C9' 'type="colorScale" priority="3"' '<colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFFFFFFF"/><color rgb="FFFF0000"/></colorScale>'))
+    New-ViewBook (Join-Path $dir 'v2/設計書.xlsx') -Dxfs ($redFill + $boldFont) -Rows 4, 5 -Head '<cols><col min="3" max="4" width="0" hidden="1" customWidth="1"/></cols>' -Workbook '<workbookProtection lockStructure="1"/>' `
+        -Filter ('<sheetProtection algorithmName="SHA-512" hashValue="x" saltValue="y" spinCount="1" sheet="1" objects="1" scenarios="1" formatCells="0" sort="0"/><autoFilter ref="A1:D9"><filterColumn colId="1"><filters blank="1"><filter val="済"/></filters></filterColumn>' +
+            '<filterColumn colId="2"><customFilters and="1"><customFilter operator="greaterThan" val="1"/><customFilter operator="lessThan" val="5"/></customFilters></filterColumn></autoFilter>') -Format ($same +
+        (& $rule 'B2:B9' 'type="cellIs" dxfId="1" priority="1" operator="equal"' '<formula>"未"</formula>') +
+        (& $rule 'A2:A6' 'type="expression" dxfId="1" priority="2"' '<formula>$C2&gt;3</formula>') +
+        (& $rule 'D2:D9' 'type="duplicateValues" dxfId="0" priority="4" stopIfTrue="1"' ''))
+    $html = Join-Path $dir 'diff.html'
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2'); OutHtml = $html }
+    Assert-Equal @(
+        '一覧|シートの保護|変更|シートの保護: なし → あり（パスワードあり。できること: セルの書式、並べ替え）'
+        '一覧|シートの保護|変更|ブックの構成（シートの追加・名前など）の保護: なし → あり'
+        '一覧!B1|フィルター|追加|B 列の絞り込みを追加: 「済」（空白）'
+        '一覧!C1:D1|列の表示|変更|C ～ D 列: 表示 → 非表示'
+        '一覧!C1|フィルター|追加|C 列の絞り込みを追加: >「1」 かつ <「5」'
+        '一覧!A2:A6|条件付き書式|変更|条件付き書式の範囲: A2:A9 → A2:A6（数式 =$C2>3（文字色 青・太字））'
+        '一覧!B2:B9|条件付き書式|変更|条件付き書式: セルの値 = "未"（塗りつぶし 赤） → セルの値 = "未"（文字色 青・太字）'
+        '一覧!C2:C9|条件付き書式|削除|条件付き書式を削除: カラースケール: 最小値 白 ～ 最大値 赤'
+        '一覧!D2:D9|条件付き書式|追加|条件付き書式を追加: 重複する値（塗りつぶし 赤）、条件を満たせば停止'
+        '一覧!A9|行の表示|変更|9 行目: 非表示 → 表示'
+    ) @($d | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Location, $_.Kind, $_.Change, $_.Detail }) 'フィルターで隠れた 4・5 行目は、行の表示には出さない'
+    $data = [regex]::Match([System.IO.File]::ReadAllText($html), 'var DATA = (\{.*?\});\r?\n').Groups[1].Value
+    foreach ($kind in '条件付き書式', 'フィルター', '列の表示') { Assert-True ($data.Contains('"' + $kind + '"')) "画面にも出す: $kind" }
+
+    $text = Get-HostText { $script:d = @(& $CompareExcel (Join-Path $dir 'v1') (Join-Path $dir 'v2') -Ignore 設定) }
+    Assert-Equal 0 $script:d.Count
+    Assert-Match $text '除いた差分: 設定 10 件'
+
+    # 値の無い行をすべて隠した、テーブルの絞り込み、色での絞り込み、アイコン
+    $fill = '<sheetFormatPr defaultRowHeight="18"'
+    foreach ($v in 'v1', 'v2') {
+        $path = Join-Path $dir "$v/表.xlsx"
+        $cond = '<filterColumn colId="1"><filters><filter val="済"/></filters></filterColumn>'; $icon = '3Arrows'
+        if ($v -eq 'v2') { $cond = '<filterColumn colId="1"><colorFilter dxfId="0"/></filterColumn><filterColumn colId="3"><top10 val="5"/></filterColumn>'; $icon = '3Flags' }
+        New-ViewBook $path -Dxfs $redFill -Table ('<autoFilter ref="A1:D9">' + $cond + '</autoFilter><tableColumns count="4"/>') -Format (& $rule 'C2:C9' 'type="iconSet" priority="1"' ('<iconSet iconSet="' + $icon + '"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="num" val="6" gte="0"/></iconSet>'))
+        if ($v -eq 'v2') { Set-TestZipParts $path @{ 'xl/worksheets/sheet1.xml' = (Read-ZipEntryText $path 'xl/worksheets/sheet1.xml').Replace($fill, $fill + ' zeroHeight="1"') } }
+    }
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1/表.xlsx'); New = (Join-Path $dir 'v2/表.xlsx') }
+    Assert-Equal @(
+        '一覧|値や設定の無い行: 表示 → 非表示'
+        '一覧!B1|テーブル「項目表」の B 列の絞り込み: 「済」 → 塗りつぶし 赤'
+        '一覧!D1|テーブル「項目表」の D 列の絞り込みを追加: 上位 5 個'
+        '一覧!C2:C9|条件付き書式: アイコン [-3Arrows-]{+3Flags+}: 0% / 33%…'
+    ) @($d | ForEach-Object { '{0}|{1}' -f $_.Location, $_.Detail })
+}
+
+Test-Case 'Compare-Excel: 行の挿入や、コピーで範囲が分かれただけの条件付き書式・非表示の行・フィルターは差分にしない' {
+    $dir = New-TestDir
+    $rule = { param([string] $Ref, [string] $Attributes, [string] $Body) '<conditionalFormatting sqref="{0}"><cfRule {1}>{2}</cfRule></conditionalFormatting>' -f $Ref, $Attributes, $Body }
+    $filter = '<autoFilter ref="A1:D{0}"/>'
+    $list = '<dataValidations><dataValidation type="list" showErrorMessage="1" sqref="{0}"><formula1>"未,済"</formula1>{1}</dataValidation></dataValidations>'
+    $bar = '<dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar>'
+    $twin = '<extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:id>{0F6AD0E2-0000-0000-0000-000000000001}</x14:id></ext></extLst>'
+    $ext = '<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:conditionalFormattings><x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="dataBar" id="{0F6AD0E2-0000-0000-0000-000000000001}"><x14:dataBar minLength="0" maxLength="100"/></x14:cfRule><xm:sqref>C2:C9</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>'
+    $hidden = '<cols><col min="2" max="2" width="9" hidden="1"/><col min="6" max="16384" width="9" hidden="1"/></cols>'
+    New-ViewBook (Join-Path $dir 'v1.xlsx') -Head $hidden -Dxfs ($redFill + $boldFont) -Rows 5, 6 -Filter ($filter -f 9) -Format (
+        (& $rule 'A2:D9' 'type="expression" dxfId="0" priority="1"' '<formula>$B2="済"</formula>') + (& $rule 'C2:C9' 'type="cellIs" dxfId="1" priority="2" operator="greaterThan"' '<formula>$C$9</formula>') +
+        (& $rule 'C2:C9' 'type="dataBar" priority="3"' $bar) + ($list -f 'B2:B9', ''))
+    # 1 行足し、範囲が分かれ、書式の番号が入れ替わり、データバーの細かい指定が付いた（書き方だけの違い）
+    New-ViewBook (Join-Path $dir 'v2.xlsx') -Insert -Head $hidden -Dxfs ($boldFont + $redFill) -Rows 6, 7 -Filter ($filter -f 10) -Format (
+        (& $rule 'A2:D5 A7:B10' 'type="expression" dxfId="1" priority="5"' '<formula>$B2="済"</formula>') + (& $rule 'A6:D6' 'type="expression" dxfId="1" priority="6"' '<formula>$B6="済"</formula>') +
+        (& $rule 'C7:D10' 'type="expression" dxfId="1" priority="7"' '<formula>$B7="済"</formula>') + (& $rule 'C2:C10' 'type="cellIs" dxfId="0" priority="2" operator="greaterThan"' '<formula>$C$10</formula>') +
+        (& $rule 'C2:C10' 'type="dataBar" priority="3"' ($bar + $twin)) + ($list -f 'B2:B4 B5:B10', '<formula2>0</formula2>') + $ext)
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1.xlsx'); New = (Join-Path $dir 'v2.xlsx') }
+    Assert-Equal @('v2.xlsx|一覧!A3|行|追加') (Get-DiffKeys $d)
+
+    # 非表示の行の番号が同じでも、行を足したので、別の行が隠れている
+    New-ViewBook (Join-Path $dir 'v3.xlsx') -Rows 5; New-ViewBook (Join-Path $dir 'v4.xlsx') -Rows 5 -Insert
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v3.xlsx'); New = (Join-Path $dir 'v4.xlsx') }
+    Assert-Equal @('一覧!A3|A3 ～ D3 の行を追加', '一覧!A5|5 行目: 表示 → 非表示', '一覧!A6|6 行目: 非表示 → 表示') @($d | ForEach-Object { '{0}|{1}' -f $_.Location, $(if ($_.Kind -eq '行') { 'A3 ～ D3 の行を追加' } else { $_.Detail }) })
+}
+
 Test-Case 'Compare-Excel: 図形のリンク先の変更を出し、版のフォルダが変わって書き方だけ変わった相対パスは出さない' {
     $dir = New-TestDir
     foreach ($v in 'v1', 'v2') {

@@ -296,15 +296,17 @@ function Hide-WordPageNumber {
     }
 }
 
-# ---------------------------------------------------------------- 設定の読み取り（入力規則・ヘッダーとフッター・名前の定義・印刷範囲・リンク先・シートの表示・セルの結合）
+# ---------------------------------------------------------------- 設定の読み取り（入力規則・条件付き書式・ヘッダーとフッター・名前の定義・印刷範囲・リンク先・シートや行と列の表示・フィルター・保護・セルの結合）
 
 
-$script:SettingKinds = @('入力規則', 'ヘッダー・フッター', '名前の定義', '印刷範囲', 'リンク先', 'シートの表示', 'セルの結合')
+$script:SettingKinds = @('入力規則', '条件付き書式', 'ヘッダー・フッター', '名前の定義', '印刷範囲', 'リンク先', 'シートの表示', '行の表示', '列の表示', 'フィルター', 'シートの保護', 'セルの結合')
 
 function Read-BookSettings {
     #     .xlsx / .xlsm の、セルの中身ではない設定。ほかの形式（.xls など）は $null。
-    #       Sheets: シート名 → @{ State（hidden など）; Tail（シートの XML の、セルより後ろ）; Targets・ShapeLinks（リンク先）; Signature }。
+    #       Sheets: シート名 → @{ State（hidden など）; Tail（シートの XML の、セルより後ろ）; HiddenRows・HiddenColumns・HideOthers（Read-SheetXml）;
+    #               Targets・ShapeLinks（リンク先）; Tables（絞り込んであるテーブルの XML）; Dxfs（条件付き書式などの書式の XML）; Signature }。
     #               ほとんどのシートは設定が変わらないので、Signature が違うシートだけ、中身を調べる（Get-SheetSettings）
+    #       Locked: ブックの構成（シートの追加・名前など）を保護しているか
     #       Names:  名前の定義と印刷範囲・印刷タイトル（@{ Scope（シートに限った名前ならシート名）; Name; Formula }）。Excel が内部で使う非表示の名前は除く
     param([string] $FilePath)
     if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()) { return $null }
@@ -313,15 +315,24 @@ function Read-BookSettings {
     $pkg = Open-ZipPackage $FilePath
     try {
         $parts = Get-WorkbookSheetParts $pkg
+        $dxfs = $null
         $order = @(foreach ($s in $parts.Doc.SelectNodes("//*[local-name()='sheets']/*[local-name()='sheet']")) {
                 $name = $s.GetAttribute('name')
-                $item = @{ State = $s.GetAttribute('state'); Tail = $null; Targets = @{}; ShapeLinks = @(); Signature = '' }
+                $item = @{ State = $s.GetAttribute('state'); Tail = $null; HiddenRows = @(); HiddenColumns = @(); HideOthers = $false; Targets = @{}; ShapeLinks = @(); Tables = @(); Dxfs = ''; Signature = '' }
                 if ($parts.Sheets.Contains($name)) {
                     $part = $parts.Sheets[$name]
-                    $item.Tail = Read-SheetTail $pkg $part
+                    $xml = Read-SheetXml $pkg $part
+                    foreach ($k in $xml.Keys) { $item[$k] = $xml[$k] }
                     $item.Targets = Read-LinkTargets $pkg $part
                     $item.ShapeLinks = @(Read-ShapeLinks $pkg $part)
-                    $item.Signature = @($item.Tail) + @($item.Targets.Keys | Sort-Object | ForEach-Object { $_ + '=' + $item.Targets[$_] }) + @($item.ShapeLinks | ForEach-Object { $_.Shape + '=' + $_.Links[0].Target }) -join "`n"
+                    $item.Tables = @(Read-FilteredTables $pkg $part)
+                    # 条件付き書式と色での絞り込みの書式は、styles.xml にあり、シートには番号だけがある
+                    if ((@($item.Tail) + $item.Tables) -match 'dxfId=') {
+                        if ($null -eq $dxfs) { $dxfs = Read-DxfXml $pkg $parts.StylesPart }
+                        $item.Dxfs = $dxfs
+                    }
+                    $item.Signature = @($item.Tail, ($item.HiddenRows -join ' '), ($item.HiddenColumns -join ' '), $item.HideOthers, $item.Dxfs) + $item.Tables +
+                        @($item.Targets.Keys | Sort-Object | ForEach-Object { $_ + '=' + $item.Targets[$_] }) + @($item.ShapeLinks | ForEach-Object { $_.Shape + '=' + $_.Links[0].Target }) -join "`n"
                 }
                 $sheets[$name] = $item
                 $name
@@ -334,7 +345,8 @@ function Read-BookSettings {
         }
     }
     finally { $pkg.Zip.Dispose() }
-    return @{ Sheets = $sheets; Names = $names; Dir = [System.IO.Path]::GetDirectoryName($FilePath) }
+    $lock = $parts.Doc.SelectSingleNode("//*[local-name()='workbookProtection']")
+    return @{ Sheets = $sheets; Names = $names; Locked = ($null -ne $lock -and @('1', 'true') -contains $lock.GetAttribute('lockStructure')); Dir = [System.IO.Path]::GetDirectoryName($FilePath) }
 }
 
 function Get-WordSettings {
@@ -348,19 +360,67 @@ function Get-WordSettings {
     return @{ Sheets = $sheets; Names = @(); Dir = [System.IO.Path]::GetDirectoryName($FilePath) }
 }
 
-function Read-SheetTail {
-    #     シートの XML のうち、セル（sheetData）より後ろだけを、1 つの XML にした文字。結合・入力規則・ヘッダー・リンクは、どれもセルより後ろにある
-    #     （大きな表のシートで、セルまで読み直さないように）。セルの無いシート（グラフシートなど）は全体
+$script:HiddenRowRx = New-Object System.Text.RegularExpressions.Regex('<(?:[\w.\-]+:)?row\b[^>]*?\shidden=["''](?:1|true)["''][^>]*>')
+$script:HiddenColumnRx = New-Object System.Text.RegularExpressions.Regex('<(?:[\w.\-]+:)?col\b[^>]*?\shidden=["''](?:1|true)["''][^>]*>')
+
+function Read-SheetXml {
+    #     シートの XML のうち、設定の比較に使うところ
+    #       Tail           セル（sheetData）より後ろだけを、1 つの XML にした文字。結合・入力規則・ヘッダー・リンクなどは、どれもセルより後ろにある
+    #                      （大きな表のシートで、セルまで読み直さないように）。セルの無いシート（グラフシートなど）は全体
+    #       HiddenRows・HiddenColumns  非表示の行・列の番号（「5:8」の並び）
+    #       HideOthers     値や設定の無い行を、すべて非表示にしているか
     param($Package, [string] $PartName)
+    $result = @{ Tail = ''; HiddenRows = @(); HiddenColumns = @(); HideOthers = $false }
     $entry = Get-PackageEntry $Package $PartName
-    if ($null -eq $entry) { return '' }
+    if ($null -eq $entry) { return $result }
     $sr = New-Object System.IO.StreamReader($entry.Open(), [System.Text.Encoding]::UTF8, $true)
     try { $xml = $sr.ReadToEnd() } finally { $sr.Dispose() }
     $at = $xml.LastIndexOf('sheetData', $ordinal)
     if ($at -ge 0) { $at = $xml.IndexOf('>', $at) }
     $root = [regex]::Match($xml.Substring(0, [math]::Min(20000, $xml.Length)), '<(?:[\w.\-]+:)?(?:worksheet|macrosheet)\b[^>]*>')
-    if ($at -lt 0 -or -not $root.Success) { return (Read-PartXml -Package $Package -PartName $PartName).OuterXml }
-    return $root.Value + $xml.Substring($at + 1)
+    if ($at -lt 0 -or -not $root.Success) { $result.Tail = (Read-PartXml -Package $Package -PartName $PartName).OuterXml; return $result }
+    $result.Tail = $root.Value + $xml.Substring($at + 1)
+
+    $start = $xml.IndexOf('sheetData', $ordinal)
+    $head = $xml.Substring(0, $start)
+    $result.HideOthers = [regex]::IsMatch($head, '<(?:[\w.\-]+:)?sheetFormatPr\b[^>]*\szeroHeight=["''](?:1|true)["'']')
+    $number = { param([string] $Tag, [string] $Name) $m = [regex]::Match($Tag, '\s' + $Name + '=["''](\d+)["'']'); if ($m.Success) { [int]$m.Groups[1].Value } else { 0 } }
+    $result.HiddenColumns = @(foreach ($m in $script:HiddenColumnRx.Matches($head)) { $from = & $number $m.Value 'min'; if ($from -gt 0) { '{0}:{1}' -f $from, [math]::Max($from, (& $number $m.Value 'max')) } })
+    if ($xml.IndexOf('hidden=', $start, $at - $start, $ordinal) -ge 0) {
+        $runs = New-Object System.Collections.Generic.List[string]
+        $from = 0; $to = 0
+        for ($m = $script:HiddenRowRx.Match($xml, $start); $m.Success -and $m.Index -lt $at; $m = $m.NextMatch()) {
+            $r = & $number $m.Value 'r'
+            if ($r -le 0) { continue }
+            if ($r -eq $to + 1 -and $from) { $to = $r; continue }
+            if ($from) { $runs.Add("${from}:$to") }
+            $from = $to = $r
+        }
+        if ($from) { $runs.Add("${from}:$to") }
+        $result.HiddenRows = $runs.ToArray()
+    }
+    return $result
+}
+
+function Read-FilteredTables {
+    #     シートのテーブルのうち、絞り込んであるものの XML
+    param($Package, [string] $SheetPart)
+    foreach ($rel in (Get-PartRelationships -Package $Package -PartName $SheetPart)) {
+        if ($rel.Kind -ne 'table') { continue }
+        $doc = Read-PartXml -Package $Package -PartName $rel.Target
+        if ($doc -and $doc.SelectSingleNode("/*/*[local-name()='autoFilter']/*[local-name()='filterColumn']")) { $doc.OuterXml }
+    }
+}
+
+function Read-DxfXml {
+    #     styles.xml の、条件付き書式などの書式（dxfs）だけの XML。無ければ ''
+    param($Package, [string] $PartName)
+    if (-not $PartName) { return '' }
+    $doc = Read-PartXml -Package $Package -PartName $PartName
+    if (-not $doc) { return '' }
+    $node = $doc.SelectSingleNode("/*/*[local-name()='dxfs']")
+    if ($node) { return $node.OuterXml }
+    return ''
 }
 
 function Read-LinkTargets {
@@ -400,9 +460,10 @@ function Read-ShapeLinks {
 }
 
 function Get-SheetSettings {
-    #     シートの設定。Merges（結合の範囲）・Rules（入力規則の @{ Text; Ref }。範囲ごと）・HeaderFooter（「ヘッダー（左）」など → 文字）・Links
+    #     シートの設定。Merges（結合の範囲）・Rules（入力規則）・Formats（条件付き書式。どちらも New-RangeRule の並び）・HeaderFooter（「ヘッダー（左）」など → 文字）・Links・
+    #     Protection（保護の内容。無ければ「なし」）・Filters（名前（シートのフィルターは ''） → Get-FilterSetting）
     param($Sheet)
-    $result = @{ Merges = @(); Rules = @(); HeaderFooter = [ordered]@{}; Links = @(@($Sheet.Links) + @($Sheet.ShapeLinks) | Where-Object { $_ }) }
+    $result = @{ Merges = @(); Rules = @(); Formats = @(); HeaderFooter = [ordered]@{}; Protection = 'なし'; Filters = [ordered]@{}; Links = @(@($Sheet.Links) + @($Sheet.ShapeLinks) | Where-Object { $_ }) }
     if (-not $Sheet.Tail) { return $result }
     $doc = New-Object System.Xml.XmlDocument
     $doc.XmlResolver = $null
@@ -411,9 +472,27 @@ function Get-SheetSettings {
     $result.Merges = @(foreach ($m in $root.SelectNodes("*[local-name()='mergeCells']/*[local-name()='mergeCell']")) { $m.GetAttribute('ref') })
     # 入力規則は、拡張部分（ほかのシートの範囲を選ぶリストなど。x14:dataValidation）にもある
     $result.Rules = @(foreach ($v in $root.SelectNodes("*[local-name()='dataValidations']/*[local-name()='dataValidation'] | *[local-name()='extLst']//*[local-name()='dataValidation']")) {
-            $text = Get-RuleText $v
-            foreach ($ref in ((Get-ValidationRange $v) -split '\s+')) { if ($ref) { [pscustomobject]@{ Text = $text; Ref = $ref } } }
+            New-RangeRule (Get-ValidationRange $v) (Get-RuleText $v)
         })
+    $dxfs = @(Get-DxfTexts $Sheet.Dxfs)
+    $twins = @{}   # データバーなどは、Excel 2010 からの細かい指定が拡張部分にもある（元の条件の写しなので、条件としては数えない）
+    foreach ($id in $root.SelectNodes("*[local-name()='conditionalFormatting']/*[local-name()='cfRule']/*[local-name()='extLst']//*[local-name()='id']")) { $twins[$id.InnerText.Trim()] = $true }
+    $result.Formats = @(foreach ($c in $root.SelectNodes("*[local-name()='conditionalFormatting'] | *[local-name()='extLst']//*[local-name()='conditionalFormatting']")) {
+            foreach ($rule in @(Get-XmlChildElements $c 'cfRule')) {
+                if ($rule.HasAttribute('id') -and $twins.ContainsKey($rule.GetAttribute('id'))) { continue }
+                New-RangeRule (Get-ValidationRange $c) (Get-ConditionText $rule $dxfs)
+            }
+        })
+    $lock = $root.SelectSingleNode("*[local-name()='sheetProtection']")
+    if ($lock) { $result.Protection = Get-ProtectionText $lock }
+    $filter = $root.SelectSingleNode("*[local-name()='autoFilter']")
+    if ($filter) { $result.Filters[''] = Get-FilterSetting $filter $dxfs }
+    foreach ($xml in $Sheet.Tables) {
+        $table = New-Object System.Xml.XmlDocument
+        $table.XmlResolver = $null
+        $table.LoadXml($xml)
+        $result.Filters[$table.DocumentElement.GetAttribute('displayName')] = Get-FilterSetting $table.DocumentElement.SelectSingleNode("*[local-name()='autoFilter']") $dxfs
+    }
     $hf = $root.SelectSingleNode("*[local-name()='headerFooter']")
     if ($hf) {
         $on = { param([string] $Name) @('1', 'true') -contains $hf.GetAttribute($Name) }
@@ -434,7 +513,7 @@ function Get-SheetSettings {
 }
 
 function Get-RuleText {
-    #     入力規則を 1 行の文にする（「リスト: 未着手,完了」「整数（次の値の間）: 1 ～ 100 / エラーメッセージ: …」など）
+    #     入力規則を 1 行の文にする（「リスト: 未着手,完了」「整数（次の値の間）: 1 ～ 100 / エラーメッセージ: …」など）。数式には印（$formulaStart・$formulaEnd）を付ける
     param([System.Xml.XmlElement] $Rule)
     $types = @{ list = 'リスト'; whole = '整数'; decimal = '小数点数'; date = '日付'; time = '時刻'; textLength = '文字列（長さ指定）'; custom = 'ユーザー設定' }
     $operators = @{ between = '次の値の間'; notBetween = '次の値の間以外'; equal = '次の値に等しい'; notEqual = '次の値に等しくない'; greaterThan = '次の値より大きい'; lessThan = '次の値より小さい'; greaterThanOrEqual = '次の値以上'; lessThanOrEqual = '次の値以下' }
@@ -448,7 +527,9 @@ function Get-RuleText {
         if (-not $op) { $op = 'between' }
         $head += '（{0}）' -f $operators[$op]
     }
-    $values = @($texts | Where-Object { $_.Name -eq 'リスト' -or $_.Name -eq '条件' } | ForEach-Object { if ($_.Text -match '^=(-?[\d.]+)$') { $Matches[1] } else { $_.Text } })
+    $values = @($texts | Where-Object { $_.Name -eq 'リスト' -or $_.Name -eq '条件' } | ForEach-Object { if ($_.Text -match '^=(-?[\d.]+)$') { $Matches[1] } elseif ($_.Text.StartsWith('=')) { $formulaStart + $_.Text + $formulaEnd } else { $_.Text } })
+    # 2 つ目の値は、「次の値の間」だけで使う（LibreOffice は、使わないときも 0 を書く）
+    if ($values.Count -gt 1 -and $head -notmatch '次の値の間') { $values = @($values[0]) }
     if ($values.Count -gt 0) { $head += ': ' + ($values -join ' ～ ') }
     $parts = @($head)
     $parts += @($texts | Where-Object { ($_.Name -like '入力時*' -and (& $on 'showInputMessage')) -or ($_.Name -like 'エラー*' -and (& $on 'showErrorMessage')) } | ForEach-Object { '{0}: {1}' -f $_.Name, ($_.Text -replace '\s*\n\s*', ' ') })
@@ -458,6 +539,257 @@ function Get-RuleText {
         elseif ($Rule.GetAttribute('errorStyle') -eq 'information') { $parts += '違う値は知らせるだけ' }
     }
     return $parts -join ' / '
+}
+
+$formulaStart = [string][char]1; $formulaEnd = [string][char]2   # 条件の文の中の、数式の前後に付ける印（New-RangeRule で取る）
+$script:FormulaPartRx = New-Object System.Text.RegularExpressions.Regex('\x01([^\x02]*)\x02')
+
+function ConvertTo-RelativeFormula {
+    #     数式の相対参照を、左上のセルからの位置にする（A2 からの $A2 → $AR[0]）
+    param([string] $Formula, [int] $Row, [int] $Column)
+    $at = 0
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($m in $script:SettingRefRx.Matches($Formula)) {
+        if (-not $m.Groups['r'].Success) { continue }
+        [void]$sb.Append($Formula, $at, $m.Index - $at).Append($m.Groups['s'].Value)
+        foreach ($p in [regex]::Matches($m.Groups['r'].Value, '(\$?)([A-Za-z]+)|(\$?)(\d+)|:')) {
+            if ($p.Value -eq ':' -or $p.Groups[1].Value -or $p.Groups[3].Value) { [void]$sb.Append($p.Value) }
+            elseif ($p.Groups[2].Success) { [void]$sb.Append('C[').Append((Get-ColumnIndex $p.Value.ToUpperInvariant()) - $Column).Append(']') }
+            else { [void]$sb.Append('R[').Append([int]$p.Value - $Row).Append(']') }
+        }
+        $at = $m.Index + $m.Length
+    }
+    return $sb.Append($Formula, $at, $Formula.Length - $at).ToString()
+}
+
+function New-RangeRule {
+    #     範囲に付いた 1 つの条件（入力規則・条件付き書式）。Text は表示する文、Key は同じ条件かを見る文字
+    #     （数式の相対参照を、範囲の左上からの位置にしたもの。コピー・貼り付けで範囲が分かれると、同じ条件でも $A2・$A7 と書き方が変わるため）、Refs は範囲の並び。
+    #     Marked は、数式に印を付けた文
+    param([string] $Sqref, [string] $Marked)
+    $refs = @($Sqref -split '\s+' | Where-Object { $_ })
+    if ($refs.Count -eq 0) { return }
+    $row = $maxRow; $col = $maxColumn
+    foreach ($ref in $refs) { $box = ConvertTo-RangeBox $ref; if ($box) { $row = [math]::Min($row, $box.R1); $col = [math]::Min($col, $box.C1) } }
+    $key = New-Object System.Text.StringBuilder
+    $at = 0
+    foreach ($m in $script:FormulaPartRx.Matches($Marked)) {
+        [void]$key.Append($Marked, $at, $m.Index - $at).Append((ConvertTo-RelativeFormula $m.Groups[1].Value $row $col))
+        $at = $m.Index + $m.Length
+    }
+    [void]$key.Append($Marked, $at, $Marked.Length - $at)
+    [pscustomobject]@{ Text = $Marked.Replace($formulaStart, '').Replace($formulaEnd, ''); Key = $key.ToString(); Refs = $refs }
+}
+
+function Get-XmlColorText {
+    #     色の要素（color・bgColor など）を「赤」「#FFC7CE」の形にする。無ければ ''
+    param($Element)
+    if (-not $Element) { return '' }
+    return Get-ColorText $Element.GetAttribute('rgb') $Element.GetAttribute('theme') $Element.GetAttribute('indexed') $Element.GetAttribute('tint') $Element.GetAttribute('auto')
+}
+
+function Get-DxfText {
+    #     条件付き書式などの書式（dxf）を「塗りつぶし 黄・文字色 赤・太字」の形にする
+    param($Dxf)
+    $parts = @()
+    $font = @(Get-XmlChildElements $Dxf 'font')[0]; $fill = @(Get-XmlChildElements $Dxf 'fill')[0]
+    if ($fill) {
+        # 条件付き書式の塗りつぶしは、色が bgColor にある
+        $pattern = @(Get-XmlChildElements $fill 'patternFill')[0]
+        $color = ''
+        if ($pattern) {
+            $type = $pattern.GetAttribute('patternType')
+            if ($type -ne 'none') { $color = Get-XmlColorText @(Get-XmlChildElements $pattern 'bgColor')[0]; if (-not $color) { $color = Get-XmlColorText @(Get-XmlChildElements $pattern 'fgColor')[0] } }
+            if ($type -and @('solid', 'none') -notcontains $type) { $color += "（模様 $type）" }
+        }
+        else { $color = 'グラデーション' }
+        if (-not $color) { $color = 'なし' }
+        $parts += "塗りつぶし $color"
+    }
+    if ($font) {
+        $color = Get-XmlColorText @(Get-XmlChildElements $font 'color')[0]
+        if ($color) { $parts += "文字色 $color" }
+        foreach ($p in @(@('b', '太字'), @('i', '斜体'), @('strike', '取り消し線'), @('u', '下線'))) {
+            $e = @(Get-XmlChildElements $font $p[0])[0]
+            if (-not $e) { continue }
+            if (@('0', 'false', 'none') -contains $e.GetAttribute('val')) { $parts += ($p[1] + 'なし') } else { $parts += $p[1] }
+        }
+    }
+    $border = @(Get-XmlChildElements $Dxf 'border')[0]
+    if ($border) {
+        $sides = @(foreach ($s in @(@('left', '左'), @('right', '右'), @('top', '上'), @('bottom', '下'))) {
+                $e = @(Get-XmlChildElements $border $s[0])[0]
+                if ($e -and $e.GetAttribute('style')) { ($s[1] + ' ' + (Get-XmlColorText @(Get-XmlChildElements $e 'color')[0])).Trim() }
+            })
+        if ($sides.Count -gt 0) { $parts += '罫線 ' + ($sides -join ' ') }
+    }
+    $number = @(Get-XmlChildElements $Dxf 'numFmt')[0]
+    if ($number) { $parts += '表示形式 ' + $number.GetAttribute('formatCode') }
+    return $parts -join '・'
+}
+
+function Get-DxfTexts {
+    #     Read-DxfXml の書式ごとの文字（番号の順）
+    param([string] $Xml)
+    if (-not $Xml) { return }
+    $doc = New-Object System.Xml.XmlDocument
+    $doc.XmlResolver = $null
+    $doc.LoadXml($Xml)
+    foreach ($d in @(Get-XmlChildElements $doc.DocumentElement 'dxf')) { Get-DxfText $d }
+}
+
+$script:CompareSigns = @{ equal = '='; notEqual = '≠'; greaterThan = '>'; lessThan = '<'; greaterThanOrEqual = '≧'; lessThanOrEqual = '≦' }
+
+function Get-ConditionText {
+    #     条件付き書式の 1 つのルールの文（「セルの値 = "未"（塗りつぶし 黄）」など）。数式には印を付ける（New-RangeRule）
+    param([System.Xml.XmlElement] $Rule, [string[]] $Dxfs)
+    $on = { param([string] $Name) @('1', 'true') -contains $Rule.GetAttribute($Name) }
+    $formulas = @(@(Get-XmlChildElements $Rule 'formula') + @(Get-XmlChildElements $Rule 'f') | ForEach-Object { $formulaStart + $_.InnerText + $formulaEnd })
+    $type = $Rule.GetAttribute('type')
+    $word = $Rule.GetAttribute('text')
+    $value = {   # カラースケールなどの境目の値
+        param($Item)
+        $v = $Item.GetAttribute('val')
+        if (-not $v) { $v = $Item.InnerText }
+        switch ($Item.GetAttribute('type')) {
+            { @('min', 'autoMin') -contains $_ } { '最小値' }
+            { @('max', 'autoMax') -contains $_ } { '最大値' }
+            'percent' { "$v%" }
+            'percentile' { "$v 百分位" }
+            'formula' { '=' + $formulaStart + $v + $formulaEnd }
+            default { $v }
+        }
+    }
+    switch ($type) {
+        'cellIs' {
+            $op = $Rule.GetAttribute('operator')
+            if ($op -eq 'between') { $text = 'セルの値が {0} ～ {1}' -f $formulas[0], $formulas[1] }
+            elseif ($op -eq 'notBetween') { $text = 'セルの値が {0} ～ {1} 以外' -f $formulas[0], $formulas[1] }
+            else { $text = 'セルの値 {0} {1}' -f $script:CompareSigns[$op], $formulas[0] }
+        }
+        'expression' { $text = '数式 =' + $formulas[0] }
+        'containsText' { $text = '「{0}」を含む' -f $word }
+        'notContainsText' { $text = '「{0}」を含まない' -f $word }
+        'beginsWith' { $text = '「{0}」で始まる' -f $word }
+        'endsWith' { $text = '「{0}」で終わる' -f $word }
+        'containsBlanks' { $text = '空白のセル' }
+        'notContainsBlanks' { $text = '空白でないセル' }
+        'containsErrors' { $text = 'エラーのセル' }
+        'notContainsErrors' { $text = 'エラーでないセル' }
+        'duplicateValues' { $text = '重複する値' }
+        'uniqueValues' { $text = '重複しない値' }
+        'timePeriod' {
+            $names = @{ today = '今日'; yesterday = '昨日'; tomorrow = '明日'; last7Days = '過去 7 日間'; thisWeek = '今週'; lastWeek = '先週'; nextWeek = '来週'; thisMonth = '今月'; lastMonth = '先月'; nextMonth = '来月' }
+            $text = '日付が ' + $names[$Rule.GetAttribute('timePeriod')]
+        }
+        'top10' {
+            $text = '上位 '
+            if (& $on 'bottom') { $text = '下位 ' }
+            $text += $Rule.GetAttribute('rank')
+            if (& $on 'percent') { $text += '%' } else { $text += ' 個' }
+        }
+        'aboveAverage' {
+            $side = @('より上', '以上')
+            if (@('0', 'false') -contains $Rule.GetAttribute('aboveAverage')) { $side = @('より下', '以下') }
+            $text = '平均' + $side[[int](& $on 'equalAverage')]
+            if ($Rule.GetAttribute('stdDev')) { $text += '（標準偏差 {0}）' -f $Rule.GetAttribute('stdDev') }
+        }
+        'colorScale' {
+            $e = @(Get-XmlChildElements $Rule 'colorScale')[0]
+            $points = @(Get-XmlChildElements $e 'cfvo'); $colors = @(Get-XmlChildElements $e 'color')
+            $text = 'カラースケール: ' + (@(for ($i = 0; $i -lt $points.Count; $i++) { '{0} {1}' -f (& $value $points[$i]), (Get-XmlColorText $colors[$i]) }) -join ' ～ ')
+        }
+        'dataBar' {
+            $e = @(Get-XmlChildElements $Rule 'dataBar')[0]
+            $color = @(@(Get-XmlChildElements $e 'color') + @(Get-XmlChildElements $e 'fillColor'))[0]
+            $text = 'データバー: {0} {1}' -f (@(Get-XmlChildElements $e 'cfvo' | ForEach-Object { & $value $_ }) -join ' ～ '), (Get-XmlColorText $color)
+            if (@('0', 'false') -contains $e.GetAttribute('showValue')) { $text += '、値は出さない' }
+        }
+        'iconSet' {
+            $e = @(Get-XmlChildElements $Rule 'iconSet')[0]
+            $set = $e.GetAttribute('iconSet')
+            if (-not $set) { $set = '3TrafficLights1' }
+            $text = 'アイコン {0}: {1}' -f $set, (@(Get-XmlChildElements $e 'cfvo' | ForEach-Object { (& $value $_) + $(if (@('0', 'false') -contains $_.GetAttribute('gte')) { ' より上' }) }) -join ' / ')
+            foreach ($icon in @(Get-XmlChildElements $e 'cfIcon')) { $text += ' {0}-{1}' -f $icon.GetAttribute('iconSet'), $icon.GetAttribute('iconId') }
+            if (@('1', 'true') -contains $e.GetAttribute('reverse')) { $text += '、逆の順' }
+            if (@('0', 'false') -contains $e.GetAttribute('showValue')) { $text += '、値は出さない' }
+        }
+        default { $text = ($type + ' ' + ($formulas -join ' ')).Trim() }
+    }
+    if (@('containsText', 'notContainsText', 'beginsWith', 'endsWith') -contains $type -and -not $word) { $text = '数式 =' + $formulas[0] }
+    if (@('colorScale', 'dataBar', 'iconSet') -notcontains $type) {
+        $format = ''
+        $id = 0
+        $own = @(Get-XmlChildElements $Rule 'dxf')[0]
+        if ($own) { $format = Get-DxfText $own }
+        elseif ([int]::TryParse($Rule.GetAttribute('dxfId'), [ref]$id) -and $id -lt $Dxfs.Count) { $format = $Dxfs[$id] }
+        if (-not $format) { $format = '書式なし' }
+        $text += "（$format）"
+    }
+    if (& $on 'stopIfTrue') { $text += '、条件を満たせば停止' }
+    return $text
+}
+
+function Get-ProtectionText {
+    #     シートの保護の内容（「あり（パスワードあり。できること: 並べ替え、フィルターの使用）」など）。保護していなければ「なし」
+    param([System.Xml.XmlElement] $Element)
+    $on = { param([string] $Name, [string] $Default = '0') $v = $Element.GetAttribute($Name); if (-not $v) { $v = $Default }; @('1', 'true') -contains $v }
+    if (-not (& $on 'sheet') -and -not (& $on 'content')) { return 'なし' }
+    $parts = @()
+    if ($Element.GetAttribute('password') -or $Element.GetAttribute('hashValue')) { $parts += 'パスワードあり' }
+    if (& $on 'sheet') {
+        # 書式・挿入などの操作は、属性が無ければできない
+        $can = @(foreach ($p in @(@('formatCells', 'セルの書式'), @('formatColumns', '列の書式'), @('formatRows', '行の書式'), @('insertColumns', '列の挿入'), @('insertRows', '行の挿入'), @('insertHyperlinks', 'リンクの挿入'),
+                    @('deleteColumns', '列の削除'), @('deleteRows', '行の削除'), @('sort', '並べ替え'), @('autoFilter', 'フィルターの使用'), @('pivotTables', 'ピボットテーブルの使用'))) { if (-not (& $on $p[0] '1')) { $p[1] } })
+        if (-not (& $on 'objects')) { $can += '図形の編集' }
+        if (-not (& $on 'scenarios')) { $can += 'シナリオの編集' }
+        if ($can.Count -gt 0) { $parts += 'できること: ' + ($can -join '、') }
+        if (& $on 'selectUnlockedCells') { $parts += 'セルを選べない' } elseif (& $on 'selectLockedCells') { $parts += 'ロックしたセルを選べない' }
+    }
+    if ($parts.Count -eq 0) { return 'あり' }
+    return 'あり（{0}）' -f ($parts -join '。')
+}
+
+function Get-FilterSetting {
+    #     フィルターの範囲（Ref・Box）と、列の番号 → 絞り込みの条件（Columns。条件のある列だけ）
+    param([System.Xml.XmlElement] $Element, [string[]] $Dxfs)
+    $result = @{ Ref = $Element.GetAttribute('ref'); Box = (ConvertTo-RangeBox $Element.GetAttribute('ref')); Columns = [ordered]@{} }
+    if (-not $result.Box) { return $result }
+    foreach ($c in @(Get-XmlChildElements $Element 'filterColumn')) {
+        $texts = @(foreach ($f in @($c.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })) {
+                $on = { param([string] $Name, [string] $Default = '0') $v = $f.GetAttribute($Name); if (-not $v) { $v = $Default }; @('1', 'true') -contains $v }
+                switch ($f.LocalName) {
+                    'filters' {
+                        $values = @(Get-XmlChildElements $f 'filter' | ForEach-Object { '「{0}」' -f $_.GetAttribute('val') })
+                        $values += @(Get-XmlChildElements $f 'dateGroupItem' | ForEach-Object { $d = $_; @('year', 'month', 'day', 'hour', 'minute', 'second' | ForEach-Object { $d.GetAttribute($_) } | Where-Object { $_ }) -join '/' })
+                        $values = @($values | Sort-Object)
+                        if (& $on 'blank') { $values += '（空白）' }
+                        $values -join ''
+                    }
+                    'customFilters' {
+                        $join = ' または '
+                        if (& $on 'and') { $join = ' かつ ' }
+                        @(Get-XmlChildElements $f 'customFilter' | ForEach-Object { $op = $_.GetAttribute('operator'); if (-not $op) { $op = 'equal' }; '{0}「{1}」' -f $script:CompareSigns[$op], $_.GetAttribute('val') }) -join $join
+                    }
+                    'top10' {
+                        $t = '上位 '
+                        if (-not (& $on 'top' '1')) { $t = '下位 ' }
+                        $t += $f.GetAttribute('val')
+                        if (& $on 'percent') { $t + '%' } else { $t + ' 個' }
+                    }
+                    'dynamicFilter' {
+                        $names = @{ aboveAverage = '平均より上'; belowAverage = '平均より下'; today = '今日'; yesterday = '昨日'; tomorrow = '明日'; thisWeek = '今週'; lastWeek = '先週'; nextWeek = '来週'; thisMonth = '今月'; lastMonth = '先月'; nextMonth = '来月'; thisYear = '今年'; lastYear = '昨年'; nextYear = '来年' }
+                        $t = $f.GetAttribute('type')
+                        if ($names.ContainsKey($t)) { $names[$t] } else { $t }
+                    }
+                    'colorFilter' { $id = 0; $t = '色'; if ([int]::TryParse($f.GetAttribute('dxfId'), [ref]$id) -and $id -lt $Dxfs.Count) { $t = $Dxfs[$id] }; if (-not (& $on 'cellColor' '1')) { $t = $t.Replace('塗りつぶし', '文字色') }; $t }
+                    'iconFilter' { 'アイコン {0}-{1}' -f $f.GetAttribute('iconSet'), $f.GetAttribute('iconId') }
+                    default { $f.LocalName }
+                }
+            })
+        if ($texts.Count -gt 0) { $result.Columns[[string]($result.Box.C1 + [int]$c.GetAttribute('colId'))] = $texts -join ' ' }
+    }
+    return $result
 }
 
 function Get-WordLayout {
@@ -1285,7 +1617,7 @@ function Add-Diff {
     }
     # 長い文字列の変更は、変わった部分だけを示す（[-削除-]{+追加+}）。ほとんど書き換わっている場合は全体を示す
     $segments = $null
-    if ($Change -eq '変更' -and @('値', '数式', 'コメント', '図形', '入力規則', 'ヘッダー・フッター', '名前の定義', 'リンク先') -contains $Kind -and [math]::Max($OldText.Length, $NewText.Length) -gt 20) {
+    if ($Change -eq '変更' -and @('値', '数式', 'コメント', '図形', '入力規則', '条件付き書式', 'ヘッダー・フッター', '名前の定義', 'リンク先', 'フィルター') -contains $Kind -and [math]::Max($OldText.Length, $NewText.Length) -gt 20) {
         $td = Get-TextDiff $OldText $NewText
         if ($td.Similarity -ge 0.3) {
             $segments = $td.Segments
@@ -2481,8 +2813,248 @@ function Join-RangeItems {
     }
 }
 
+function ConvertTo-RangeText {
+    #     範囲（ConvertTo-RangeBox）の書き方（A5・A5:C8・列全体は A:C・行全体は 5:8）
+    param($Box)
+    if ($Box.R1 -eq 1 -and $Box.R2 -eq $maxRow) { return (ConvertTo-ColumnName $Box.C1) + ':' + (ConvertTo-ColumnName $Box.C2) }
+    if ($Box.C1 -eq 1 -and $Box.C2 -eq $maxColumn) { return '{0}:{1}' -f $Box.R1, $Box.R2 }
+    $from = (ConvertTo-ColumnName $Box.C1) + $Box.R1
+    if ($Box.C1 -eq $Box.C2 -and $Box.R1 -eq $Box.R2) { return $from }
+    return $from + ':' + (ConvertTo-ColumnName $Box.C2) + $Box.R2
+}
+
+function Merge-RangeRefs {
+    #     範囲の並びを、同じセルの集まりなら同じ並びになるようにまとめ直す（Excel が、コピー・貼り付けのたびに範囲を細かく分けたり、つなげたりするため）。
+    #     行ごとに、続いている列をまとめ、上下で同じ列のものをつなげる
+    param([string[]] $Refs)
+    $others = @(); $boxes = New-Object System.Collections.Generic.List[object]
+    foreach ($ref in $Refs) { $box = ConvertTo-RangeBox $ref; if ($box) { $boxes.Add($box) } else { $others += $ref } }
+    if ($boxes.Count -eq 1) { return @(ConvertTo-RangeText $boxes[0]) + $others }
+    $sorted = @($boxes | Sort-Object R1, C1)
+    $cuts = @(@($sorted | ForEach-Object { $_.R1; $_.R2 + 1 }) | Sort-Object -Unique)
+    $result = New-Object System.Collections.Generic.List[object]
+    $active = @(); $open = @{}; $next = 0
+    foreach ($y in $cuts) {
+        $active = @($active | Where-Object { $_.R2 -ge $y })
+        while ($next -lt $sorted.Count -and $sorted[$next].R1 -eq $y) { $active += $sorted[$next]; $next++ }
+        $now = @{}
+        $from = 0; $to = 0
+        foreach ($x in @($active | Sort-Object C1)) {
+            if ($from -and $x.C1 -le $to + 1) { $to = [math]::Max($to, $x.C2); continue }
+            if ($from) { $now["$from,$to"] = @($from, $to, $y) }
+            $from = $x.C1; $to = $x.C2
+        }
+        if ($from) { $now["$from,$to"] = @($from, $to, $y) }
+        foreach ($k in $open.Keys) {
+            if ($now.ContainsKey($k)) { $now[$k] = $open[$k] }
+            else { $o = $open[$k]; $result.Add([pscustomobject]@{ C1 = $o[0]; R1 = $o[2]; C2 = $o[1]; R2 = $y - 1 }) }
+        }
+        $open = $now
+    }
+    return @($result | Sort-Object R1, C1 | ForEach-Object { ConvertTo-RangeText $_ }) + $others
+}
+
+function Compare-RangeRules {
+    #     範囲に付いた条件（New-RangeRule の並び）を比べる。同じ条件どうしで範囲を比べ、残りは、セルの重なるものを「変更」にする。
+    #     Layered: 同じセルに 2 つ以上の条件を付けられるもの（条件付き書式）。「変更」にするのは、文の似ているものどうしを 1 つずつにする
+    param([string] $Sheet, [string] $Kind, [object[]] $OldRules, [object[]] $NewRules, $Map, [switch] $Layered)
+    if ($OldRules.Count + $NewRules.Count -eq 0) { return }
+
+    # ---- 同じ条件の範囲を集める
+    $groups = New-Object System.Collections.Generic.List[object]
+    $byKey = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::Ordinal)
+    $byText = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::Ordinal)
+    $add = { $g = @{ OldText = $null; NewText = $null; OldRefs = New-Object System.Collections.Generic.List[string]; NewRefs = New-Object System.Collections.Generic.List[string]; OldLeft = @(); NewLeft = @() }; $groups.Add($g); $g }
+    foreach ($x in $NewRules) {
+        $g = $null
+        if (-not $byKey.TryGetValue($x.Key, [ref]$g)) { $g = & $add; $g.NewText = $x.Text; $byKey[$x.Key] = $g; if (-not $byText.ContainsKey($x.Text)) { $byText[$x.Text] = $g } }
+        $g.NewRefs.AddRange([string[]]$x.Refs)
+    }
+    $newGroups = $groups.ToArray()
+    $oldKeys = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::Ordinal)
+    foreach ($x in $OldRules) {
+        $g = $null
+        if (-not $oldKeys.TryGetValue($x.Key, [ref]$g)) {
+            if (-not $byKey.TryGetValue($x.Key, [ref]$g) -and -not $byText.TryGetValue($x.Text, [ref]$g)) {
+                # 参照する範囲が、行・列の挿入などで動いただけの条件
+                foreach ($n in $newGroups) { if (Test-SameReference $x.Text $n.NewText $Sheet) { $g = $n; break } }
+            }
+            if (-not $g) { $g = & $add }
+            if ($null -eq $g.OldText) { $g.OldText = $x.Text }
+            $oldKeys[$x.Key] = $g
+        }
+        $g.OldRefs.AddRange([string[]]$x.Refs)
+    }
+
+    # ---- 範囲を比べる。旧の範囲は、新で動いた先（To）と比べる
+    $box = { param([string] $Ref) $b = ConvertTo-RangeBox $Ref; if (-not $b) { $b = [pscustomobject]@{ C1 = 0; R1 = 0; C2 = 0; R2 = 0 } }; $b }
+    $hits = { param($To, $Box) $To.R1 -le $Box.R2 -and $To.R2 -ge $Box.R1 -and $To.C1 -le $Box.C2 -and $To.C2 -ge $Box.C1 }
+    $list = {   # 範囲の並びの書き方（多ければ、はじめの 5 つ）
+        param([string[]] $Refs)
+        $t = @($Refs | Select-Object -First 5) -join ', '
+        if ($Refs.Count -gt 5) { $t += ' ほか {0} か所' -f ($Refs.Count - 5) }
+        $t
+    }
+    foreach ($g in $groups) {
+        $o = @(); $n = @()
+        if ($g.OldRefs.Count -gt 0) { $o = @(Merge-RangeRefs $g.OldRefs.ToArray() | ForEach-Object { [pscustomobject]@{ Ref = $_ } }) }
+        if ($g.NewRefs.Count -gt 0) { $n = @(Merge-RangeRefs $g.NewRefs.ToArray() | ForEach-Object { [pscustomobject]@{ Ref = $_ } }) }
+        $r = Compare-RangeSet $o $n $Map
+        $g.OldLeft = @($r.Old | ForEach-Object {
+                $b = & $box $_.Ref
+                $to = [pscustomobject]@{ R1 = @(Get-MovedNumber $Map.Row $b.R1 $maxRow)[0]; R2 = @(Get-MovedNumber $Map.Row $b.R2 $maxRow)[-1]; C1 = @(Get-MovedNumber $Map.Col $b.C1 $maxColumn)[0]; C2 = @(Get-MovedNumber $Map.Col $b.C2 $maxColumn)[-1] }
+                [pscustomobject]@{ Ref = $_.Ref; To = $to; Used = $false; Group = $g }
+            })
+        $g.NewLeft = @($r.New | ForEach-Object { [pscustomobject]@{ Ref = $_.Ref; Box = (& $box $_.Ref); Used = $false; Group = $g } })
+        if (@($g.NewLeft | Where-Object { $n = $_; @($g.OldLeft | Where-Object { & $hits $_.To $n.Box }).Count -gt 0 }).Count -eq 0) { continue }
+        # 同じ条件で、範囲だけが違う
+        $from = & $list @($g.OldLeft | ForEach-Object { $_.Ref }); $to = & $list @($g.NewLeft | ForEach-Object { $_.Ref })
+        Add-Diff $Sheet $g.NewLeft[0].Ref $g.OldLeft[0].Ref $Kind '変更' ('{0}（{1}）' -f $g.OldText, $from) ('{0}（{1}）' -f $g.NewText, $to) -DetailText ('{0}の範囲: {1} → {2}（{3}）' -f $Kind, $from, $to, (Get-Short $g.NewText))
+        $g.OldLeft = @(); $g.NewLeft = @()
+    }
+
+    # ---- 違う条件で、セルの重なるもの
+    $oldItems = @($groups | ForEach-Object { $_.OldLeft }); $newItems = @($groups | ForEach-Object { $_.NewLeft })
+    $pairs = @(foreach ($n in $newItems) { foreach ($o in $oldItems) { if (& $hits $o.To $n.Box) { [pscustomobject]@{ New = $n; Old = $o; Score = 0.0 } } } })
+    if ($Layered -and $pairs.Count -gt 0) {
+        $scores = @{}
+        foreach ($p in $pairs) {
+            $k = '{0},{1}' -f $groups.IndexOf($p.New.Group), $groups.IndexOf($p.Old.Group)
+            if (-not $scores.ContainsKey($k)) { $scores[$k] = (Get-TextDiff $p.Old.Group.OldText $p.New.Group.NewText).Similarity }
+            $p.Score = $scores[$k]
+        }
+        $partner = @{}   # 組にした条件の番号（新は n、旧は o を付ける）
+        $pairs = @(foreach ($p in @($pairs | Sort-Object Score -Descending)) {
+                if ($p.Score -lt 0.4) { continue }
+                $i = 'n' + $groups.IndexOf($p.New.Group); $j = 'o' + $groups.IndexOf($p.Old.Group)
+                if (-not $partner.ContainsKey($i) -and -not $partner.ContainsKey($j)) { $partner[$i] = $j; $partner[$j] = $i }
+                if ($partner[$i] -eq $j) { $p }
+            })
+    }
+    $changes = [ordered]@{}
+    $put = {
+        param([string] $Change, $New, $Old)
+        $k = '{0}|{1}|{2}' -f $Change, $(if ($New) { $groups.IndexOf($New.Group) }), $(if ($Old) { $groups.IndexOf($Old.Group) })
+        if (-not $changes.Contains($k)) { $changes[$k] = @{ Change = $Change; New = New-Object System.Collections.Generic.List[object]; Old = New-Object System.Collections.Generic.List[object] } }
+        if ($New) { $changes[$k].New.Add($New) }
+        if ($Old) { $changes[$k].Old.Add($Old) }
+    }
+    foreach ($p in $pairs) {
+        $p.Old.Used = $true
+        if ($p.New.Used) { continue }
+        $p.New.Used = $true
+        & $put '変更' $p.New $p.Old
+    }
+    foreach ($n in $newItems) { if (-not $n.Used) { & $put '追加' $n $null } }
+    foreach ($o in $oldItems) { if (-not $o.Used) { & $put '削除' $null $o } }
+    foreach ($c in $changes.Values) {
+        $count = [math]::Max($c.New.Count, $c.Old.Count)
+        $oldText = $null; $newText = $null
+        if ($c.Old.Count -gt 0) { $oldText = $c.Old[0].Group.OldText }
+        if ($c.New.Count -gt 0) { $newText = $c.New[0].Group.NewText }
+        if ($count -le 3 -and (-not $Layered -or $count -eq 1)) {
+            for ($i = 0; $i -lt $count; $i++) {
+                $newRef = $null; $oldRef = $null
+                if ($c.New.Count -gt 0) { $newRef = $c.New[$i].Ref }
+                if ($c.Old.Count -gt 0) { $oldRef = $c.Old[$i].Ref }
+                Add-Diff $Sheet $newRef $oldRef $Kind $c.Change $oldText $newText
+            }
+            continue
+        }
+        # 範囲の多い条件は、まとめて 1 件にする
+        $side = @($c.New); $newRef = $null; $oldRef = $null
+        if ($side.Count -eq 0) { $side = @($c.Old) }
+        if ($c.New.Count -gt 0) { $newRef = $c.New[0].Ref }
+        if ($c.Old.Count -gt 0) { $oldRef = $c.Old[0].Ref }
+        $where = '（{0}）' -f (& $list @($side | ForEach-Object { $_.Ref }))
+        if ($newText) { $newText += $where } else { $oldText += $where }
+        Add-Diff $Sheet $newRef $oldRef $Kind $c.Change $oldText $newText
+    }
+}
+
+function Compare-Hidden {
+    #     非表示の行（列）を比べる。範囲は「5:8」の並び。Old・New の Skip は、フィルターで隠れている行の範囲（絞り込みの差分として出すので、行の差分にはしない）
+    param([string] $Sheet, [switch] $Column, $Old, $New, $Map)
+    if ($Map.Still -and [string]::Equals(($Old.Runs -join ' '), ($New.Runs -join ' '), $ordinal)) { return }
+    if ($Column) { $axis = $Map.Col; $max = $maxColumn; $added = $Map.AddedCols; $removed = $Map.RemovedCols } else { $axis = $Map.Row; $max = $maxRow; $added = $Map.AddedRows; $removed = $Map.RemovedRows }
+    $expand = { param([string[]] $Runs) $set = New-Object 'System.Collections.Generic.HashSet[int]'; foreach ($r in $Runs) { $p = $r -split ':'; for ($i = [int]$p[0]; $i -le [math]::Min([int]$p[1], $max); $i++) { [void]$set.Add($i) } }; , $set }
+    $in = { param([object[]] $Boxes, [int] $Number) foreach ($b in $Boxes) { if ($Number -gt $b.R1 -and $Number -le $b.R2) { return $true } }; $false }
+    $oldSet = & $expand $Old.Runs; $newSet = & $expand $New.Runs
+    # 右端（下端）まで隠しているときは、挿入・削除で端の番号がずれるので、端の分は見ない
+    $limit = $max
+    if ($oldSet.Contains($max) -and $newSet.Contains($max)) { $limit = $max - $added.Count - $removed.Count - 1 }
+    $rest = New-Object 'System.Collections.Generic.HashSet[int]' (, $newSet)
+    $shown = New-Object System.Collections.Generic.List[int]
+    foreach ($i in $oldSet) {
+        if ($removed.ContainsKey($i)) { continue }
+        $to = @($i)
+        if (-not $Map.Still) { $to = @(Get-MovedNumber $axis $i $max) }
+        $hit = $false
+        foreach ($n in $to) { if ($newSet.Contains($n)) { [void]$rest.Remove($n); $hit = $true } }
+        if (-not $hit -and $to[0] -le $limit -and -not (& $in $Old.Skip $i)) { $shown.Add($to[0]) }
+    }
+    $hidden = New-Object System.Collections.Generic.List[int]; $fresh = New-Object System.Collections.Generic.List[int]
+    foreach ($i in $rest) { if ($i -gt $limit -or (& $in $New.Skip $i)) { continue }; if ($added.ContainsKey($i)) { $fresh.Add($i) } else { $hidden.Add($i) } }
+
+    foreach ($part in @(@($hidden, '変更', '表示', '非表示'), @($shown, '変更', '非表示', '表示'), @($fresh, '追加', $null, '非表示'))) {
+        $numbers = $part[0].ToArray()
+        [array]::Sort($numbers)
+        for ($i = 0; $i -lt $numbers.Length; $i++) {
+            $from = $numbers[$i]
+            while ($i + 1 -lt $numbers.Length -and $numbers[$i + 1] -eq $numbers[$i] + 1) { $i++ }
+            $to = $numbers[$i]
+            if ($Column) { $kind = '列の表示'; $a = ConvertTo-ColumnName $from; $b = ConvertTo-ColumnName $to; $ref = "${a}1"; $label = "$a 列"; if ($to -ne $from) { $ref = "${a}1:${b}1"; $label = "$a ～ $b 列" } }
+            else { $kind = '行の表示'; $ref = "A$from"; $label = "$from 行目"; if ($to -ne $from) { $ref = "A${from}:A$to"; $label = "$from ～ $to 行目" } }
+            $oldRef = $null
+            if ($Map.Still) { $oldRef = $ref }
+            $detail = ''
+            if (-not $part[2]) { $detail = '{0}: 非表示（追加したもの）' -f $label }
+            Add-Diff $Sheet $ref $oldRef $kind $part[1] $part[2] $part[3] -Label $label -DetailText $detail
+        }
+    }
+}
+
+function Compare-Filter {
+    #     フィルター（Get-FilterSetting。無ければ $null）を比べる。範囲は、見出しの行と左右の列だけを見る（下の行は、データを足すと Excel が広げるため）。
+    #     Name はテーブルの名前（シートのフィルターは ''）。テーブルは、絞り込みの条件だけを比べる
+    param([string] $Sheet, [string] $Name, $Old, $New, $Map)
+    $what = ''
+    if ($Name) { $what = 'テーブル「{0}」の ' -f $Name }
+    $header = { param($Item) if ($Item.Box) { ConvertTo-RangeText ([pscustomobject]@{ C1 = $Item.Box.C1; R1 = $Item.Box.R1; C2 = $Item.Box.C2; R2 = $Item.Box.R1 }) } }
+    if (-not $Name) {
+        $full = { param($Item) $c = @($Item.Columns.Keys | ForEach-Object { '{0} 列 {1}' -f (ConvertTo-ColumnName ([int]$_)), $Item.Columns[$_] }); if ($c.Count -gt 0) { '{0}（{1}）' -f $Item.Ref, ($c -join '、') } else { $Item.Ref } }
+        if (-not $Old) { Add-Diff $Sheet (& $header $New) $null 'フィルター' '追加' $null (& $full $New); return }
+        if (-not $New) { Add-Diff $Sheet $null (& $header $Old) 'フィルター' '削除' (& $full $Old) $null; return }
+        $a = ConvertTo-RangeBox $Old.Ref $Map.RemovedRows $Map.RemovedCols; $b = ConvertTo-RangeBox $New.Ref $Map.AddedRows $Map.AddedCols
+        if ($a -and $b -and -not $a.Inside -and -not $b.Inside) {
+            $same = @(Get-MovedNumber $Map.Row $a.R1 $maxRow) -contains $b.R1 -and @(Get-MovedNumber $Map.Col $a.C1 $maxColumn) -contains $b.C1 -and @(Get-MovedNumber $Map.Col $a.C2 $maxColumn) -contains $b.C2
+            if (-not $same) { Add-Diff $Sheet (& $header $New) (& $header $Old) 'フィルター' '変更' $Old.Ref $New.Ref }
+        }
+    }
+    $left = [ordered]@{}
+    if ($New) { foreach ($k in $New.Columns.Keys) { $left[$k] = $New.Columns[$k] } }
+    $report = {
+        param($Column, [string] $OldText, [string] $NewText, $OldRef)
+        $change = '変更'
+        if (-not $OldText) { $change = '追加' } elseif (-not $NewText) { $change = '削除' }
+        $ref = $null
+        if ($New -and $New.Box) { $ref = (ConvertTo-ColumnName ([int]$Column)) + $New.Box.R1 }
+        Add-Diff $Sheet $ref $OldRef 'フィルター' $change $OldText $NewText -Label ('{0}{1} 列の絞り込み' -f $what, (ConvertTo-ColumnName ([int]$Column)))
+    }
+    if ($Old) {
+        foreach ($k in $Old.Columns.Keys) {
+            if ($Map.RemovedCols.ContainsKey([int]$k)) { continue }
+            $to = [string]@(Get-MovedNumber $Map.Col ([int]$k) $maxColumn)[0]
+            $text = [string]$left[$to]
+            $left.Remove($to)
+            if (-not [string]::Equals($Old.Columns[$k], $text, $ordinal)) { & $report $to $Old.Columns[$k] $text ((ConvertTo-ColumnName ([int]$k)) + $Old.Box.R1) }
+        }
+    }
+    foreach ($k in $left.Keys) { & $report $k '' $left[$k] $null }
+}
+
 function Compare-SheetSettings {
-    #     対応するシートの、結合・入力規則・ヘッダーとフッター・リンク先を比べる
+    #     対応するシートの、結合・入力規則・条件付き書式・保護・フィルター・ヘッダーとフッター・リンク先を比べる（Get-SheetSettings の形）
     param([string] $Sheet, $Old, $New, [string] $OldDir, [string] $NewDir)
     $map = Get-SheetMap $Sheet
     if (-not $map) { return }
@@ -2504,44 +3076,13 @@ function Compare-SheetSettings {
     foreach ($g in (Join-RangeItems $gone.ToArray())) { Add-Diff $Sheet $null $g.Ref 'セルの結合' '削除' $g.Text $null }
     foreach ($g in (Join-RangeItems @($rest.New | Where-Object { $byCorner.ContainsKey(($_.Ref -split ':')[0]) }))) { Add-Diff $Sheet $g.Ref $null 'セルの結合' '追加' $null $g.Text }
 
-    # ---- 入力規則。内容が同じものどうしで範囲を比べ、残りは、セルの重なるものを「変更」にする
-    $newRules = @($New.Rules)
-    $oldLeft = New-Object System.Collections.Generic.List[object]; $newLeft = New-Object System.Collections.Generic.List[object]
-    $texts = @{}
-    foreach ($x in $newRules) { if (-not $texts.ContainsKey($x.Text)) { $texts[$x.Text] = New-Object System.Collections.Generic.List[object] }; $texts[$x.Text].Add($x) }
-    $oldTexts = [ordered]@{}
-    foreach ($x in $Old.Rules) {
-        # 参照する範囲が、行・列の挿入などで動いただけの条件は、新の書き方にそろえる
-        $text = $x.Text
-        if (-not $texts.ContainsKey($text)) { foreach ($t in $texts.Keys) { if (Test-SameReference $text $t $Sheet) { $text = $t; break } } }
-        if (-not $oldTexts.Contains($text)) { $oldTexts[$text] = New-Object System.Collections.Generic.List[object] }
-        $oldTexts[$text].Add([pscustomobject]@{ Text = $text; Ref = $x.Ref })
-    }
-    foreach ($text in @(@($oldTexts.Keys) + @($texts.Keys) | Select-Object -Unique)) {
-        $o = @(); $n = @()
-        if ($oldTexts.Contains($text)) { $o = $oldTexts[$text].ToArray() }
-        if ($texts.ContainsKey($text)) { $n = $texts[$text].ToArray() }
-        $r = Compare-RangeSet $o $n $map
-        foreach ($x in $r.Old) { $oldLeft.Add($x) }
-        foreach ($x in $r.New) { $newLeft.Add($x) }
-    }
-    $matched = New-Object 'System.Collections.Generic.HashSet[object]'
-    $boxes = @(foreach ($x in $oldLeft) {
-            $box = ConvertTo-RangeBox $x.Ref
-            if (-not $box) { continue }
-            [pscustomobject]@{ Item = $x; R1 = @(Get-MovedNumber $map.Row $box.R1 $maxRow)[0]; R2 = @(Get-MovedNumber $map.Row $box.R2 $maxRow)[-1]; C1 = @(Get-MovedNumber $map.Col $box.C1 $maxColumn)[0]; C2 = @(Get-MovedNumber $map.Col $box.C2 $maxColumn)[-1] }
-        })
-    foreach ($x in @($newLeft | Sort-Object { $b = ConvertTo-RangeBox $_.Ref; if ($b) { $b.R1 } else { 0 } }, { $b = ConvertTo-RangeBox $_.Ref; if ($b) { $b.C1 } else { 0 } })) {
-        $box = ConvertTo-RangeBox $x.Ref
-        $near = @()
-        if ($box) { $near = @($boxes | Where-Object { $_.R1 -le $box.R2 -and $_.R2 -ge $box.R1 -and $_.C1 -le $box.C2 -and $_.C2 -ge $box.C1 } | Sort-Object @{ e = { if ([string]::Equals($_.Item.Text, $x.Text, $ordinal)) { 0 } else { 1 } } }) }
-        if ($near.Count -eq 0) { Add-Diff $Sheet $x.Ref $null '入力規則' '追加' $null $x.Text; continue }
-        $from = $near[0].Item
-        [void]$matched.Add($from)
-        if ([string]::Equals($from.Text, $x.Text, $ordinal)) { Add-Diff $Sheet $x.Ref $from.Ref '入力規則' '変更' ('{0}（{1}）' -f $from.Text, $from.Ref) ('{0}（{1}）' -f $x.Text, $x.Ref) -DetailText ('入力規則の範囲: {0} → {1}（{2}）' -f $from.Ref, $x.Ref, (Get-Short $x.Text)) }
-        else { Add-Diff $Sheet $x.Ref $from.Ref '入力規則' '変更' $from.Text $x.Text }
-    }
-    foreach ($x in $oldLeft) { if (-not $matched.Contains($x)) { Add-Diff $Sheet $null $x.Ref '入力規則' '削除' $x.Text $null } }
+    # ---- 入力規則・条件付き書式
+    Compare-RangeRules $Sheet '入力規則' $Old.Rules $New.Rules $map
+    Compare-RangeRules $Sheet '条件付き書式' $Old.Formats $New.Formats $map -Layered
+
+    # ---- 保護・フィルター
+    if (-not [string]::Equals($Old.Protection, $New.Protection, $ordinal)) { Add-Diff $Sheet $null $null 'シートの保護' '変更' $Old.Protection $New.Protection }
+    foreach ($name in @(@($Old.Filters.Keys) + @($New.Filters.Keys) | Select-Object -Unique)) { Compare-Filter $Sheet $name $Old.Filters[$name] $New.Filters[$name] $map }
 
     # ---- ヘッダー・フッター
     foreach ($name in @(@($Old.HeaderFooter.Keys) + @($New.HeaderFooter.Keys) | Select-Object -Unique)) {
@@ -2640,7 +3181,24 @@ function Compare-BookSettings {
         $script:OldSheetName = $oldName
         $states = @(foreach ($x in $a, $b) { switch ($x.State) { 'hidden' { '非表示' } 'veryHidden' { '非表示（「再表示」に出ない）' } default { '表示' } } })
         if ($states[0] -ne $states[1]) { Add-Diff $sheet $null $null 'シートの表示' '変更' $states[0] $states[1] }
-        if (-not [string]::Equals($a.Signature, $b.Signature, $ordinal)) { Compare-SheetSettings $sheet (Get-SheetSettings $a) (Get-SheetSettings $b) $Old.Dir $New.Dir }
+        $map = $null
+        # 非表示の行・列は、書き方が同じでも、行・列の挿入や削除で別の行を指すことがある
+        if (-not [string]::Equals($a.Signature, $b.Signature, $ordinal) -or $a.HiddenRows -or $a.HiddenColumns) { $map = Get-SheetMap $sheet }
+        if ($map -and (-not [string]::Equals($a.Signature, $b.Signature, $ordinal) -or -not $map.Still)) {
+            $before = Get-SheetSettings $a; $after = Get-SheetSettings $b
+            if ($a.HideOthers -ne $b.HideOthers) { $t = @('表示', '非表示'); Add-Diff $sheet $null $null '行の表示' '変更' $t[[int]$a.HideOthers] $t[[int]$b.HideOthers] -Label '値や設定の無い行' }
+            $skip = { param($Settings) , @($Settings.Filters.Values | Where-Object { $_.Columns.Count -gt 0 -and $_.Box } | ForEach-Object { $_.Box }) }
+            Compare-Hidden $sheet @{ Runs = $a.HiddenRows; Skip = (& $skip $before) } @{ Runs = $b.HiddenRows; Skip = (& $skip $after) } $map
+            Compare-Hidden $sheet @{ Runs = $a.HiddenColumns; Skip = @() } @{ Runs = $b.HiddenColumns; Skip = @() } $map -Column
+            if (-not [string]::Equals($a.Signature, $b.Signature, $ordinal)) { Compare-SheetSettings $sheet $before $after $Old.Dir $New.Dir }
+        }
+        $script:OldSheetName = $null
+    }
+    if ([bool]$Old.Locked -ne [bool]$New.Locked) {
+        $t = @('なし', 'あり')
+        $sheet = @($NewBook.Keys)[0]
+        foreach ($k in $NewNameOf.Keys) { if ($NewNameOf[$k] -eq $sheet) { $script:OldSheetName = $k } }
+        Add-Diff $sheet $null $null 'シートの保護' '変更' $t[[int][bool]$Old.Locked] $t[[int][bool]$New.Locked] -Label 'ブックの構成（シートの追加・名前など）の保護'
         $script:OldSheetName = $null
     }
     Compare-DefinedNames $Old.Names $New.Names $OldBook $NewBook $NewNameOf
@@ -2734,7 +3292,7 @@ function Compare-Book {
     }
     else {
         try { $oldSettings = Read-BookSettings $OldPath; $newSettings = Read-BookSettings $NewPath }
-        catch { $oldSettings = $null; Write-Warning ('{0}: 入力規則・ヘッダー・リンク先などを読めませんでした（セルと図形だけを比べます）: {1}' -f [System.IO.Path]::GetFileName($NewPath), $_.Exception.Message) }
+        catch { $oldSettings = $null; Write-Warning ('{0}: 入力規則・条件付き書式・ヘッダー・リンク先などを読めませんでした（セルと図形だけを比べます）: {1}' -f [System.IO.Path]::GetFileName($NewPath), $_.Exception.Message) }
     }
     # グラフィカルな差分（-OutHtml）は、シートの中身も使う（ConvertTo-BookHtmlPart）
     if ($OutHtml) { $script:HtmlBooks = @{ Old = $oldBook; New = $newBook } }
@@ -4505,7 +5063,8 @@ if ($OutHistory) {
 #     -CompareFormat を付けると、文字の書式（太字・斜体・下線・取り消し線・文字色）と塗りつぶし、文字列の一部だけの書式も比べます。
 #     全角・半角などの表記だけの変更と、版数・更新日・改訂履歴の変更には分類（表記・版情報）を付け、-Ignore で外せます。
 #
-#     入力規則・ヘッダーとフッター・リンク先・セルの結合・シートの表示/非表示・印刷範囲・名前の定義の変更も出します（.xlsx / .xlsm。-Ignore 設定 で外せます）。
+#     入力規則・条件付き書式・ヘッダーとフッター・リンク先・セルの結合・シートや行と列の表示/非表示・フィルター・シートの保護・印刷範囲・名前の定義の変更も出します
+#     （.xlsx / .xlsm。-Ignore 設定 で外せます）。
 #     Word（.docx / .docm）は、本文の段落と表の行を文書の順に 1 つのシート「本文」の行として読み、同じ方法で比べます。
 #     ヘッダー・フッター・脚注は別のシートとして比べ、コメントとリンク先の変更も出します（書式・図は比べません）。
 #
@@ -4569,7 +5128,7 @@ if ($OutHistory) {
 #       表記    全角・半角、空白・改行、英字の大文字・小文字だけが違う変更（表記ゆれを直したときなど）
 #       版情報  改訂履歴のシートの変更と、版数・更新日・更新者などの欄の変更（版を上げるたびに変わるもの。表の中の行は除く）と、
 #               ヘッダー・フッターの版数・日付だけの変更
-#       設定    入力規則・ヘッダーとフッター・リンク先・セルの結合・シートの表示・印刷範囲・名前の定義の変更
+#       設定    入力規則・条件付き書式・ヘッダーとフッター・リンク先・セルの結合・シートや行と列の表示・フィルター・シートの保護・印刷範囲・名前の定義の変更
 #     指定しなくても、表記・版情報の差分は分類（Tag。一覧の「分類」の列）を付けて出力し、HTML では絞り込みで隠せます。
 #
 # .PARAMETER OutHistory
@@ -4640,5 +5199,5 @@ if ($OutHistory) {
 #
 # .NOTES
 #     要件: PowerShell 5.1 以降。.xlsx / .xlsm は Excel 不要。同じフォルダに ExcelTools.psm1 と Search-Excel.ps1 が必要です。
-#     条件付き書式・列幅と行の高さ・行や列の非表示・シートの保護・マクロは比べません。
+#     列幅と行の高さ・条件付き書式の優先順位・保護のパスワードの違い・セルのロック・マクロは比べません。
 #     列の挿入・削除は、列ごとの値の集まりが似ている列どうしを対応付けて見つけます（値の少ない列は見つけにくい）。

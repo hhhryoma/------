@@ -218,7 +218,7 @@ var DATA = /*DIFF_DATA*/null;
   };
   var each = function (list, fn) { Array.prototype.forEach.call(list, fn); };
   var cls = function (d, side) {
-    if (d.k === '書式' || d.k === '入力規則' || d.k === 'セルの結合' || d.k === 'リンク先') return 'fmt';
+    if (/^(書式|入力規則|条件付き書式|セルの結合|リンク先|フィルター|行の表示|列の表示)$/.test(d.k)) return 'fmt';
     if (d.k === '改訂履歴') return 'hist';
     if (d.ch === '追加') return side === 'old' ? 'chg' : 'add';
     if (d.ch === '削除') return side === 'new' ? 'chg' : 'del';
@@ -473,6 +473,8 @@ var DATA = /*DIFF_DATA*/null;
       if (d.k === 'シート' && (d.ch === '追加' || d.ch === '削除')) info.whole = d.ch === '追加' ? 'add' : 'del';
       var ref = parseRef(side === 'new' ? d.nc : d.oc);
       if (!ref) return;
+      // 条件付き書式や入力規則は、列全体に付いていることがある。値のある行・列までにする
+      if (cls(d, side) === 'fmt') { ref.r2 = Math.min(ref.r2, Math.max(sheet.rows, ref.r1)); ref.c2 = Math.min(ref.c2, Math.max(sheet.cols, ref.c1)); }
       info.rows = Math.max(info.rows, ref.r2);
       info.markRows[ref.r1] = true;
       if (d.k === '行') { for (var r = ref.r1; r <= ref.r2; r++) { info.rowMarks[r] = cls(d, side); info.markRows[r] = true; } return; }
