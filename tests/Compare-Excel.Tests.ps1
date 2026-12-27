@@ -277,10 +277,41 @@ foreach ($variant in @('', 'sst')) {
     }
 }
 
-Test-Case 'Compare-Excel: -CompareFormat を付けなければ書式は比べない' {
-    $fmtDir = Join-Path $cmpDir 'format'
-    $diffs = Invoke-Compare @{ Old = (Join-Path $fmtDir 'old.xlsx'); New = (Join-Path $fmtDir 'new.xlsx') }
-    Assert-Equal @('A2|行', 'C6|値') @($diffs | ForEach-Object { '{0}|{1}' -f $_.Cell, $_.Kind })
+Test-Case 'Compare-Excel: -CompareFormat を付けなければ、書式は取り消し線だけを比べる' {
+    foreach ($dir in 'format', 'format/sst') {
+        $fmtDir = Join-Path $cmpDir $dir
+        $diffs = Invoke-Compare @{ Old = (Join-Path $fmtDir 'old.xlsx'); New = (Join-Path $fmtDir 'new.xlsx') }
+        Assert-Equal @('A2|行|行を追加: A:0 | B:受注ID | C:新規に追加した項目', 'C6|値|値: 個人・法人の区分 → 個人・法人・団体の区分（旧 C5）', 'C8:C9|書式|書式: 取り消し線 なし → あり（旧 C7:C8）') @($diffs | ForEach-Object { '{0}|{1}|{2}' -f $_.Cell, $_.Kind, $_.Detail }) $dir
+    }
+}
+
+Test-Case 'Compare-Excel: 取り消し線は、空のセルでは出さず、文字列の一部だけのものと、消したものも出す' {
+    $dir = New-TestDir
+    $rows = @(@('No', '項目', '桁', '備考'), @('1', '受注番号', '10', '必須'), @('2', '旧コード', '', '廃止'), @('3', '数量', '5', ''), @('4', '備考欄', '200', ''))
+    foreach ($v in 'old', 'new') {
+        $path = Join-Path $dir "$v.xlsx"
+        New-SheetsBook $path ([ordered]@{ '項目' = $rows })
+        $styles = Read-ZipEntryText $path 'xl/styles.xml'
+        $font = [regex]::Matches([regex]::Match($styles, '(?s)<fonts.*?</fonts>').Value, '<font>|<font ').Count
+        $xf = [regex]::Matches([regex]::Match($styles, '(?s)<cellXfs.*?</cellXfs>').Value, '<xf ').Count
+        $styles = $styles -replace '</fonts>', '<font><strike/><b/><sz val="11"/></font></fonts>' -replace '</cellXfs>', ('<xf numFmtId="0" fontId="{0}" fillId="0" borderId="0" applyFont="1"/></cellXfs>' -f $font) -replace '(<fonts[^>]*?) count="\d+"', '$1' -replace '(<cellXfs[^>]*?) count="\d+"', '$1'
+        $xml = Read-ZipEntryText $path 'xl/worksheets/sheet1.xml'
+        # 旧: 数量のセル。新: 旧コードの行（間の空のセルと、右の空のセルも）と、空の行と、備考欄の「欄」だけ
+        $refs = @('B4')
+        if ($v -eq 'new') { $refs = @('A3', 'B3', 'C3', 'D3') }
+        foreach ($ref in $refs) { $xml = [regex]::Replace($xml, ('<c r="{0}"( s="\d+")?' -f $ref), ('<c r="{0}" s="{1}"' -f $ref, $xf)) }
+        if ($v -eq 'new') {
+            if ($xml -notmatch '<c r="C3"') { $xml = $xml -replace '(<c r="D3")', ('<c r="C3" s="{0}"/>$1' -f $xf) }
+            $xml = $xml -replace '(<row r="3"[^>]*>.*?)</row>', ('$1<c r="E3" s="{0}"/><c r="F3" s="{0}"/></row>' -f $xf)
+            $xml = $xml -replace '</sheetData>', ('<row r="9"><c r="A9" s="{0}"/><c r="B9" s="{0}"/></row></sheetData>' -f $xf)
+            $xml = [regex]::Replace($xml, '<c r="B5"[^>]*>.*?</c>', '<c r="B5" t="inlineStr"><is><r><t>備考</t></r><r><rPr><strike/><color rgb="FFFF0000"/></rPr><t>欄</t></r></is></c>')
+        }
+        Set-TestZipParts $path @{ 'xl/styles.xml' = $styles; 'xl/worksheets/sheet1.xml' = $xml }
+    }
+    $o = Join-Path $dir 'old.xlsx'; $n = Join-Path $dir 'new.xlsx'
+    $get = { param([hashtable] $Options) $found = Invoke-Compare $Options; @($found | ForEach-Object { '{0}|{1}|{2}' -f $_.Cell, $_.Kind, $_.Detail } | Sort-Object) }
+    Assert-Equal @('A3:D3|書式|書式: 取り消し線 なし → あり', 'B4|書式|書式: 取り消し線 あり → なし', 'B5|書式|書式: 部分書式 なし → 「欄」取り消し線') (& $get @{ Old = $o; New = $n })
+    Assert-Match ((& $get @{ Old = $o; New = $n; CompareFormat = $true }) -join ' ') 'A3:F3\|書式\|書式: 太字 なし → あり、取り消し線 なし → あり.*「欄」取り消し線・赤' '-CompareFormat では、ほかの書式も一緒に出す'
 }
 
 function Get-XlsxCellFill {
