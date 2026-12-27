@@ -411,8 +411,10 @@ function Find-TableMap {
     return $null
 }
 
+$emptyFiles = New-Object System.Collections.Generic.List[string]   # 宿題・決定事項の見出しも表も印も見つからなかった議事録
 foreach ($doc in $documents) {
     $meeting = Find-MeetingInfo $doc
+    $found = $false
     $section = ''; $sectionMark = ''
     $tableMap = $null
     $last = $null
@@ -430,7 +432,7 @@ foreach ($doc in $documents) {
         # 表（Word の表・Excel の行・Markdown の表）: 担当・期限の見出しのある表は、行をそのまま宿題にする
         if ($line.Cells -and -not $isHeading) {
             $map = Find-TableMap $line.Cells
-            if ($map) { $tableMap = $map; continue }
+            if ($map) { $tableMap = $map; $found = $true; continue }
             if ($tableMap) {
                 # セルの中の改行（Excel の ↵）は空白にして 1 行にする。縦に結合したセルは、結合した各行の値として読む
                 $cell = { param($k) if ($tableMap.ContainsKey($k) -and $tableMap[$k] -lt $line.FilledCells.Count) { (([string]$line.FilledCells[$tableMap[$k]]) -replace '\s*↵\s*', ' ').Trim() } else { '' } }
@@ -453,11 +455,12 @@ foreach ($doc in $documents) {
         if (-not $norm.Trim()) { continue }
         # 見出し（宿題・決定事項の節の始まり、ほかの節で終わり）
         $h = [regex]::Match($norm, $headingPattern, $ignoreCase)
-        if ($h.Success) { $section = Get-KindOf $h.Groups['k'].Value; $sectionMark = $h.Groups['mark'].Value; $last = $null; continue }
+        if ($h.Success) { $section = Get-KindOf $h.Groups['k'].Value; $sectionMark = $h.Groups['mark'].Value; $last = $null; $found = $true; continue }
         if ($isHeading) { $section = ''; $sectionMark = ''; $last = $null; continue }
         # 文の中の印（【宿題】・TODO: など）
         $m = [regex]::Match($norm, $markerPattern, $ignoreCase)
         if ($m.Success) {
+            $found = $true
             # 印の後ろに文があれば、それが宿題（「次回は 10/27。【TODO】議事録を共有する」）
             $text = $norm.Substring($m.Index + $m.Length).Trim()
             if (-not $text) { $text = $norm.Substring(0, $m.Index) }
@@ -467,6 +470,7 @@ foreach ($doc in $documents) {
         }
         $m = [regex]::Match($norm, $prefixPattern, $ignoreCase)
         if ($m.Success) {
+            $found = $true
             $last = Add-Action (Get-KindOf $m.Groups['k'].Value) (Split-ActionText $norm.Substring($m.Length) $meeting.Date) $meeting $line $raw
             continue
         }
@@ -482,6 +486,7 @@ foreach ($doc in $documents) {
         if (-not $parsed.Title -and $last -and $last.Kind -eq '宿題' -and ($parsed.Owner -or $parsed.Due -or $parsed.Note)) { Add-OwnerDue $last $parsed; continue }
         $last = Add-Action $section $parsed $meeting $line $raw
     }
+    if (-not $found) { $emptyFiles.Add($doc.File) }
 }
 
 # 前の会議の宿題の表を写した議事録が複数あるとき、同じ宿題は、会議の日の新しい議事録（同じ日なら後に読んだもの）のものだけを残す。
@@ -592,6 +597,9 @@ if ($OutXlsx) {
 Write-Host ''
 Write-Host ('議事録 {0} 件: 宿題 {1} 件（担当なし {2}・期限なし {3}）・決定事項 {4} 件' -f $documents.Count, $actions.Count,
     @($actions | Where-Object { -not $_.Owner }).Count, @($actions | Where-Object { -not $_.Due }).Count, $decisions.Count)
+if ($emptyFiles.Count -gt 0) {
+    Write-Warning ('宿題・決定事項の書いてあるところが見つからない議事録 {0} 件: {1}。書いてあるときは、「宿題」「決定事項」の見出しの下に書くか、表の見出しを「内容・担当・期限」にしてください' -f $emptyFiles.Count, (Join-FileName $emptyFiles))
+}
 if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 if ($OutCsv) { Write-Host "宿題を CSV に保存しました（課題管理表に貼り付けるか、New-WeeklyReport.ps1 の -IssueList に渡せます）: $OutCsv" }
 
