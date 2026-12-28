@@ -1325,7 +1325,7 @@ Test-Case 'Compare-Excel: グラフ・SmartArt の文字の違いも出し、セ
     $html = Join-Path $dir 'diff.html'
     $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2'); OutHtml = $html }
     $of = { param([string] $Name) @($d | Where-Object File -eq $Name | ForEach-Object { '{0}|{1}|{2}|{3}|{4}' -f ($_.Location -replace '!.*'), $_.Kind, $_.Change, ($_.Old -replace "`n", '↵'), ($_.New -replace "`n", '↵') }) }
-    $text = & $of '文字.xlsx'
+    $text = @(& $of '文字.xlsx')
     Assert-Equal 3 $text.Count ($text -join ' // ')
     Assert-Equal @('S|図形|変更|受付↵審査↵（2 日以内）↵承認|受付↵審査↵（2 日以内）↵部長の承認', 'グラフ1|図形|変更|グラフシートのタイトル|全社の売上') @($text | Where-Object { $_ -notmatch '推移' })
     $change = @($d | Where-Object { $_.File -eq '文字.xlsx' -and $_.Old -match '推移' })[0]
@@ -1353,12 +1353,12 @@ Test-Case 'Compare-Excel: Word のグラフ・SmartArt の文字とグラフの�
 
     $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2') }
     $of = { param([string] $Name) @($d | Where-Object File -eq $Name) }
-    $text = & $of '文字.docx'
+    $text = @(& $of '文字.docx')
     Assert-Equal @('本文!A2|値|変更', '本文!A3|値|変更') @($text | ForEach-Object { '{0}|{1}|{2}' -f $_.Location, $_.Kind, $_.Change })
     Assert-Match $text[0].Old '^（グラフ）売上の推移'
     Assert-Match $text[0].Old '東京支店'; Assert-Match $text[0].New '大阪支店'
     Assert-Equal '（SmartArt）受付↵審査↵（2 日以内）↵部長の承認' ($text[1].New -replace "`n", '↵')
-    $number = & $of '数値.docx'
+    $number = @(& $of '数値.docx')
     Assert-Equal 1 $number.Count
     Assert-Match $number[0].Old '777'; Assert-Match $number[0].New '888'
     Assert-Equal @() (& $of '同じ.docx')
