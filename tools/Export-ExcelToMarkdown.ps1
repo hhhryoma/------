@@ -498,7 +498,7 @@ function Get-WordPictures {
 function ConvertTo-WordMarkdown {
     #     Word の文書の本文を、文書の順に Markdown の文字列にする。
     #       見出しのスタイル → 見出し（見出し 1 が「##」）、段落番号・箇条書き → 箇条書き、表 → 表、「■」で始まる段落 → 1 つ下の段の見出し。
-    #       テキストボックスと画像は、それのある段落・表のすぐ下。脚注・コメントは最後。目次・ヘッダー・フッターは書かない
+    #       テキストボックス・グラフと SmartArt の文字・画像は、それのある段落・表のすぐ下。脚注・コメントは最後。目次・ヘッダー・フッターは書かない
     param([string] $Title, [string] $FilePath, $Assets)
     $pkg = Open-ZipPackage $FilePath
     try {
@@ -509,7 +509,9 @@ function ConvertTo-WordMarkdown {
         $styles = Read-WordStyles $pkg
         $numbering = Read-WordNumbering $pkg
         $media = @{}
-        foreach ($rel in (Get-PartRelationships -Package $pkg -PartName 'word/document.xml')) { if ($rel.Kind -eq 'image') { $media[$rel.Id] = $rel.Target } }
+        $docRels = Get-PartRelationships -Package $pkg -PartName 'word/document.xml'
+        foreach ($rel in $docRels) { if ($rel.Kind -eq 'image') { $media[$rel.Id] = $rel.Target } }
+        $graphics = @(Get-WordGraphics $doc)   # グラフ・SmartArt（名前の番号は、検索の結果と同じ）
 
         # 脚注の番号（本文に出てくる順。文末脚注は e1・e2…）
         $notes = @{}
@@ -570,7 +572,7 @@ function ConvertTo-WordMarkdown {
                     }
                 }
             }
-            # テキストボックスと画像
+            # テキストボックス・グラフ・SmartArt・画像
             $extra = New-Object System.Collections.Generic.List[string]
             foreach ($b in $group) {
                 foreach ($c in $b.Node.SelectNodes('.//w:commentRangeStart | .//w:commentReference', $nsm)) { $id = $c.GetAttribute('id', $wordNs); if (-not $commentAt.ContainsKey($id)) { $commentAt[$id] = $b.Cell } }
@@ -578,6 +580,15 @@ function ConvertTo-WordMarkdown {
                     $boxNo++
                     $text = Get-WordTextBoxText $box $nsm
                     if ($text) { $extra.Add(('- テキストボックス {0}: {1}' -f $boxNo, (ConvertTo-WordLine $text))) }
+                }
+                if ($graphics.Count -gt 0) {
+                    foreach ($node in $b.Node.SelectNodes(".//*[local-name()='graphicData']/..")) {
+                        foreach ($g in $graphics) {
+                            if (-not [object]::ReferenceEquals($g.Node, $node)) { continue }
+                            $texts = Get-GraphicFrameTexts -Package $pkg -Frame $node -DrawingRels $docRels -Shown
+                            if ($texts.Count -gt 0) { $extra.Add(('- {0}: {1}' -f $g.Name, (ConvertTo-WordLine ($texts -join "`n")))) }
+                        }
+                    }
                 }
                 foreach ($pic in (Get-WordPictures $b.Node $nsm $media)) {
                     $file = Save-Asset $Assets $pkg $pic.Media
@@ -730,8 +741,8 @@ if ($script:StrikeCount -gt 0 -and ($OutDir -or $OutFile)) { Write-Host ('取り
 #     差分はその行だけになります（-CellAddress で行番号・セル番地を付けられます）。
 #
 #     Word（.docx / .docm）は、本文を上から順に Markdown にします。見出しのスタイルは見出しに、箇条書き・段落番号は箇条書きに
-#     （番号も書く）、表は 1 行目を見出しにした表にします。テキストボックスと画像はそれのある段落・表のすぐ下に、脚注とコメントは
-#     最後に書きます。目次・ヘッダー・フッター・変更履歴で削除した文字は書きません。
+#     （番号も書く）、表は 1 行目を見出しにした表にします。テキストボックス・グラフと SmartArt の文字・画像はそれのある段落・表の
+#     すぐ下に、脚注とコメントは最後に書きます。目次・ヘッダー・フッター・変更履歴で削除した文字は書きません。
 #
 # .PARAMETER Path
 #     Excel・Word のフォルダまたはファイル（複数可・ワイルドカード可）。既定はカレントフォルダ。

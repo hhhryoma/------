@@ -271,6 +271,25 @@ Test-Case 'Export-ExcelToMarkdown: Word の見出し・段落番号・箇条書�
     Assert-Match $md '(?m)^表 2: 受注番号は変更できない$'
 }
 
+Test-Case 'Export-ExcelToMarkdown: Word のグラフと SmartArt の文字を、それのある段落・表のすぐ下に書く' {
+    $file = Join-Path (New-TestDir) '流れ.docx'
+    New-ChartWordDoc $file
+    $chart = '- グラフ 1: 売上の推移<br>目標<br>東京支店<br>実績<br>月<br>金額<br>（千円）<br>4月は見込み'
+    $smart = '- SmartArt 1: 受付<br>審査<br>（2 日以内）<br>承認'
+    $expected = @('# 流れ.docx', '', '売上の説明', '', $chart, '', $smart, '', '- グラフ 2: 利益の増減<br>実績') -join "`n"
+    Assert-Equal $expected (Invoke-Markdown @{ Path = $file }).TrimEnd() '名前の番号は検索の結果と同じ。数値と互換用の写しは書かない'
+
+    # 図を表のセルの中に置いた文書と、中身を読めない（部品の無い）グラフ
+    Edit-ZipText $file 'word/document.xml' {
+        param($x)
+        $p = [regex]::Match($x, '<w:p\b(?:(?!</w:p>).)*<dgm:relIds.*?</w:p>', 'Singleline').Value
+        $x.Replace($p, '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>工程</w:t></w:r></w:p></w:tc><w:tc>' + $p + '</w:tc></w:tr></w:tbl>').Replace('r:id="rIdCh"', 'r:id="rIdNone"')
+    }
+    $md = (Invoke-Markdown @{ Path = $file }).TrimEnd()
+    Assert-Equal @('- SmartArt 1: 受付<br>審査<br>（2 日以内）<br>承認', '- グラフ 2: 利益の増減<br>実績') @($md -split "`n" | Where-Object { $_ -match '^- ' })
+    Assert-Match $md '工程'
+}
+
 Test-Case 'Export-ExcelToMarkdown: フォルダの Excel と Word を一緒に変換する（-OutDir の画像・同じ名前・読めない Word・-TextConv）' {
     $src = New-TestDir
     Copy-Item -LiteralPath $scr001 -Destination (Join-Path $src '設計書.xlsx')
