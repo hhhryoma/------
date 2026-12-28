@@ -456,6 +456,24 @@ function Add-TestDrawing {
     finally { $fs.Dispose() }
 }
 
+function New-DuplicateSample {
+    #     メッセージ一覧（E001 が 2 つ、E002 が 2 つ）と、使っている設計書（Excel と Word）。Update-DuplicateId と画面のテストで使う。New-ReplaceDocx は Replace-Excel.Tests.ps1 のもの
+    $dir = New-TestDir
+    $design = Join-Path $dir '設計書'
+    New-Item -ItemType Directory -Path $design | Out-Null
+    $list = Join-Path $dir 'メッセージ一覧.xlsx'
+    New-SheetsBook $list ([ordered]@{
+            'メッセージ一覧' = @(@('No', 'メッセージID', '区分', 'メッセージ'), @([double]1, 'E001', 'エラー', '受注番号を入力してください'), @([double]2, 'E002', 'エラー', '日付の形式が違います'),
+                @([double]3, 'E001', 'エラー', '権限がありません'), @([double]4, 'E003', 'エラー', '在庫が不足しています'), @([double]5, 'E002', 'エラー', '受注日以降の日付を入力してください'), @([double]6, '欠番', '-', '-'))
+            '改訂履歴' = @(@('版', 'メッセージID', '内容'), @('1.0', 'E001', '追加'), @('1.1', 'E001', '変更'))
+        })
+    New-SheetsBook (Join-Path $design '画面設計書.xlsx') ([ordered]@{
+            'チェック' = @(@('項目', 'メッセージID', 'メッセージ'), @('受注番号', 'E001', '受注番号を入力してください'), @('画面', 'Ｅ００１', '権限がありません'), @('希望日', '日付形式（E002）、受注日以降（E002）', ''), @('一覧', 'E001, E002', ''), @('別', 'E0010・SE001・E009', ''))
+        })
+    New-ReplaceDocx (Join-Path $design '手順書.docx') '@P{権限がありません（E001）を出す。}@P{エラーは E002 とする。}'
+    return [pscustomobject]@{ Dir = $dir; List = $list; Design = $design; Screen = (Join-Path $design '画面設計書.xlsx'); Word = (Join-Path $design '手順書.docx'); Plan = (Join-Path $dir '重複ID.xlsx') }
+}
+
 function Edit-ZipText {
     #     xlsx の中の 1 つのパーツの文字を書き換える（テスト用）
     param([string] $Path, [string] $Name, [scriptblock] $Change)

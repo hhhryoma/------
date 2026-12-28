@@ -343,7 +343,7 @@ Test-Case 'Start-ExcelTools: 検索の結果から置き換える処理には、
     Assert-Equal (Join-Path $dir '検索_20261228_090000(2).xlsx') (Get-GuiLatestResult (Join-Path $dir '消した.xlsx') '検索' $dir) '最後の結果を消したとき'
     $catalog = Get-GuiCatalog
     $entry = @($catalog.Tools | Where-Object { $_.LatestResult.Count -gt 0 })
-    Assert-Equal @('ReplaceFound') @($entry | ForEach-Object { $_.Id })
+    Assert-Equal @('ReplaceFound|SearchResult=Search', 'DupApply|Plan=DupFind') @($entry | ForEach-Object { $e = $_; $e.LatestResult.Keys | ForEach-Object { '{0}|{1}={2}' -f $e.Id, $_, $e.LatestResult[$_] } })
     Assert-Equal @('SearchResult', 'BackupDir', 'OutXlsx') @(Get-GuiFields $entry[0] | ForEach-Object { $_.Name }) 'ほかの欄は出さない'
     Assert-Equal '検索' @($catalog.Tools | Where-Object Id -eq $entry[0].LatestResult['SearchResult'])[0].OutputName
     Assert-True (@(Get-GuiFields (Get-TestEntry 'Replace') | ForEach-Object { $_.Name }) -notcontains 'SearchResult')
@@ -382,6 +382,37 @@ Test-Case 'Start-ExcelTools: 画面で検索すると、「検索の結果から
         Invoke-GuiRun
         Wait-GuiRun -TimeoutSeconds 120
         Assert-Equal @('一覧!A1=項目', '一覧!A2=得意先名', '一覧!A3=請求先名') (Get-Texts $file)
+    }
+    finally { $form.Dispose() }
+}
+
+Test-Case 'Start-ExcelTools: 画面で重複した ID を見つけると、「選んだとおりに ID を振り直す」にその結果が最初から入り、選んだとおりに書き換える' -WindowsOnly {
+    $s1 = New-DuplicateSample
+    $form = New-GuiWindow -SettingsPath (Join-Path $s1.Dir '画面の設定.json') -Tool 'DupFind' -Quiet
+    try {
+        $s = Get-GuiState
+        Assert-True (-not $s.WhatIfShown) '1 回目は何も書き換えない'
+        Set-GuiValue 'Path' @($s1.List); Set-GuiValue 'DesignPath' @($s1.Design); Set-GuiValue 'OutXlsx' $s1.Plan
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Equal '終わりました' $s.Status.Text
+        Assert-Match $s.Log.Text '次は、できた Excel の「使っている所」のシートの空欄を ▼ から選んで保存し、閉じてから「選んだとおりに ID を振り直す」を選んでください。\s+終わりました' '表の後にもう一度出す'
+        Select-GuiTool 'DupApply'
+        Assert-Equal $s1.Plan ([string](Get-GuiValues)['Plan']) '最初から入っている 1 回目の結果'
+        Assert-True $s.WhatIf.Checked '最初は「試しに実行」'
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.Log.Text 'ID を振り直す予定です（まだ書き換えていません）: 一覧 2 行'
+        Assert-Equal 'E001' (Read-XlsxSheet $s1.List).Rows[4]['B']
+        Set-GuiValue 'UseHint' $true
+        $s.WhatIf.Checked = $false
+        $s.QuietAnswer = $true
+        Set-GuiValue 'BackupDir' (Join-Path $s1.Dir '控え')
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Equal 'E010' (Read-XlsxSheet $s1.List).Rows[4]['B']
+        Assert-True ((Get-Texts $s1.Screen) -contains 'チェック!B4=日付形式（E002）、受注日以降（E011）') '手がかりのとおり'
+        Assert-Match $s.Log.Text '確かめてほしいこと 1 件[\s\S]+どの ID のことか選んでいない所があります'
     }
     finally { $form.Dispose() }
 }

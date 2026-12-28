@@ -1412,7 +1412,7 @@ function Export-Workbook {
     #       Values の数値（int / long / double）は数値のセルとして、日付（datetime）は日付のセル（yyyy/mm/dd）として書く
     #       Values に @{ Runs = @(@{ Text; Style }) } を渡すと、部分ごとに書式を付けた文字列にする（Style: Deleted / Inserted / なし）
     #       Columns に Choices（文字の並び）を渡すと、その列に、選んで入れられるリスト（入力規則）を付ける
-    #       Columns の Input = $true は、使う人が書き込む列。空のセルに色を付ける
+    #       Columns の Input = $true は、使う人が書き込む列。セルに色を付ける。行に Choices = @{ 列（0 始まり） = "'シート'!$H$2:$H$4" } を渡すと、その範囲から選ぶリストを付ける
     #       Link は Values の Column 番目（0 始まり）のセルに付ける外部リンク。Path のファイルの Location（'シート'!セル）を開く
     #       Charts: そのシートの表から作るグラフ（ConvertTo-ChartXml）。表の右に縦に並べて置く
     #       Shapes: 図形（四角・文字・矢印。ConvertTo-ShapeAnchorXml）。Grid: @{ ColumnWidth; RowHeight } で、列と行を同じ大きさのます目にし、
@@ -1481,15 +1481,26 @@ function Export-Workbook {
         $colNames = @(for ($i = 1; $i -le $colCount; $i++) { ConvertTo-ColumnName $i })
         $inputs = @(for ($i = 0; $i -lt $colCount; $i++) { [bool]$s.Columns[$i].Input })
         $linkTargets = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)   # リンク先のパス → file:/// 形式
+        $rowChoices = [ordered]@{}   # 選ぶ範囲 → 選ぶリストを付けるセル
         $r = 1; $linkCount = 0
         foreach ($row in $s.Rows) {
             $r++
             [void]$xml.Append('<row r="').Append($r).Append('">')
             $linkColumn = -1
             if ($row.Link) { $linkColumn = $row.Link.Column }
+            if ($row.Choices) {
+                foreach ($i in $row.Choices.Keys) {
+                    if (-not $rowChoices.Contains($row.Choices[$i])) { $rowChoices[$row.Choices[$i]] = New-Object System.Collections.Generic.List[string] }
+                    $rowChoices[$row.Choices[$i]].Add($colNames[$i] + $r)
+                }
+            }
             for ($i = 0; $i -lt $colCount; $i++) {
                 $raw = $row.Values[$i]
-                if ($inputs[$i] -and -not $raw) { [void]$xml.Append('<c r="').Append($colNames[$i]).Append($r).Append('" s="5"/>'); continue }
+                if ($inputs[$i]) {
+                    if (-not $raw) { [void]$xml.Append('<c r="').Append($colNames[$i]).Append($r).Append('" s="5"/>') }
+                    else { [void]$xml.Append('<c r="').Append($colNames[$i]).Append($r).Append('" s="5" t="inlineStr">').Append((ConvertTo-InlineStringXml ([string]$raw))).Append('</c>') }
+                    continue
+                }
                 if ($null -eq $raw) { continue }
                 if ($raw -is [string]) {
                     if ($raw.Length -eq 0) { continue }
@@ -1556,6 +1567,9 @@ function Export-Workbook {
         $choices = @(for ($i = 0; $i -lt $colCount; $i++) {
                 if (-not $s.Columns[$i].Choices -or $rowCount -lt 2) { continue }
                 '<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="{0}2:{0}{1}"><formula1>"{2}"</formula1></dataValidation>' -f $colNames[$i], $rowCount, (ConvertTo-XmlText ($s.Columns[$i].Choices -join ','))
+            })
+        $choices += @(foreach ($range in $rowChoices.Keys) {
+                '<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="{0}"><formula1>{1}</formula1></dataValidation>' -f ($rowChoices[$range] -join ' '), (ConvertTo-XmlText $range)
             })
         if ($choices.Count -gt 0) { [void]$xml.Append(('<dataValidations count="{0}">{1}</dataValidations>' -f $choices.Count, ($choices -join ''))) }
         if ($linkCount -gt 0) { [void]$xml.Append('<hyperlinks>').Append($links.ToString()).Append('</hyperlinks>') }

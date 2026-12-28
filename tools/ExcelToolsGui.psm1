@@ -39,7 +39,7 @@ function Get-GuiCatalog {
             Output = $output; OutputName = [string](& $get 'OutputName' $t.Label); Open = $open
             WhatIf = [bool](& $get 'WhatIf' $false); Confirm = [string](& $get 'Confirm' ''); ConfirmWhen = [string](& $get 'ConfirmWhen' '')
             ConfirmArguments = (& $get 'ConfirmArguments' @{}); Console = [bool](& $get 'Console' $false); NoticeSheet = [bool](& $get 'NoticeSheet' $true)
-            Once = @(& $get 'Once' @()); BackupName = [string](& $get 'BackupName' '書き換える前'); LatestBackup = [string](& $get 'LatestBackup' ''); LatestResult = (& $get 'LatestResult' @{})
+            Once = @(& $get 'Once' @()); BackupName = [string](& $get 'BackupName' '書き換える前'); LatestBackup = [string](& $get 'LatestBackup' ''); LatestResult = (& $get 'LatestResult' @{}); NextHint = [string](& $get 'NextHint' '')
             ImagePath = (Get-GuiImagePath ([string](& $get 'Image' '')))
         }
     }
@@ -1938,7 +1938,7 @@ function Update-GuiRun {
         $next = @($s.Catalog.Tools | Where-Object { @($_.LatestResult.Values) -contains $s.Entry.Id })[0]
         if ($next -and $r.Summary -and $r.Summary.Count -gt 0 -and $s.ResultPath -and [System.IO.Path]::GetExtension($s.ResultPath) -eq '.xlsx') {
             $s.LastResults[$s.Entry.Id] = $s.ResultPath
-            Write-GuiLog ('見つかった文を書き換えるときは、この結果の「置換後」に書いて保存し、「{0}」を選んでください。' -f $next.Label) 'Gray'
+            if ($next.NextHint) { Write-GuiLog ($next.NextHint -f $next.Label) 'Gray' }
         }
         $s.LastRun.State = '終わりました（{0:N1} 秒）' -f $r.Seconds
         $s.Status.Text = '終わりました'

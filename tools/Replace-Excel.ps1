@@ -1233,7 +1233,7 @@ $fieldLabels = '&\[(?:ページ番号|総ページ数|日付|時刻|パス|フ�
 $script:WrittenWhy = @{
     Header    = 'テーブルの見出しのセルは、列の名前と合わせる必要があります。Excel で直してください'
     Formula   = '数式の結果を表示しているセルです。元のセルを置き換えていれば、ファイルを開いたときに新しい文になります'
-    Number    = '数・日付・TRUE などのセルです。文字ではないので、Excel で直してください'
+    Number    = '数・日付・TRUE などのセルです。数を別の数に変えるほかは、Excel で直してください'
     Name      = '名前の定義は、Excel の「数式」タブの「名前の管理」で直してください'
     Text      = '数式は、" " で囲んだ文字だけを変えられます。ほかのところは Excel で直してください'
     Equal     = '数式の行には、「=」で始まる文を書いてください（Excel で数式を文字として入れるには、先頭に '' を付けます）'
@@ -1441,6 +1441,21 @@ function Set-WrittenRule {
 function Set-WrittenReason {
     param($Row, [string] $Reason)
     if ($Row -and -not $Row.Reason) { $Row.Reason = $Reason }
+}
+
+function Test-NumberText {
+    #     数のセルにそのまま書ける、ふつうの書き方の数か（007・1,234・1E+20 などは、書いたとおりに残らないので除く）
+    param([string] $Text)
+    return $Text.Trim() -match '^-?(?:0|[1-9]\d*)(?:\.\d+)?$' -and ($Text -replace '\D', '').Length -le 15
+}
+
+function Test-WrittenNumber {
+    #     一覧に、数を別の数に変える行があるか（そのシートの行だけを見る）
+    param([string] $FilePath, [string] $Sheet)
+    foreach ($r in $script:Written[$FilePath]) {
+        if ($r.Kind -eq '値' -and $null -ne $r.New -and -not $r.Reason -and $r.Location.StartsWith($Sheet + '!') -and (Test-NumberText $r.Old) -and (Test-NumberText $r.New)) { return $true }
+    }
+    return $false
 }
 
 function Complete-WrittenRow {
@@ -3218,7 +3233,9 @@ function Get-ReplacePlan {
             $sh.Text = $null   # もう使わない
             if (($wantValue -or $wantFormula) -and $null -eq $script:Written) { $sh.Left = Find-LeftText $raw $sheets.Name }
             if ($numberCells.ContainsKey($sh.Name)) { $leftNumbers += @(Get-LeftPlace $sh.Name @(Select-NumberCell $raw $numberCells[$sh.Name])) }
-            $needCells = $repoint.ContainsKey($sh.Part) -or ($wantValue -and $raw.Contains('inlineStr')) -or ($wantFormula -and $raw -match '<(\w+:)?f[ >]')
+            # 書いた文が数なら、数のセルも変えられる（番号の振り直しなど）
+            $wantNumber = $null -ne $script:Written -and $wantValue -and (Test-WrittenNumber $FilePath $sh.Name)
+            $needCells = $wantNumber -or $repoint.ContainsKey($sh.Part) -or ($wantValue -and $raw.Contains('inlineStr')) -or ($wantFormula -and $raw -match '<(\w+:)?f[ >]')
             $needSheet = $needCells -or
                 ($wantHeaderFooter -and $raw -match '<(\w+:)?(odd|even|first)(Header|Footer)>') -or (($wantValidation -or $wantFormula) -and $raw -match '<(\w+:)?dataValidation[ >]')
             if ($needSheet) {
@@ -3241,6 +3258,17 @@ function Get-ReplacePlan {
                         $v = $c.SelectSingleNode("*[local-name()='v']")
                         $v.InnerText = [string]$map[$ref]
                         $edited = $true
+                    }
+                    if ($wantNumber -and @('', 'n') -contains $c.GetAttribute('t') -and -not $c.SelectSingleNode("*[local-name()='f']")) {
+                        $v = $c.SelectSingleNode("*[local-name()='v']")
+                        $place = @{ Sheet = $sh.Name; Cell = $ref }
+                        $row = $null
+                        if ($v -and (Test-NumberText $v.InnerText)) { $row = Find-WrittenRow $place '値' $v.InnerText }
+                        if ($row -and (Test-NumberText $row.New)) {
+                            $v.InnerText = $row.New.Trim()
+                            $items.Add((Complete-WrittenRow $row $place '値'))
+                            $edited = $true; $valueChanged = $true
+                        }
                     }
                     if ($wantValue -and $c.GetAttribute('t') -eq 'inlineStr') {
                         $is = $c.SelectSingleNode("*[local-name()='is']")

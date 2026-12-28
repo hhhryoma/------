@@ -31,6 +31,7 @@
 #       BackupName   書き換える前のファイルを自動で残すフォルダの名前の先頭（省略時は「書き換える前」）
 #       LatestBackup いちばん新しい「書き換える前_日時」のフォルダを、最初から入れておく引数（元に戻す処理）
 #       LatestResult ほかの処理のいちばん新しい結果の Excel を、最初から入れておく引数（引数の名前 = その処理の Id）
+#       NextHint     LatestResult の処理を実行した後に出す、次にすることの案内（{0} はこの処理の名前）
 #       Keywords     探すときの言葉
 #
 #     いくつもの処理にある同じ意味の欄は、Common に 1 回だけ書く（書き方は Details と同じ）。処理の Labels・Notes・Details に書いたものがあれば、そちらを使う
@@ -131,10 +132,42 @@
                 BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'; OutXlsx = ''
             }
             Required = @('SearchResult'); Once = @('SearchResult'); LatestResult = @{ SearchResult = 'Search' }
+            NextHint = '見つかった文を書き換えるときは、この結果の「置換後」に書いて保存し、「{0}」を選んでください。'
             Hide = @('Force', 'Pattern', 'Replacement', 'ListPath', 'Path', 'SimpleMatch', 'CaseSensitive', 'Target', 'IncludeWord', 'IncludeName', 'IncludeFileName', 'NoRecurse', 'SkipHiddenSheets', 'SheetNamePattern', 'SheetNameExclude', 'Selection')
             Output = @('OutXlsx'); OutputName = '置換'
             WhatIf = $true; Confirm = '検索の結果に書いたとおりに、ファイルを書き換えます。よろしいですか？'; ConfirmArguments = @{ Force = $true }
             Keywords = '置換 書き換え 直す 一覧 リスト 場所ごと 1 つずつ 別々 個別 選んで 一部だけ 検索結果'
+        }
+        @{
+            Id = 'DupFind'; Label = '重複した ID を見つける'; Group = '設計書を作る・直す'; Tool = 'Update-DuplicateId.ps1'; Set = 'Find'
+            Summary = '同じ ID を 2 回付けた行を見つけ、新しい番号の案と、その ID を使っている所を Excel に出します。ここでは、設計書は変わりません。'
+            Image = 'update-duplicateid.png'
+            Main = @('Path', 'DesignPath', 'Header', 'OutXlsx')
+            Labels = @{ Path = 'ID の一覧'; DesignPath = 'この ID を使っている設計書'; Header = 'ID の列の見出し'; OutXlsx = '結果の保存先' }
+            Notes = @{
+                Path = 'メッセージ一覧・画面一覧など、ID を付けた一覧のファイルを入れます。'
+                DesignPath = '設計書のフォルダを入れます。Excel と Word の中の、その ID を使っている所を探します。'
+                Header = 'ふだんは空欄のままにします。ID の列がいくつもあるときに、振り直す列の見出しを入れます（例: メッセージID）。'; OutXlsx = ''
+            }
+            Required = @('Path'); Output = @('OutXlsx'); OutputName = '重複ID'
+            Keywords = '重複 ダブり かぶり 採番 番号 振り直し 振り直す 付け直し 連番 メッセージID 画面ID 項目ID'
+        }
+        @{
+            Id = 'DupApply'; Label = '選んだとおりに ID を振り直す'; Group = '設計書を作る・直す'; Tool = 'Update-DuplicateId.ps1'; Set = 'Apply'
+            Summary = '「重複した ID を見つける」の結果で選んだとおりに、ID の一覧と、使っている設計書を書き換えます。最初は「試しに実行」で確かめてください。'
+            Image = 'update-duplicateid.png'
+            Main = @('Plan', 'UseHint', 'BackupDir', 'OutXlsx')
+            Labels = @{ Plan = '選び終えた「重複 ID」の Excel'; UseHint = '空欄の所は、手がかりのとおりにする'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '書き換えた箇所の一覧の保存先' }
+            Notes = @{
+                Plan = '先に「重複した ID を見つける」を実行し、できた Excel の「どの ID のことか」を ▼ から選びます。保存して閉じてください。最後の結果が、最初から入っています。'
+                UseHint = '先に、Excel の「手がかり」の列が合っているかを確かめてください。違う所は ▼ から選ぶと、そちらになります。'
+                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'; OutXlsx = ''
+            }
+            Required = @('Plan'); Once = @('Plan', 'UseHint'); LatestResult = @{ Plan = 'DupFind' }
+            NextHint = '次は、できた Excel の「使っている所」のシートの空欄を ▼ から選んで保存し、閉じてから「{0}」を選んでください。'
+            Hide = @('Force'); Output = @('OutXlsx'); OutputName = 'ID の振り直し'
+            WhatIf = $true; Confirm = '選んだとおりに ID を振り直し、ファイルを書き換えます。よろしいですか？'; ConfirmArguments = @{ Force = $true }
+            Keywords = '重複 採番 番号 振り直し 付け直し 書き換え 直す メッセージID 画面ID 項目ID'
         }
         @{
             Id = 'Restore'; Label = '書き換えたファイルを元に戻す'; Group = '設計書を作る・直す'; Tool = 'Restore-ExcelBackup.ps1'
