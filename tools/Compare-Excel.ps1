@@ -121,7 +121,7 @@ function Read-Book {
 
     # 図形・画像の位置と画像の中身（.xlsx / .xlsm）。読めないブック（.xls など）は、図形の名前と文字だけを比べる
     $drawings = $null
-    try { $drawings = Read-BookDrawings $FilePath }
+    try { $drawings = Read-BookDrawings $FilePath -Figures }
     catch { Write-Verbose ("{0}: 図形・画像を読めませんでした（図形の文字だけを比べます）: {1}" -f [System.IO.Path]::GetFileName($FilePath), $_.Exception.Message) }
     if ($drawings) {
         foreach ($name in $book.Keys) {
@@ -148,7 +148,7 @@ function New-SheetData {
 
 function Read-WordBook {
     #     Word（.docx / .docm）の本文を、段落と表の行を文書の順に並べた 1 つのシート「本文」として読む（読み方は ExcelTools.psm1 の Get-WordBlocks）。
-    #     段落は A 列、表の行はセルを A 列から並べる（セルの中の段落は改行でつなぐ）。テキストボックスは、それのある段落・表の行のすぐ下の行。
+    #     段落は A 列、表の行はセルを A 列から並べる（セルの中の段落は改行でつなぐ）。テキストボックスと、グラフ・SmartArt の文字は、それのある段落・表の行のすぐ下の行。
     #     空の段落は読まない。行の対応付け・文字単位の差分は Excel と同じ方法を使える。
     #     ヘッダー・フッター・脚注・文末脚注は、あればそれぞれ 1 つのシートにする。コメントとリンク先は、付いている段落・表の行に付ける
     param([string] $FilePath)
@@ -157,14 +157,14 @@ function Read-WordBook {
         $parts = Get-WordParts $pkg
         $comments = @(Read-WordComments $pkg)
         $rels = Get-PartRelationships -Package $pkg -PartName 'word/document.xml'
-        $targets = @{}
-        foreach ($p in $parts) { $targets[$p.Part] = Read-LinkTargets $pkg $p.Part }
+        $targets = @{}; $figures = @{}
+        foreach ($p in $parts) { $targets[$p.Part] = Read-LinkTargets $pkg $p.Part; $figures[$p.Part] = Read-WordFigures $pkg $p }
     }
     finally { $pkg.Zip.Dispose() }
 
     $book = [ordered]@{}
     $book['本文'] = New-SheetData
-    $rowOf = Add-WordRows $book['本文'] $parts[0].Doc $targets[$parts[0].Part]
+    $rowOf = Add-WordRows $book['本文'] $parts[0].Doc $targets[$parts[0].Part] $figures[$parts[0].Part]
     if ($comments.Count -gt 0) {
         $texts = @{}
         foreach ($c in $comments) { $texts[$c.Id] = $c.Text }
@@ -189,22 +189,37 @@ function Read-WordBook {
     }
     foreach ($name in @('ヘッダー', 'フッター')) {
         $sheet = New-SheetData
-        foreach ($p in $used) { if ($p.Name -eq $name) { Hide-WordPageNumber $p.Doc; [void](Add-WordRows $sheet $p.Doc $targets[$p.Part] -Unique) } }
+        foreach ($p in $used) { if ($p.Name -eq $name) { Hide-WordPageNumber $p.Doc; [void](Add-WordRows $sheet $p.Doc $targets[$p.Part] $figures[$p.Part] -Unique) } }
         if ($sheet.Rows.Count -gt 0) { $book[$name] = $sheet }
     }
     foreach ($p in $parts) {
         if ($p.Name -ne '脚注' -and $p.Name -ne '文末脚注') { continue }
         $sheet = New-SheetData
-        [void](Add-WordRows $sheet $p.Doc $targets[$p.Part])
+        [void](Add-WordRows $sheet $p.Doc $targets[$p.Part] $figures[$p.Part])
         if ($sheet.Rows.Count -gt 0) { $book[$p.Name] = $sheet }
     }
     return $book
 }
 
+function Read-WordFigures {
+    #     文書の 1 つのパーツのグラフと SmartArt の要素 → 比べる文字（「（SmartArt）受付↵審査」のように、何の文字かを頭に付ける）。
+    #     グラフは題名・軸の名前・系列名・項目名と数値（元の表は文書の中に隠れていて、ほかでは比べられない）。図の番号は、図を足しただけで後ろの図が違うことにならないよう、付けない
+    param($Package, $Part)
+    $figures = @{}
+    $rels = $null
+    foreach ($g in (Get-WordGraphics $Part.Doc)) {
+        if ($null -eq $rels) { $rels = Get-PartRelationships -Package $Package -PartName $Part.Part }
+        $texts = Get-GraphicFrameTexts -Package $Package -Frame $g.Node -DrawingRels $rels -Shown -Values
+        if ($texts.Count -gt 0) { $figures[$g.Node] = '（{0}）{1}' -f ($g.Name -replace ' \d+$', ''), ($texts -join "`n") }
+    }
+    return $figures
+}
+
 function Add-WordRows {
-    #     文書の 1 つのパーツの段落・表の行・テキストボックスを、シートの行に足す。返り値: 段落・表の行の要素 → 行番号。
+    #     文書の 1 つのパーツの段落・表の行・テキストボックス・グラフと SmartArt（Figures。Read-WordFigures）を、シートの行に足す。
+    #     返り値: 段落・表の行の要素 → 行番号。
     #     Unique: 同じ内容の行は 1 回だけ（ヘッダーは、同じものをセクションや先頭ページごとに持つことがある）
-    param($Sheet, $Doc, [hashtable] $Targets, [switch] $Unique)
+    param($Sheet, $Doc, [hashtable] $Targets, [hashtable] $Figures, [switch] $Unique)
     $nsm = New-WordNamespaceManager $Doc
     $rowOf = @{}
     $seen = New-Object 'System.Collections.Generic.HashSet[string]'
@@ -226,6 +241,7 @@ function Add-WordRows {
         $rowOf[$b.Node] = [math]::Max(1, $Sheet.Rows.Count)
         # テキストボックス（互換用の写しは除く）
         foreach ($box in $b.Node.SelectNodes('.//w:txbxContent[not(ancestor::mc:Fallback)]', $nsm)) { & $addRow @(, (Get-WordTextBoxText $box $nsm)) }
+        if ($Figures.Count -gt 0) { foreach ($n in $b.Node.SelectNodes(".//*[local-name()='graphicData']/..")) { if ($Figures.ContainsKey($n)) { & $addRow @(, $Figures[$n]) } } }
         # 透かしなどのワードアート
         if ($Unique) { foreach ($t in $b.Node.SelectNodes(".//*[local-name()='textpath'][@string]")) { & $addRow @(, $t.GetAttribute('string')) } }
     }
@@ -2519,6 +2535,7 @@ function Compare-SheetDrawing {
         if (& $inside $n $addedGroups) { continue }
         $text = $n.Text
         if ($n.Kind -eq 'grpSp') { $text = & $groupText $n $NewItems }
+        elseif ($n.Kind -eq 'graphicFrame' -and $text) { $text = '（{0}）{1}' -f $n.Name, $text }
         elseif (-not $text) { $text = '（{0}）' -f (Get-DrawingLabel $n) }
         Add-Diff $Sheet $n.Cell $null '図形' '追加' $null $text -Shape (& $shapeOf $null $n)
     }
@@ -2526,6 +2543,7 @@ function Compare-SheetDrawing {
         if (& $inside $o $removedGroups) { continue }
         $text = $o.Text
         if ($o.Kind -eq 'grpSp') { $text = & $groupText $o $OldItems }
+        elseif ($o.Kind -eq 'graphicFrame' -and $text) { $text = '（{0}）{1}' -f $o.Name, $text }
         elseif (-not $text) { $text = '（{0}）' -f (Get-DrawingLabel $o) }
         Add-Diff $Sheet $null $o.Cell '図形' '削除' $text $null -Shape (& $shapeOf $o $null)
     }
@@ -3769,7 +3787,7 @@ function Read-SheetShapes {
     #     画像は中身の要約（Img）とパーツ名（Media）、グループは中の図形・画像（Children: Name・Kind・Text・Img・Media・Box（グループの中での位置の割合））も
     param($Package, [string] $SheetPart, [hashtable] $Images = @{})
     $shapes = New-Object System.Collections.Generic.List[object]
-    $items = Read-SheetDrawingItems $Package $SheetPart $Images
+    $items = Read-SheetDrawingItems $Package $SheetPart $Images -Figures
     foreach ($it in $items) {
         if ($it.Group -or $it.Kind -eq 'cxnSp') { continue }
         $shape = [ordered]@{ Name = $it.Name; Kind = $it.Kind; Text = $it.Text }
@@ -5203,6 +5221,7 @@ if ($OutHistory) {
 #     値・数式・コメント・図形・画像・シートの追加削除を比べます。
 #     図形・画像（.xlsx / .xlsm）は、文字の変更と追加・削除に加えて、位置・大きさの変化（行・列の挿入でセルと一緒に動いただけのものは除く）と、
 #     画像の中身の変化（画面のスクリーンショットの貼り替えなど）も出します。画像は中身（データ）で比べるので、同じ画面を撮り直しただけでも「変更」になります。
+#     グラフ・SmartArt は図形として、中の文字も比べます（グラフの値と項目名は、元の表のセルの差分に出ます）。
 #     行や列を挿入・削除した場合でも、それより下（右）のセルがすべて「変更」にならないよう、
 #     同じ内容の行・列どうしを対応付けてから比べます（-NoRowAlign で無効にできます）。対応の付かない行は、似ている行どうしを、順序を保って
 #     似ている度合いの合計が最大になるよう組にします（行を削除して No を振り直した表でも、すぐ下の似た行と取り違えません）。
@@ -5218,7 +5237,8 @@ if ($OutHistory) {
 #     入力規則・条件付き書式・ヘッダーとフッター・リンク先・セルの結合・シートの順番・シートや行と列の表示/非表示・フィルター・シートの保護・印刷範囲・名前の定義の変更も出します
 #     （.xlsx / .xlsm。-Ignore 設定 で外せます）。
 #     Word（.docx / .docm）は、本文の段落と表の行を文書の順に 1 つのシート「本文」の行として読み、同じ方法で比べます。
-#     ヘッダー・フッター・脚注は別のシートとして比べ、コメントとリンク先の変更も出します（書式・図は比べません）。
+#     ヘッダー・フッター・脚注は別のシートとして比べ、コメントとリンク先の変更も出します。
+#     テキストボックス・グラフ・SmartArt の文字とグラフの数値も比べます（書式・画像は比べません）。
 #
 #     フォルダどうしを指定すると、同じ相対パスのファイルを比べ、片方にしかないファイルは追加・削除として出力します。
 #     片方にしかないファイルどうしで中身がよく似ていれば、名前か場所が変わった同じファイルとみなして中身を比べ、「名前変更」「移動」も出力します。

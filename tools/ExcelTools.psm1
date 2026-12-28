@@ -397,7 +397,7 @@ function Get-DrawingXfrm {
 function Add-DrawingItem {
     #     図形を 1 つ一覧に足す（グループなら中のものも）。Top はいちばん外のグループ（Name と、グループの座標での X Y W H。
     #     シートに直接置いたものは $null）、Transform はグループの中の図形の座標を、いちばん外のグループの座標にする倍率と移動（SX TX SY TY）
-    param($Items, [System.Xml.XmlElement] $Node, $Anchor, [string] $Cell, [string] $ParentPath, $Top, $Transform, $Package, $Rels, [hashtable] $Images)
+    param($Items, [System.Xml.XmlElement] $Node, $Anchor, [string] $Cell, [string] $ParentPath, $Top, $Transform, $Package, $Rels, [hashtable] $Images, [switch] $Figures)
     $nv = $Node.SelectSingleNode("*[starts-with(local-name(), 'nv')]/*[local-name()='cNvPr']")
     $name = ''; $hidden = $false; $descr = ''
     if ($nv) { $name = $nv.GetAttribute('name'); $hidden = @('1', 'true') -contains $nv.GetAttribute('hidden'); $descr = $nv.GetAttribute('descr') }
@@ -406,6 +406,7 @@ function Add-DrawingItem {
         # 段落と、段落の中の改行（<a:br>。Shift+Enter の改行）を改行にしてつなぐ（Search-Excel と同じ）
         $text = (@($Node.SelectNodes("*[local-name()='txBody']/*[local-name()='p']") | ForEach-Object { -join @($_.SelectNodes(".//*[local-name()='t' or local-name()='br']") | ForEach-Object { if ($_.LocalName -eq 'br') { "`n" } else { $_.InnerText } }) }) -join "`n").TrimEnd("`n")
     }
+    elseif ($Figures -and $Node.LocalName -eq 'graphicFrame') { $text = (Get-GraphicFrameTexts -Package $Package -Frame $Node -DrawingRels $Rels) -join "`n" }
     $path = $name
     if ($ParentPath) { $path = $ParentPath + '/' + $name }
     $item = [pscustomobject]@{
@@ -483,7 +484,7 @@ function Add-DrawingItem {
         # 互換用の書き方（mc:AlternateContent）は、Choice の中の図形を使う
         if ($child.LocalName -eq 'AlternateContent') { $child = $child.SelectSingleNode("*[local-name()='Choice']/*[local-name()='sp' or local-name()='pic' or local-name()='grpSp' or local-name()='graphicFrame' or local-name()='cxnSp']") }
         if (-not $child -or @('sp', 'pic', 'grpSp', 'graphicFrame', 'cxnSp') -notcontains $child.LocalName) { continue }
-        Add-DrawingItem -Items $Items -Node $child -Anchor $Anchor -Cell $Cell -ParentPath $path -Top $top2 -Transform $t -Package $Package -Rels $Rels -Images $Images
+        Add-DrawingItem -Items $Items -Node $child -Anchor $Anchor -Cell $Cell -ParentPath $path -Top $top2 -Transform $t -Package $Package -Rels $Rels -Images $Images -Figures:$Figures
     }
 }
 
@@ -498,7 +499,8 @@ function Read-SheetDrawingItems {
     #       Crop（画像のトリミング L T R B の割合。無ければ $null）・Look（名前を除いた見た目（位置・書式・文字）の要約）
     #       画像: Hash（中身の要約）・Media（パーツ名）・Width Height（画像の大きさ。わからなければ 0）
     #     Images は画像のパーツ名 → 中身の要約と大きさ（同じブックの中で使い回す）
-    param($Package, [string] $SheetPart, [hashtable] $Images)
+    #     Figures: グラフ・SmartArt の文字も Text に入れる（Get-GraphicFrameTexts。付けないときは空）
+    param($Package, [string] $SheetPart, [hashtable] $Images, [switch] $Figures)
     $items = New-Object System.Collections.Generic.List[object]
     $px = { param($node, $name) $n = $node.SelectSingleNode("*[local-name()='$name']"); if ($n) { [int][math]::Round([double]$n.InnerText / 9525) } else { 0 } }
     $num = { param($node, $name) $n = $node.SelectSingleNode("*[local-name()='$name']"); if ($n) { [int]$n.InnerText } else { 0 } }
@@ -534,7 +536,7 @@ function Read-SheetDrawingItems {
             else { continue }
             $anchor = [pscustomobject]$anchor
             $cell = (ConvertTo-ColumnName $anchor.C1) + $anchor.R1
-            Add-DrawingItem -Items $items -Node $obj -Anchor $anchor -Cell $cell -ParentPath '' -Top $null -Transform $null -Package $Package -Rels $drawingRels -Images $Images
+            Add-DrawingItem -Items $items -Node $obj -Anchor $anchor -Cell $cell -ParentPath '' -Top $null -Transform $null -Package $Package -Rels $drawingRels -Images $Images -Figures:$Figures
         }
     }
     $seen = @{}
@@ -674,8 +676,8 @@ function Set-DrawingBounds {
 
 function Read-BookDrawings {
     #     .xlsx / .xlsm のシート名 → 図形・画像の一覧（Read-SheetDrawingItems。シートの順）。描画パーツの無い形式（.xls など）は $null。
-    #     Bounds を付けると、シートの上の位置と大きさ（Bounds）も求める。読めないブックは例外
-    param([string] $FilePath, [switch] $Bounds)
+    #     Bounds を付けると、シートの上の位置と大きさ（Bounds）も求める。Figures を付けると、グラフ・SmartArt の文字も読む。読めないブックは例外
+    param([string] $FilePath, [switch] $Bounds, [switch] $Figures)
     if (@('.xlsx', '.xlsm', '.xltx', '.xltm') -notcontains [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()) { return $null }
     $result = [ordered]@{}
     $pkg = Open-ZipPackage $FilePath
@@ -684,7 +686,7 @@ function Read-BookDrawings {
         $images = @{}
         $mdw = $null
         foreach ($name in $parts.Sheets.Keys) {
-            $items = Read-SheetDrawingItems $pkg $parts.Sheets[$name] $images
+            $items = Read-SheetDrawingItems $pkg $parts.Sheets[$name] $images -Figures:$Figures
             if ($Bounds -and $items.Count -gt 0) {
                 if ($null -eq $mdw) { $mdw = Get-MaxDigitWidth $pkg (@((Get-PartRelationships -Package $pkg -PartName $parts.WorkbookPart) | Where-Object { $_.Kind -eq 'styles' } | ForEach-Object { $_.Target })[0]) }
                 $doc = Read-PartXml -Package $pkg -PartName $parts.Sheets[$name]
@@ -4960,7 +4962,8 @@ function Get-GraphicFrameTexts {
     #                 セルを参照しない系列名、グラフの中に置いたテキストボックス・図形（userShapes）。新しい種類のグラフ（chartEx）も同じ
     #       SmartArt  図形（ノード）ごとの文字
     #     Shown: グラフに表示している系列名・項目名も返す（Word のグラフ。元の表は文書の中に隠れていて、ほかでは見つからない）
-    param($Package, $Frame, $DrawingRels, [switch] $Shown)
+    #     Values: グラフの数値も、系列ごとに「120 / 150」のように返す（Word の差分）
+    param($Package, $Frame, $DrawingRels, [switch] $Shown, [switch] $Values)
 
     $texts = New-Object System.Collections.Generic.List[string]
     $data = $Frame.SelectSingleNode(".//*[local-name()='graphicData']")
@@ -4980,6 +4983,18 @@ function Get-GraphicFrameTexts {
         if ($Shown) { $xpath += " | //*[local-name()='strCache' or local-name()='multiLvlStrCache']//*[local-name()='v'] | //*[local-name()='txData'][*[local-name()='f']]/*[local-name()='v'] | //*[local-name()='strDim']//*[local-name()='pt']" }
         foreach ($n in $doc.SelectNodes($xpath)) {
             if ($n.LocalName -eq 'rich') { & $add (Get-TextBodyText $n) } else { & $add $n.InnerText }
+        }
+        if ($Values) {
+            foreach ($c in $doc.SelectNodes("//*[local-name()='ser']//*[local-name()='numCache' or local-name()='numLit'] | //*[local-name()='numDim']")) {
+                $numbers = foreach ($pt in $c.SelectNodes(".//*[local-name()='pt']")) {
+                    # 0.1 が 0.10000000000000001 と保存されていることがあるので、表示の桁にそろえる
+                    $v = 0.0
+                    if ([double]::TryParse($pt.InnerText, [System.Globalization.NumberStyles]::Float, $invariant, [ref]$v)) { $v.ToString('G15', $invariant) } else { $pt.InnerText }
+                }
+                $line = @($numbers) -join ' / '
+                # 横軸の値（日付など）は系列ごとに同じものがあるので、1 回だけ返す
+                if ($c.SelectSingleNode("ancestor::*[local-name()='cat' or local-name()='xVal']")) { & $add $line } elseif ($line) { $texts.Add($line) }
+            }
         }
         foreach ($u in @((Get-PartRelationships -Package $Package -PartName $rel.Target) | Where-Object { $_.Kind -eq 'chartUserShapes' })) {
             $userDoc = Read-PartXml -Package $Package -PartName $u.Target -KeepSpace
