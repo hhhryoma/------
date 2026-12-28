@@ -140,7 +140,7 @@ Test-Case 'Replace-Excel -SearchResult: 置き換えられない行は、理由�
     New-SheetsBook (Join-Path $dir '消える.xlsx') ([ordered]@{ 'S' = @(@('a'), @('受注')) })
     $list = New-WrittenList $dir
     Set-WrittenText $list @{
-        '一覧!A9|値' = '99999'; '一覧!B9|値' = '販売番号の件'; '一覧!B9|数式' = '=A3&"の件"'; '一覧!C9|値' = 'はい'
+        '一覧!A9|値' = '未定'; '一覧!B9|値' = '販売番号の件'; '一覧!B9|数式' = '=A3&"の件"'; '一覧!C9|値' = 'はい'
         '一覧!A2|値' = '販売番号'; '一覧!A3|値' = '販売日'; '一覧!A4|値' = '仕入'; 'S!A2|値' = '販売'
         # 日付・％ と読まれた数、数式のエラー、数
         '一覧!B2|値' = @{ Xml = 's="4"><v>46000</v>' }; '一覧!B3|値' = @{ Xml = 's="5" t="e"><f>NA()</f><v>#N/A</v>' }; '一覧!B4|値' = @{ Xml = 's="5"><v>20</v>' }
@@ -170,6 +170,28 @@ Test-Case 'Replace-Excel -SearchResult: 置き換えられない行は、理由�
     $r = Invoke-Written $list @{ OutXlsx = $out }
     Assert-Equal 13 $r.Rows.Count
     Assert-Equal 14 (Read-XlsxSheet $out).Rows.Count
+}
+
+Test-Case 'Replace-Excel -SearchResult: 数のセルは、ふつうの書き方の数なら、数のまま変える（007・1,234・日付のセル・数式の結果は変えずに知らせる）' {
+    $dir = New-TestDir
+    $file = Join-Path $dir '一覧.xlsx'
+    New-SheetsBook $file ([ordered]@{ '一覧' = @(@('番号', '名前'), @('x', 'y')) })
+    Edit-ZipText $file 'xl/worksheets/sheet1.xml' {
+        param($t)
+        $cells = '<row r="4"><c r="A4"><v>1002</v></c><c r="B4"><v>1002</v></c><c r="C4"><v>1002</v></c><c r="D4" s="4"><v>46000</v></c><c r="E4"><f>A4+0</f><v>1002</v></c><c r="F4" t="n"><v>-1.5</v></c></row>'
+        $t.Replace('</sheetData>', $cells + '</sheetData>')
+    }
+    $list = New-WrittenList $dir
+    $day = @(Get-WrittenRow $list | Where-Object Place -eq '一覧!D4')[0]
+    Assert-Match $day.Text '^2025' '日付は、日付の形で出る'
+    Set-WrittenText $list @{ '一覧!A4|値' = '1005'; '一覧!B4|値' = '007'; '一覧!C4|値' = '1,234'; '一覧!D4|値' = '46001'; '一覧!E4|値' = '1005'; '一覧!F4|値' = '20' }
+    $r = Invoke-Written $list
+    Assert-Equal @('一覧!A4|1002|1005', '一覧!F4|-1.5|20') @($r.Rows | Where-Object Result -eq '置換' | ForEach-Object { '{0}|{1}|{2}' -f $_.Location, $_.Before, $_.After })
+    Assert-Equal @('一覧!B4', '一覧!C4', '一覧!D4', '一覧!E4') @($r.Rows | Where-Object Result -eq 'そのまま' | ForEach-Object { $_.Location } | Sort-Object)
+    Assert-Match (Read-PartText $file 'xl/worksheets/sheet1.xml') '<c r="A4"><v>1005</v></c><c r="B4"><v>1002</v></c><c r="C4"><v>1002</v></c><c r="D4" s="4"><v>46000</v></c><c r="E4"><f>A4\+0</f><v>1002</v></c><c r="F4" t="n"><v>20</v></c>'
+    Assert-WellFormed $file
+    # もう一度実行しても、済んだものとして扱う
+    Assert-Equal 2 @((Invoke-Written $list).Rows | Where-Object Detail -match 'もう置き換えてあります').Count
 }
 
 Test-Case 'Replace-Excel -SearchResult: 図形とコメントは、行を減らしたり増やしたりできる。ほかの行の書式は変えない' {

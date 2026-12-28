@@ -19,6 +19,7 @@
 | [New-DesignDocument.ps1](#new-designdocumentps1) | 画面一覧などの一覧から、雛形の差し込み欄（`{{画面ID}}` など）を埋めた設計書を一括で作る。テーブル定義書のように 1 件 1 シートの設計書には、雛形のシートからシートを足す。設計書の版上げ（表紙の版数・更新日、改訂履歴の行、ファイル名の版数）もする（Excel 不要） |
 | [Search-Excel.ps1](#search-excelps1) | フォルダ配下の Excel を横断して文字列を検索する（Excel 版 grep） |
 | [Replace-Excel.ps1](#replace-excelps1) | 複数の Excel の文字を一括で置換する（Excel 不要。置換する箇所を確認してから書き換える） |
+| [Update-DuplicateId.ps1](#update-duplicateidps1) | メッセージ一覧などで重複した ID を見つけて新しい番号を付け、その ID を使っている設計書（Word も）も一緒に書き換える（Excel 不要。どの ID のことかを Excel で選んでから書き換える） |
 | [Restore-ExcelBackup.ps1](#restore-excelbackupps1) | ツールが書き換えたファイルを、残しておいた「書き換える前のファイル」で元に戻す（あとから直したファイルは戻さずに知らせる） |
 | [Convert-OldFormat.ps1](#convert-oldformatps1) | 古い形式の Excel・Word（.xls・.xlsb・.doc）から、新しい形式（.xlsx・.docx）のファイルをまとめて作る。元のファイルは残し、変えたファイルどうしのリンクも付け替える |
 | [Test-ExcelTerms.ps1](#test-exceltermsps1) | 複数の Excel の表記ゆれ（ユーザ／ユーザー、ＩＤ／ID など）を見つけ、Replace-Excel 用の置換リストを作る |
@@ -77,7 +78,7 @@
 
 ## 設計書を読むツールが読まないもの
 
-設計書のフォルダを読むツール（Test-DesignConsistency・Measure-DesignSize・Export-DesignDiagram・Export-TableDdl・New-TestData・New-TestSpecDraft・New-GlossaryDraft・Invoke-DesignReview・Find-SimilarDefects・Test-CodeTrace・Select-RequirementImpact・New-IntegrationTestDraft）は、次のものを読みません。読まなかったものは、種類ごとに 1 回、警告で知らせます。
+設計書のフォルダを読むツール（Test-DesignConsistency・Measure-DesignSize・Export-DesignDiagram・Export-TableDdl・New-TestData・New-TestSpecDraft・New-GlossaryDraft・Invoke-DesignReview・Find-SimilarDefects・Test-CodeTrace・Select-RequirementImpact・New-IntegrationTestDraft・Update-DuplicateId）は、次のものを読みません。読まなかったものは、種類ごとに 1 回、警告で知らせます。
 
 | 読まないもの | 見分け方 |
 | --- | --- |
@@ -572,7 +573,7 @@ Word は不要です。文書の中の XML を直接読みます。
 - シート名の行に書くと、参照している数式と、一覧にあるほかのファイルからのリンクも直します
 - 数式の行は、`" "` で囲んだ文字だけを変えられます。文を空にすること（文字を消すこと）はできません
 - 対象のファイルは「フルパス」の列で決まります。`-Path`・`-Pattern`・`-Target` などは一緒に指定できません
-- 次の行は置き換えずに、理由を知らせて結果の一覧に「そのまま」と残します: 検索した後に変わった箇所、数や日付のセル、数式の結果を表示しているセル、テーブルの見出し、名前の定義、古い形式（.xls・.doc）のファイル
+- 次の行は置き換えずに、理由を知らせて結果の一覧に「そのまま」と残します: 検索した後に変わった箇所、数や日付のセル（数を別の数に変えるときは置き換えます）、数式の結果を表示しているセル、テーブルの見出し、名前の定義、古い形式（.xls・.doc）のファイル
 - 同じ一覧でもう一度実行しても、二重には置き換えません
 
 ### 置換する箇所を選ぶ（`-Selection`）
@@ -681,10 +682,79 @@ Word は不要です。Search-Excel の `-IncludeWord` で見つかる文字を�
 - 置き換える箇所が 1 つも無かった行と、前か後ろに空白のある文字は、書き間違いに気づけるように知らせます
 - **置換後の文字の一部として一致した箇所は置換しません**。「ユーザ」→「ユーザー」を「ユーザー管理」に当てて「ユーザーー管理」にすることはなく、何度実行しても同じ結果になります（`-Pattern` での置換も同じ）
 
+## Update-DuplicateId.ps1
+
+メッセージ一覧・画面一覧などで**重複した ID を見つけて新しい番号を付け、その ID を使っている設計書も一緒に書き換えます**。Excel は不要です。
+
+```powershell
+# 1 回目: 重複と、使っている所を Excel に書き出す（設計書は変わらない）
+.\Update-DuplicateId.ps1 D:\設計書\メッセージ一覧.xlsx D:\設計書 -OutXlsx D:\重複ID.xlsx
+
+# D:\重複ID.xlsx を開き、「使っている所」のシートの空欄を ▼ から選んで、保存して閉じる
+
+# 2 回目: 選んだとおりに書き換える（最初は -WhatIf で確かめる）
+.\Update-DuplicateId.ps1 -Plan D:\重複ID.xlsx -WhatIf
+.\Update-DuplicateId.ps1 -Plan D:\重複ID.xlsx -BackupDir D:\振り直す前
+```
+
+画面では、「重複した ID を見つける」と「選んだとおりに ID を振り直す」の 2 つに分かれています。
+
+![重複した E001 の 2 行目に新しい番号を付け、画面設計書の E001 も、内容に合うほうだけを直す](gui/images/update-duplicateid.png)
+
+### 1 回目でできる Excel
+
+| シート | 内容 |
+| --- | --- |
+| 新しい番号 | 重複した行。最初の行は ID を変えず、2 つ目からの行に新しい番号の案を入れる。「新しい ID」（黄色）は書き直せる |
+| 使っている所 | 重複した ID が出てくる所。1 つの文に 2 回出てくれば 2 行になる。「どの ID のことか」（黄色）を ▼ から選ぶ。空欄の所は変えない |
+| 使用中の番号 | 一覧と設計書で使っている ID。新しい ID を自分で決めるときに見る |
+
+- **新しい番号**: 同じ形の ID（`E001` なら `E` と 3 桁の数）のうち、いちばん大きい番号の次から付けます。一覧に無くても、設計書に書いてある番号は避けます。`F99` のように桁が足りなければ、空いている番号を使います
+- **自動で選ぶ所**: 同じ行か文に、重複した行の内容（メッセージの文・画面名など）が 1 つだけ書いてある所です。選んだ理由も出します
+- **手がかり**: 「受注日以降（E0004）」のように、近くの言葉から見当の付く所です。自動では選びません。合っていれば、2 回目に `-UseHint`（画面では「空欄の所は、手がかりのとおりにする」）を付けると、まとめて選んだことになります
+- **行の内容まで同じ行**: 二重に登録したのかもしれないので、番号を付けずに知らせます。要らなければ行を消し、別のものなら新しい ID を書いてください
+
+### 2 回目の書き換え
+
+- 新しい ID が、ほかで使っている番号と同じなら、何も書き換えずに止まります
+- 選んでいない所は、いまの ID のまま残し、件数と場所を警告で知らせます。1 つの文に ID がいくつもあるときは、全部を選ぶまでその文は変えません
+- 選び足して、同じ Excel でもう一度実行できます。済んだ所は、そのままです
+- 書き換えには [Replace-Excel.ps1](#replace-excelps1) の `-SearchResult` を使います。書式を残すこと、`-BackupDir` に残したファイルを [Restore-ExcelBackup.ps1](#restore-excelbackupps1) で戻せることは同じです
+
+### ID の列の見分け方
+
+- 見出しが「〜ID」「〜番号」「〜コード」の列です。「遷移先画面ID」のように、ほかの ID を書く列と、改訂履歴のシートは除きます
+- 1 つの表に「画面ID・項目ID」のように並んでいるときは、画面ID を行をまとめる列とみなして、項目ID を調べます
+- 重複のある ID の列がいくつもあるときや、どの列か決められないときは、止まって列の名前を知らせます。`-Header`（画面では「ID の列の見出し」）に、振り直す列を入れてください
+- **項目ID・イベントID など、画面ごとに付ける ID** は、画面（シート。画面ID の列があれば、その画面）ごとに重複を調べます。使っている所も、重複のあるファイルの中だけを探します
+- コード定義のように、1 つの ID を続きの行に分けて書いた表は、重複とみなしません
+
+### 注意
+
+- 数だけの ID（`1001` など）は、ほかの数と見分けられないので、一覧だけを直します。使っている所は Excel や Word で直してください
+- 数式で入れた ID と、ファイルの名前にある ID は変えません。あれば知らせます
+- 古い形式（.xls・.xlsb・.doc）は読みません。先に [Convert-OldFormat.ps1](#convert-oldformatps1) で新しい形式にしてください
+- プログラムの中の ID は探しません。もう実装しているなら、[Test-CodeTrace.ps1](#test-codetraceps1) で、設計書とソースの ID の食い違いを確かめてください
+
+### 主なパラメーター
+
+| パラメーター | 説明 |
+| --- | --- |
+| `-Path` | ID の一覧のファイル（複数・ワイルドカード・フォルダ可） |
+| `-DesignPath` | その ID を使っている設計書のファイルやフォルダ。省略すると、`-Path` のファイルの中だけを探す |
+| `-Header` | 調べる ID の列の見出し。省略すると自動で探す |
+| `-NoRecurse` | サブフォルダを探さない |
+| `-Plan` | 1 回目に作った Excel（選んで、保存して閉じたもの） |
+| `-UseHint` | 空欄の所は、「手がかり」の列のとおりに選んだことにする |
+| `-BackupDir` | 書き換える前のファイルを残すフォルダ |
+| `-OutXlsx` | 結果を保存する Excel。1 回目は 2 回目に使う一覧、2 回目は書き換えた箇所の一覧 |
+| `-Force` | 確認せずに書き換える |
+| `-WhatIf` | 書き換えずに、どこが変わるかを確かめる |
+
 ## Restore-ExcelBackup.ps1
 
 ツールが書き換えたファイルを、**書き換える前の中身に戻します**。間違えて置換したときなどに使います。Excel は不要です。
-戻せるのは、`Replace-Excel.ps1`・`Test-ExcelDeliverable.ps1 -Fix`・`Reset-ExcelView.ps1`・`New-DesignDocument.ps1`（シートを足す・版を上げる）が `-BackupDir` に残したファイルです。画面から書き換えたときは、いつも残っています。
+戻せるのは、`Replace-Excel.ps1`・`Update-DuplicateId.ps1`・`Test-ExcelDeliverable.ps1 -Fix`・`Reset-ExcelView.ps1`・`New-DesignDocument.ps1`（シートを足す・版を上げる）が `-BackupDir` に残したファイルです。画面から書き換えたときは、いつも残っています。
 
 ```powershell
 .\Restore-ExcelBackup.ps1 D:\置換前 -WhatIf                               # 戻さずに、どのファイルが戻るかを確かめる
