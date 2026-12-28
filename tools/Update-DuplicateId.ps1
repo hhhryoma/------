@@ -459,6 +459,12 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
     $duplicates = @($groups | ForEach-Object { $_.Group })
     $isDuplicate = @{}
     foreach ($d in $duplicates) { $isDuplicate[$d.Place] = $true }
+    # 画面ごとに付ける ID の番号は、その画面で使っているものの次から付ける（ほかの画面の番号は、同じでもよい）
+    if ($duplicates[0].Scope) {
+        $scopes = @{}
+        foreach ($d in $duplicates) { $scopes[$d.Scope] = $true }
+        $rows = @($rows | Where-Object { $scopes.ContainsKey($_.Scope) })
+    }
     # 1 つの ID を何行にも分けて書く表（コード定義など）は、重複ではない
     $next = @(foreach ($g in $groups) { for ($i = 1; $i -lt $g.Count; $i++) { $a = $g.Group[$i - 1]; $b = $g.Group[$i]; if ($a.Path -eq $b.Path -and $a.Sheet -eq $b.Sheet -and $b.Row -eq $a.Row + 1) { $b } } })
     if ($next.Count -ge 3 -and $next.Count -eq $duplicates.Count - $groups.Count) { Write-Warning '重複した ID が、どれも続きの行に並んでいます。1 つの ID を何行にも分けて書く表なら、重複ではないので、振り直さないでください' }
@@ -555,8 +561,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
         Set-NewId $d $used $last
         $before = $d
     }
+    $seen = @{}
     foreach ($g in $groups) {
-        $seen = @{}
         foreach ($d in $g.Group) {
             $id = $d.Id
             if ($d.NewId) { $id = $d.NewId }
@@ -574,6 +580,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
     foreach ($d in $duplicates) { $listRow[('{0}|{1}|{2}' -f $d.Path, $d.Sheet, $d.Row)] = $true }
     foreach ($u in $usages) {
         $list = $keys[$u.Key]
+        # 画面ごとに付ける ID なら、ほかのファイルの行のことではない
+        if ($list[0].Scope) { $list = @($list | Where-Object { $_.Path -eq $u.Hit.Path }) }
         $k = & $rowOf $u.Hit
         $inRow = @('値', '数式') -contains $u.Hit.Kind -and $u.Hit.Cell -and $rowTexts.ContainsKey($k)
         # 1 つの文に同じ ID が何回も出てくるときは、所ごとに違うことがあるので、すぐ近くの文だけで決める

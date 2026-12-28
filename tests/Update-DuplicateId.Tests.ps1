@@ -119,6 +119,26 @@ Test-Case 'Update-DuplicateId: 1 回目の Excel で選んだとおりに、一�
     Assert-True ($texts -contains 'チェック!B5=E010, E011')
     Assert-Match (Read-PartText $s.Word 'word/document.xml') 'エラーは E011 とする。'
     Assert-Match (Find-Duplicate $s.List $s.Design).Text '重複した ID はありません'
+    # 残したファイルで、2 回とも元に戻せる
+    $null = & (Join-Path $script:ToolsDir 'Restore-ExcelBackup.ps1') -Path $backup -Force 6>$null 3>$null
+    Assert-Equal @('E001', 'E002', 'E001', 'E003', 'E002', '欠番') @(2..7 | ForEach-Object { (Read-XlsxSheet $s.List).Rows[$_]['B'] })
+}
+
+Test-Case 'Update-DuplicateId: Word の表は、その行に書いてある内容から選ぶ。数式は " " の中だけを見て、数式で入れた ID は変えない' {
+    $dir = New-TestDir
+    $list = Join-Path $dir 'メッセージ一覧.xlsx'; $word = Join-Path $dir '手順書.docx'; $plan = Join-Path $dir '重複.xlsx'
+    New-SheetsBook $list ([ordered]@{ '一覧' = @(@('メッセージID', 'メッセージ'), @('C2', '受注番号を入力してください'), @('C2', '権限がありません')); '計算' = @(@('式', '文'), @('x', '権限がありません')) })
+    Edit-ZipText $list 'xl/worksheets/sheet2.xml' { param($t) $t.Replace('</sheetData>', '<row r="4"><c r="A4" t="str"><f>C2&amp;"C2"</f><v>C2</v></c><c r="B4" t="inlineStr"><is><t>権限がありません</t></is></c></row></sheetData>') }
+    New-ReplaceDocx $word '<w:tbl><w:tr><w:tc>@P{C2}</w:tc><w:tc>@P{権限がありません}</w:tc></w:tr><w:tr><w:tc>@P{C2}</w:tc><w:tc>@P{受注番号を入力してください}</w:tc></w:tr></w:tbl>'
+    $r = Find-Duplicate $list $word $null $plan
+    Assert-Equal @('計算!A4|C3', '本文!表 1 の 1 行目|C3', '本文!表 1 の 2 行目|C2') @($r.Uses | ForEach-Object { '{0}|{1}' -f $_.Location, $_.NewId } | Sort-Object { -[int]($_ -match '計算') }, { $_ })
+    $null = Use-Plan $plan
+    Assert-Match (Read-PartText $list 'xl/worksheets/sheet2.xml') '<f>C2&amp;"C3"</f>' 'セルの番地の C2 は変えない'
+    Assert-Match (Read-PartText $word 'word/document.xml') '>C3<[\s\S]+権限がありません[\s\S]+>C2<[\s\S]+受注番号'
+    Edit-ZipText $list 'xl/worksheets/sheet1.xml' { param($t) [regex]::Replace($t, '<c r="A3"([^>]*) t="inlineStr">.*?</c>', '<c r="A3"$1 t="str"><f>A2</f><v>C2</v></c>') }
+    $r = Find-Duplicate $list
+    Assert-Equal @('', '') @($r.List | ForEach-Object { $_.NewId })
+    Assert-Match $r.List[1].Note '数式で入れた ID'
 }
 
 Test-Case 'Update-DuplicateId: 新しい ID がもう使われている・2 回書いてある・選んだものが無いときは、何も書き換えずに、行を知らせて止まる' {
@@ -163,6 +183,15 @@ Test-Case 'Update-DuplicateId: 項目ID は画面ごとに重複を見る。ど�
     Assert-Equal @('項目!A3|', '項目!A4|IT03') @($r.List | ForEach-Object { '{0}|{1}' -f $_.Location, $_.NewId })
     # 内容が短い（3 文字まで）ときは、ほかの言葉の一部かもしれないので、手がかりにとどめる
     Assert-Equal @('画面1.xlsx|説明!A2||「担当者」とあるので、IT03 かもしれません') @($r.Uses | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.File, $_.Location, $_.NewId, $_.Note }) 'ほかの画面の IT02 は、別のもの'
+    # 別の画面で使っている番号は、避けなくてよい。同じ重複がほかの画面にもあれば、選ぶときの名前を分ける
+    $f = Join-Path $dir '画面3.xlsx'; $plan = Join-Path $dir '重複.xlsx'
+    New-SheetsBook $f ([ordered]@{ '項目' = @(@('項目ID', '項目名'), @('IT02', '得意先'), @('IT09', '倉庫')) })
+    Assert-Equal @('', 'IT03') @((Find-Duplicate $a, $f).List | ForEach-Object { $_.NewId })
+    New-SheetsBook $f ([ordered]@{ '項目' = @(@('項目ID', '項目名'), @('IT02', '得意先'), @('IT02', '担当者')); '説明' = @(@('内容', '備考'), @('IT02 の担当者', '')) })
+    $r = Find-Duplicate $a, $f $null $null $plan
+    Assert-Equal @('', 'IT03', '', 'IT04') @($r.List | ForEach-Object { $_.NewId })
+    Assert-Match (@($r.Uses | Where-Object File -eq '画面3.xlsx')[0].Note) 'IT04 かもしれません' 'そのファイルの行の中から選ぶ'
+    Assert-Equal @('IT02: 得意先', 'IT03: 担当者', 'IT02: 得意先（画面3.xlsx 項目!A2）', 'IT04: 担当者') @(2..5 | ForEach-Object { (Read-XlsxSheet $plan).Rows[$_]['H'] })
     New-SheetsBook $c ([ordered]@{ '項目' = @(@('画面ID', '画面名', '項目ID', '項目名'), @('S01', '一覧', 'IT01', '甲'), @('S01', '一覧', 'IT02', '乙'), @('S02', '登録', 'IT01', '丙'), @('', '', 'IT01', '丁')) })
     foreach ($h in @('', '項目ＩＤ')) { Assert-Equal @('項目!C4', '項目!C5') @((Find-Duplicate $c -Header $h).List | ForEach-Object { $_.Location }) "別の画面の IT01 は、重複ではない（$h）" }
     $e = Join-Path $dir '使う表.xlsx'
@@ -185,10 +214,27 @@ Test-Case 'Update-DuplicateId: 数だけの ID は、数のセルのまま振り
     Assert-Equal @('1001', '1002', '1003') @(2..4 | ForEach-Object { (Read-XlsxSheet $file).Rows[$_]['A'] })
 }
 
-Test-Case 'Update-DuplicateId: 設計書のサンプルには重複が無く、同じ番号に直すと、使っている所を 1 つずつ出す' {
+Test-Case 'Update-DuplicateId: 設計書のサンプルには重複が無い。わざと重複させると、自動で選んだ所と手がかりは、どれも元の ID のとおりになる' {
     $dir = New-TestDir
     Copy-Item -Path (Join-Path (Split-Path -Parent $script:ToolsDir) 'docs/design-sample/*') -Destination $dir -Recurse
     $r = Find-Duplicate $dir
     Assert-Match $r.Text '重複した ID はありません'
     Assert-Equal 0 $r.List.Count
+    # E0007 を E0004 とまちがえて付けたことにすると、E0007 だった所の手がかりは、どれも 2 つ目の E0004 になる
+    $before = @{}
+    foreach ($h in @(& $SearchExcel -Pattern 'E000[47]' -Path $dir 6>$null 3>$null)) { $before[('{0}|{1}|{2}' -f $h.File, $h.Location, $h.Kind)] = @([regex]::Matches($h.Text, 'E000[47]') | ForEach-Object { $_.Value }) }
+    $null = & $ReplaceExcel -Pattern 'E0007' -Replacement 'E0004' -SimpleMatch -Path $dir -Force 6>$null
+    $r = Find-Duplicate $dir
+    Assert-Equal @('', 'E0011') @($r.List | ForEach-Object { $_.NewId })
+    Assert-Equal (@($before.Values | ForEach-Object { $_ }).Count - 2) $r.Uses.Count '一覧の 2 行のほかの所'
+    $chosen = 0
+    foreach ($g in @($r.Uses | Group-Object { '{0}|{1}' -f $_.File, $_.Location })) {
+        $was = @($before[@($before.Keys | Where-Object { $_.StartsWith($g.Name + '|') })[0]])
+        for ($i = 0; $i -lt $g.Count; $i++) {
+            $id = $g.Group[$i].NewId
+            if (-not $id) { $id = [regex]::Match($g.Group[$i].Note, 'E\d{4}(?= かもしれません)').Value }
+            if ($id) { $chosen++; Assert-Equal $was[$i].Replace('E0007', 'E0011') $id ('{0} の {1} 番目' -f $g.Name, ($i + 1)) }
+        }
+    }
+    Assert-True ($chosen -ge 10) "自動か手がかりで決まった所: $chosen"
 }
