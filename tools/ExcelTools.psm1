@@ -1412,6 +1412,7 @@ function Export-Workbook {
     #       Values の数値（int / long / double）は数値のセルとして、日付（datetime）は日付のセル（yyyy/mm/dd）として書く
     #       Values に @{ Runs = @(@{ Text; Style }) } を渡すと、部分ごとに書式を付けた文字列にする（Style: Deleted / Inserted / なし）
     #       Columns に Choices（文字の並び）を渡すと、その列に、選んで入れられるリスト（入力規則）を付ける
+    #       Columns の Input = $true は、使う人が書き込む列。空のセルに色を付ける
     #       Link は Values の Column 番目（0 始まり）のセルに付ける外部リンク。Path のファイルの Location（'シート'!セル）を開く
     #       Charts: そのシートの表から作るグラフ（ConvertTo-ChartXml）。表の右に縦に並べて置く
     #       Shapes: 図形（四角・文字・矢印。ConvertTo-ShapeAnchorXml）。Grid: @{ ColumnWidth; RowHeight } で、列と行を同じ大きさのます目にし、
@@ -1478,6 +1479,7 @@ function Export-Workbook {
 
         # セルの数だけ回るので、列の名前は先に求め、文字だけのセル（ほとんどのセル）は関数を呼ばずに書く
         $colNames = @(for ($i = 1; $i -le $colCount; $i++) { ConvertTo-ColumnName $i })
+        $inputs = @(for ($i = 0; $i -lt $colCount; $i++) { [bool]$s.Columns[$i].Input })
         $linkTargets = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)   # リンク先のパス → file:/// 形式
         $r = 1; $linkCount = 0
         foreach ($row in $s.Rows) {
@@ -1487,6 +1489,7 @@ function Export-Workbook {
             if ($row.Link) { $linkColumn = $row.Link.Column }
             for ($i = 0; $i -lt $colCount; $i++) {
                 $raw = $row.Values[$i]
+                if ($inputs[$i] -and -not $raw) { [void]$xml.Append('<c r="').Append($colNames[$i]).Append($r).Append('" s="5"/>'); continue }
                 if ($null -eq $raw) { continue }
                 if ($raw -is [string]) {
                     if ($raw.Length -eq 0) { continue }
@@ -1626,8 +1629,8 @@ function Export-Workbook {
     [void]$ct.Append('</Types>')
     [void]$wbRels.Append(('<Relationship Id="rId{0}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' -f ($sheetEntries.Count + 1)))
 
-    # スタイル 0:標準 1:見出し 2:折り返し・上詰め 3:リンク 4:日付
-    $stylesXml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="176" formatCode="yyyy/mm/dd"/></numFmts><fonts count="3"><font>{0}</font><font><b/>{0}</font><font><u/><sz val="10"/><color rgb="FF0563C1"/><name val="游ゴシック"/><family val="3"/><charset val="128"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD9E1F2"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFBFBFBF"/></left><right style="thin"><color rgb="FFBFBFBF"/></right><top style="thin"><color rgb="FFBFBFBF"/></top><bottom style="thin"><color rgb="FFBFBFBF"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="176" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf></cellXfs><cellStyles count="1"><cellStyle name="標準" xfId="0" builtinId="0"/></cellStyles></styleSheet>' -f $font)
+    # スタイル 0:標準 1:見出し 2:折り返し・上詰め 3:リンク 4:日付 5:書き込む欄
+    $stylesXml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="176" formatCode="yyyy/mm/dd"/></numFmts><fonts count="3"><font>{0}</font><font><b/>{0}</font><font><u/><sz val="10"/><color rgb="FF0563C1"/><name val="游ゴシック"/><family val="3"/><charset val="128"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD9E1F2"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFF9E1"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFBFBFBF"/></left><right style="thin"><color rgb="FFBFBFBF"/></right><top style="thin"><color rgb="FFBFBFBF"/></top><bottom style="thin"><color rgb="FFBFBFBF"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="0" fontId="2" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf><xf numFmtId="176" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"/></xf><xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs><cellStyles count="1"><cellStyle name="標準" xfId="0" builtinId="0"/></cellStyles></styleSheet>' -f $font)
     if ($hasFormulas) {
         # ガントチャートのシートがあるブックのスタイル（標準のスタイル 0〜4 の後ろに足す）。0:標準 1:見出し 2:折り返し・上詰め 3:リンク 4:日付
         # 5〜17: ガントチャート（ConvertTo-GanttSheetXml）5:日の見出し 6:週の見出し 7:曜日 8:月 9:日付のます目 10:進捗率 11〜14:親のタスク（文字・日付・数・進捗率）
@@ -4919,6 +4922,70 @@ function Move-FormulaReference {
         }
         return $out.ToString()
     })
+}
+
+function Get-TextBodyText {
+    #     DrawingML の文字の入れ物（図形の txBody・グラフの c:rich・SmartArt の dgm:t など、a:p を子に持つ要素）の文字。
+    #     段落の区切りと、段落の中の改行（<a:br>。Shift+Enter の改行）を改行にする
+    param($Body)
+
+    $paragraphs = New-Object System.Collections.Generic.List[string]
+    foreach ($p in $Body.SelectNodes("*[local-name()='p']")) {
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($t in $p.SelectNodes(".//*[local-name()='t' or local-name()='br']")) {
+            if ($t.LocalName -eq 'br') { [void]$sb.Append("`n") } else { [void]$sb.Append($t.InnerText) }
+        }
+        $paragraphs.Add($sb.ToString())
+    }
+    return ($paragraphs -join "`n").TrimEnd("`n")
+}
+
+function Get-GraphicFrameTexts {
+    #     グラフ・SmartArt（描画の graphicFrame）の文字を、要素ごとに返す。
+    #       グラフ    タイトル・軸ラベル・データラベルなどに書き込んだ文字（セルを参照する文字はセルで見つかるので除く）、
+    #                 セルを参照しない系列名、グラフの中に置いたテキストボックス・図形（userShapes）。新しい種類のグラフ（chartEx）も同じ
+    #       SmartArt  図形（ノード）ごとの文字
+    #     Shown: グラフに表示している系列名・項目名も返す（Word のグラフ。元の表は文書の中に隠れていて、ほかでは見つからない）
+    param($Package, $Frame, $DrawingRels, [switch] $Shown)
+
+    $texts = New-Object System.Collections.Generic.List[string]
+    $data = $Frame.SelectSingleNode(".//*[local-name()='graphicData']")
+    if ($null -eq $data) { return ,$texts }
+    # 項目名は系列ごとに同じものがあるので、1 回だけ返す
+    $add = { param([string] $Text) if (-not [string]::IsNullOrWhiteSpace($Text) -and -not ($Shown -and $texts.Contains($Text))) { $texts.Add($Text) } }
+
+    $chartRef = $data.SelectSingleNode("*[local-name()='chart']")
+    if ($null -ne $chartRef) {
+        $id = Get-RelationshipIdAttribute $chartRef
+        $rel = @($DrawingRels | Where-Object { $_.Id -eq $id })[0]
+        if ($null -eq $rel) { return ,$texts }
+        $doc = Read-PartXml -Package $Package -PartName $rel.Target -KeepSpace
+        if ($null -eq $doc) { return ,$texts }
+        # c:rich は書き込んだ文字（c:txPr は書式だけ）。系列名は c:tx の直下の c:v、chartEx は cx:f の無い cx:txData の cx:v が書き込んだ文字
+        $xpath = "//*[local-name()='rich'] | //*[local-name()='ser']/*[local-name()='tx']/*[local-name()='v'] | //*[local-name()='txData'][not(*[local-name()='f'])]/*[local-name()='v']"
+        if ($Shown) { $xpath += " | //*[local-name()='strCache' or local-name()='multiLvlStrCache']//*[local-name()='v'] | //*[local-name()='txData'][*[local-name()='f']]/*[local-name()='v'] | //*[local-name()='strDim']//*[local-name()='pt']" }
+        foreach ($n in $doc.SelectNodes($xpath)) {
+            if ($n.LocalName -eq 'rich') { & $add (Get-TextBodyText $n) } else { & $add $n.InnerText }
+        }
+        foreach ($u in @((Get-PartRelationships -Package $Package -PartName $rel.Target) | Where-Object { $_.Kind -eq 'chartUserShapes' })) {
+            $userDoc = Read-PartXml -Package $Package -PartName $u.Target -KeepSpace
+            if ($null -eq $userDoc) { continue }
+            foreach ($body in $userDoc.SelectNodes("//*[local-name()='sp']/*[local-name()='txBody']")) { & $add (Get-TextBodyText $body) }
+        }
+        return ,$texts
+    }
+
+    $relIds = $data.SelectSingleNode("*[local-name()='relIds']")
+    if ($null -ne $relIds) {
+        $dataId = $null
+        foreach ($a in $relIds.Attributes) { if ($a.LocalName -eq 'dm') { $dataId = $a.Value } }
+        $rel = @($DrawingRels | Where-Object { $_.Id -eq $dataId })[0]
+        if ($null -eq $rel) { return ,$texts }
+        $doc = Read-PartXml -Package $Package -PartName $rel.Target -KeepSpace
+        if ($null -eq $doc) { return ,$texts }
+        foreach ($t in $doc.SelectNodes("//*[local-name()='pt']/*[local-name()='t']")) { & $add (Get-TextBodyText $t) }
+    }
+    return ,$texts
 }
 
 function Split-HeaderFooterText {

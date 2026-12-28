@@ -326,14 +326,10 @@ Test-Case 'Search-Excel: 経過時間の表示形式（[h]:mm・[h]:mm:ss など
     $rows = @(@('[h]:mm', 0.3125), @('[h]:mm', (31.25 / 24)), @('[h]:mm:ss（組み込み）', (31.25 / 24)), @('[mm]:ss', 0.3125), @('[h]"時間"mm"分"', 0.3125), @('h:mm（時刻）', 0.3125), @('数値', 0.3125))
     Export-Workbook -FilePath $path -Sheets @(@{ Name = '工数'; Columns = @(@{ Header = '書式'; Width = 16 }, @{ Header = '値'; Width = 8 }); Rows = @($rows | ForEach-Object { @{ Values = $_ } }) })
     # B2・B3 は [h]:mm、B4 は組み込みの [h]:mm:ss（46）、B5 は [mm]:ss、B6 は [h]"時間"mm"分"、B7 は時刻の h:mm（組み込みの 20）にする
-    Edit-ZipText $path 'xl/styles.xml' {
-        param($x)
-        $x = $x.Replace('</numFmts>', '<numFmt numFmtId="177" formatCode="[h]:mm"/><numFmt numFmtId="178" formatCode="[mm]:ss"/><numFmt numFmtId="179" formatCode="[h]&quot;時間&quot;mm&quot;分&quot;"/></numFmts>')
-        $x.Replace('<cellXfs count="5">', '<cellXfs count="10">').Replace('</cellXfs>', ((@(177, 46, 178, 179, 20) | ForEach-Object { '<xf numFmtId="{0}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' -f $_ }) -join '') + '</cellXfs>')
-    }
+    $first = Add-CellFormat $path @(177, 46, 178, 179, 20) '<numFmt numFmtId="177" formatCode="[h]:mm"/><numFmt numFmtId="178" formatCode="[mm]:ss"/><numFmt numFmtId="179" formatCode="[h]&quot;時間&quot;mm&quot;分&quot;"/>'
     Edit-ZipText $path 'xl/worksheets/sheet1.xml' {
         param($x)
-        foreach ($p in @(@('B2', 5), @('B3', 5), @('B4', 6), @('B5', 7), @('B6', 8), @('B7', 9))) { $x = $x.Replace(('<c r="{0}" s="2">' -f $p[0]), ('<c r="{0}" s="{1}">' -f $p[0], $p[1])) }
+        foreach ($p in @(@('B2', 0), @('B3', 0), @('B4', 1), @('B5', 2), @('B6', 3), @('B7', 4))) { $x = $x.Replace(('<c r="{0}" s="2">' -f $p[0]), ('<c r="{0}" s="{1}">' -f $p[0], ($first + $p[1]))) }
         $x
     }
     $hits = Invoke-Search -Pattern '\S' -Path $path -Target Value
@@ -436,14 +432,10 @@ Test-Case 'Search-Excel: 曜日（aaa・aaaa）・元号（g）・和暦の年�
     $rows = @(@('aaa', 46296), @('aaaa', 46297), @('[$-411]ggge"年"', 46298), @('[$-411]e"年"', 46299), @('G/標準"件"', 46300))
     Export-Workbook -FilePath $path -Sheets @(@{ Name = 'WBS'; Columns = @(@{ Header = '書式'; Width = 16 }, @{ Header = '値'; Width = 8 }); Rows = @($rows | ForEach-Object { @{ Values = $_ } }) })
     # B2〜B6 に、上の表示形式（177〜181）を順に付ける
-    Edit-ZipText $path 'xl/styles.xml' {
-        param($x)
-        $x = $x.Replace('</numFmts>', '<numFmt numFmtId="177" formatCode="aaa"/><numFmt numFmtId="178" formatCode="aaaa"/><numFmt numFmtId="179" formatCode="[$-411]ggge&quot;年&quot;"/><numFmt numFmtId="180" formatCode="[$-411]e&quot;年&quot;"/><numFmt numFmtId="181" formatCode="G/標準&quot;件&quot;"/></numFmts>')
-        $x.Replace('<cellXfs count="5">', '<cellXfs count="10">').Replace('</cellXfs>', ((@(177..181) | ForEach-Object { '<xf numFmtId="{0}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' -f $_ }) -join '') + '</cellXfs>')
-    }
+    $first = Add-CellFormat $path @(177..181) '<numFmt numFmtId="177" formatCode="aaa"/><numFmt numFmtId="178" formatCode="aaaa"/><numFmt numFmtId="179" formatCode="[$-411]ggge&quot;年&quot;"/><numFmt numFmtId="180" formatCode="[$-411]e&quot;年&quot;"/><numFmt numFmtId="181" formatCode="G/標準&quot;件&quot;"/>'
     Edit-ZipText $path 'xl/worksheets/sheet1.xml' {
         param($x)
-        foreach ($row in 2..6) { $x = $x.Replace(('<c r="B{0}" s="2">' -f $row), ('<c r="B{0}" s="{1}">' -f $row, ($row + 3))) }
+        foreach ($row in 2..6) { $x = $x.Replace(('<c r="B{0}" s="2">' -f $row), ('<c r="B{0}" s="{1}">' -f $row, ($first + $row - 2))) }
         $x
     }
     $hits = Invoke-Search -Pattern '\S' -Path $path -Target Value
@@ -465,8 +457,8 @@ Test-Case 'Search-Excel: 日付のセル（t="d"。値は 2026-10-01T09:30:00 �
     $path = Join-Path (New-TestDir) '1904.xlsx'
     Export-Workbook -FilePath $path -Sheets @(@{ Name = '予定'; Columns = @(@{ Header = '項目'; Width = 10 }, @{ Header = '値'; Width = 20 }); Rows = @(@{ Values = @('日付', 44834) }, @{ Values = @('時刻', 0.375) }) })
     Edit-ZipText $path 'xl/workbook.xml' { param($x) $x.Replace('<bookViews>', '<workbookPr date1904="1"/><bookViews>') }
-    Edit-ZipText $path 'xl/styles.xml' { param($x) $x.Replace('<cellXfs count="5">', '<cellXfs count="6">').Replace('</cellXfs>', '<xf numFmtId="20" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>') }
-    Edit-ZipText $path 'xl/worksheets/sheet1.xml' { param($x) $x.Replace('<c r="B2" s="2">', '<c r="B2" s="4">').Replace('<c r="B3" s="2">', '<c r="B3" s="5">') }
+    $first = Add-CellFormat $path 20
+    Edit-ZipText $path 'xl/worksheets/sheet1.xml' { param($x) $x.Replace('<c r="B2" s="2">', '<c r="B2" s="4">').Replace('<c r="B3" s="2">', ('<c r="B3" s="{0}">' -f $first)) }
     $hits = Invoke-Search -Pattern '\S' -Path $path -Target Value
     Assert-Equal @('2026/10/01', '09:00:00') @(2..3 | ForEach-Object { $c = 'B' + $_; @($hits | Where-Object { $_.Cell -eq $c })[0].Text }) '1904 年からの日付のブック'
 }

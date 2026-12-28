@@ -474,6 +474,18 @@ function Edit-ZipText {
     finally { $fs.Dispose() }
 }
 
+function Add-CellFormat {
+    #     ツールが作ったブックに、表示形式（番号の並び。NumFmts は独自の表示形式の <numFmt … />）のセルの書式を足す。戻り値: 足した最初の書式の番号（セルの s）
+    param([string] $Path, [int[]] $FormatIds, [string] $NumFmts = '')
+    $state = @{ First = -1; NumFmts = $NumFmts; Xfs = (@($FormatIds | ForEach-Object { '<xf numFmtId="{0}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' -f $_ }) -join ''); Count = $FormatIds.Count }
+    Edit-ZipText $Path 'xl/styles.xml' {
+        param($x)
+        $state.First = [int][regex]::Match($x, '<cellXfs count="(\d+)">').Groups[1].Value
+        $x.Replace('</numFmts>', $state.NumFmts + '</numFmts>').Replace(('<cellXfs count="{0}">' -f $state.First), ('<cellXfs count="{0}">' -f ($state.First + $state.Count))).Replace('</cellXfs>', $state.Xfs + '</cellXfs>')
+    }
+    return $state.First
+}
+
 function Get-HostText {
     #     Write-Host の出力（情報ストリーム）も含めて文字列で受け取る
     param([scriptblock] $Body)

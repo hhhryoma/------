@@ -39,7 +39,7 @@ function Get-GuiCatalog {
             Output = $output; OutputName = [string](& $get 'OutputName' $t.Label); Open = $open
             WhatIf = [bool](& $get 'WhatIf' $false); Confirm = [string](& $get 'Confirm' ''); ConfirmWhen = [string](& $get 'ConfirmWhen' '')
             ConfirmArguments = (& $get 'ConfirmArguments' @{}); Console = [bool](& $get 'Console' $false); NoticeSheet = [bool](& $get 'NoticeSheet' $true)
-            Once = @(& $get 'Once' @()); BackupName = [string](& $get 'BackupName' '書き換える前'); LatestBackup = [string](& $get 'LatestBackup' '')
+            Once = @(& $get 'Once' @()); BackupName = [string](& $get 'BackupName' '書き換える前'); LatestBackup = [string](& $get 'LatestBackup' ''); LatestResult = (& $get 'LatestResult' @{})
             ImagePath = (Get-GuiImagePath ([string](& $get 'Image' '')))
         }
     }
@@ -338,6 +338,18 @@ function Get-GuiDefaultBackupDir {
     $candidate = $base
     for ($n = 2; Test-Path -LiteralPath $candidate; $n++) { $candidate = '{0}({1})' -f $base, $n }
     return $candidate
+}
+
+function Get-GuiLatestResult {
+    #     前の処理の結果を使う処理に、最初から入れておくファイル。この画面で最後に作った結果（Last）、無ければ、結果の保存先の中の
+    #     いちばん新しい「Name_日時.xlsx」。無ければ空
+    param([string] $Last, [string] $Name, [string] $Dir = (Get-GuiResultDir))
+    if ($Last -and (Test-Path -LiteralPath $Last -PathType Leaf)) { return $Last }
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return '' }
+    # 名前の日時の順（書き込んだことで変わる更新日時は使わない）。拡張子を付けたまま並べると、「…(2).xlsx」の順が PowerShell の版で変わる
+    $found = @(Get-ChildItem -LiteralPath $Dir -File -Filter ($Name + '_*.xlsx') | Where-Object { $_.BaseName -match '_\d{8}_\d{6}(\(\d+\))?$' } | Sort-Object BaseName -Descending)
+    if ($found.Count -eq 0) { return '' }
+    return $found[0].FullName
 }
 
 function Get-GuiLatestBackup {
@@ -927,7 +939,7 @@ function New-GuiWindow {
     $s = @{
         Catalog = (Get-GuiCatalog @catalogArgs); SettingsPath = $SettingsPath; Settings = (Read-GuiSettings $SettingsPath)
         InitialPaths = @($Path | Where-Object { $_ }); Bindings = (New-Object System.Collections.Generic.List[object]); WrapLabels = (New-Object System.Collections.Generic.List[object])
-        Entry = $null; Run = $null; RunArguments = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastMessage = ''; LastConsoleScript = $null; AutoOutputs = @{}; LastRun = $null; LastSupport = ''; LastBackupDir = ''
+        Entry = $null; Run = $null; RunArguments = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastMessage = ''; LastConsoleScript = $null; AutoOutputs = @{}; LastRun = $null; LastSupport = ''; LastBackupDir = ''; LastResults = @{}
         Quiet = [bool]$Quiet; QuietAnswer = $true; CanDrop = ([System.Threading.Thread]::CurrentThread.GetApartmentState() -eq [System.Threading.ApartmentState]::STA)
     }
     $script:Gui = $s
@@ -1334,6 +1346,11 @@ function Select-GuiTool {
         if ($saved -and $saved.ContainsKey($b.Field.Name)) { $v = $saved[$b.Field.Name] }
         elseif ($null -ne $b.Field.Default) { $v = $b.Field.Default }
         if ($entry.LatestBackup -eq $b.Field.Name) { $latest = Get-GuiLatestBackup $s.LastBackupDir; if ($latest) { $v = $latest } }
+        if ($entry.LatestResult.ContainsKey($b.Field.Name)) {
+            $from = @($s.Catalog.Tools | Where-Object Id -eq $entry.LatestResult[$b.Field.Name])[0]
+            $latest = Get-GuiLatestResult ([string]$s.LastResults[$from.Id]) $from.OutputName
+            if ($latest) { $v = $latest }
+        }
         if ($null -ne $v) { Set-GuiControlValue $b $v }
     }
     if ($s.InitialPaths.Count -gt 0) { Add-GuiPaths $s.InitialPaths -Replace }
@@ -1917,6 +1934,12 @@ function Update-GuiRun {
     }
     if ($r.Succeeded) {
         Set-GuiResult $s.Entry $s.RunArguments $s.RunStarted
+        # この結果（1 件でも出力のあったもの）を使う処理があれば案内し、できた Excel を覚える（その処理を選ぶと、最初から入る）
+        $next = @($s.Catalog.Tools | Where-Object { @($_.LatestResult.Values) -contains $s.Entry.Id })[0]
+        if ($next -and $r.Summary -and $r.Summary.Count -gt 0 -and $s.ResultPath -and [System.IO.Path]::GetExtension($s.ResultPath) -eq '.xlsx') {
+            $s.LastResults[$s.Entry.Id] = $s.ResultPath
+            Write-GuiLog ('見つかった文を書き換えるときは、この結果の「置換後」に書いて保存し、「{0}」を選んでください。' -f $next.Label) 'Gray'
+        }
         $s.LastRun.State = '終わりました（{0:N1} 秒）' -f $r.Seconds
         $s.Status.Text = '終わりました'
         if ($s.Notices.Count -eq 0) { Write-GuiLog $s.LastRun.State 'Green' }

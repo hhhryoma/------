@@ -30,6 +30,7 @@
 #       Once         次に開いたときに残さない入力（その回の一覧など、残すと別の実行で間違いのもとになる引数）
 #       BackupName   書き換える前のファイルを自動で残すフォルダの名前の先頭（省略時は「書き換える前」）
 #       LatestBackup いちばん新しい「書き換える前_日時」のフォルダを、最初から入れておく引数（元に戻す処理）
+#       LatestResult ほかの処理のいちばん新しい結果の Excel を、最初から入れておく引数（引数の名前 = その処理の Id）
 #       Keywords     探すときの言葉
 #
 #     いくつもの処理にある同じ意味の欄は、Common に 1 回だけ書く（書き方は Details と同じ）。処理の Labels・Notes・Details に書いたものがあれば、そちらを使う
@@ -111,13 +112,29 @@
                 ListPath = 'いくつもの言葉を一度に置き換えるときに使います。「置換前」「置換後」の列がある CSV です。'
                 BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'; OutXlsx = ''
             }
-            Required = @('Path'); Hide = @('Force'); Once = @('Selection'); Defaults = @{ SimpleMatch = $true; IncludeWord = $true }; Verbatim = @('Pattern', 'Replacement'); AllowEmpty = @('Replacement')
+            Required = @('Path'); Hide = @('Force', 'SearchResult'); Once = @('Selection'); Defaults = @{ SimpleMatch = $true; IncludeWord = $true }; Verbatim = @('Pattern', 'Replacement'); AllowEmpty = @('Replacement')
             Output = @('OutXlsx'); OutputName = '置換'
             WhatIf = $true; Confirm = 'ファイルの文字を置き換えます。よろしいですか？'; ConfirmArguments = @{ Force = $true }
             Keywords = '置換 一括 選ぶ 除外 一部だけ 残す シート名 ファイル名 リネーム 名前の定義 Word ワード docx 小文字 大文字 グラフ 図形 SmartArt コメント ヘッダー フッター 正規表現'
             Details = @{
                 Target = '置き換えるところ', '選ばなければ、数式のほかを全部置き換えます。Value はセルの文字、Formula は数式、Comment はコメント、Shape は図形やグラフの文字、HeaderFooter はヘッダーとフッター、Validation は入力規則です。Word では、Value が本文と表、Shape がテキストボックスです。'
             }
+        }
+        @{
+            Id = 'ReplaceFound'; Label = '検索の結果から置き換える'; Group = '設計書を作る・直す'; Tool = 'Replace-Excel.ps1'
+            Summary = '検索の結果の Excel に、変えた後の文を書いておくと、そのとおりに書き換えます。場所ごとに違う文にできます。最初は「試しに実行」で確かめてください。'
+            Image = 'replace-excel-found.png'
+            Main = @('SearchResult', 'BackupDir', 'OutXlsx')
+            Labels = @{ SearchResult = '「置換後」に書いた検索の結果'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '置き換えた箇所の一覧の保存先' }
+            Notes = @{
+                SearchResult = '先に「文字を探す（検索）」を実行し、できた Excel の「置換後」に、変えたい行だけ、変えた後の文の全体を書きます。保存して閉じてください。最後の検索の結果が、最初から入っています。'
+                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'; OutXlsx = ''
+            }
+            Required = @('SearchResult'); Once = @('SearchResult'); LatestResult = @{ SearchResult = 'Search' }
+            Hide = @('Force', 'Pattern', 'Replacement', 'ListPath', 'Path', 'SimpleMatch', 'CaseSensitive', 'Target', 'IncludeWord', 'IncludeName', 'IncludeFileName', 'NoRecurse', 'SkipHiddenSheets', 'SheetNamePattern', 'SheetNameExclude', 'Selection')
+            Output = @('OutXlsx'); OutputName = '置換'
+            WhatIf = $true; Confirm = '検索の結果に書いたとおりに、ファイルを書き換えます。よろしいですか？'; ConfirmArguments = @{ Force = $true }
+            Keywords = '置換 書き換え 直す 一覧 リスト 場所ごと 1 つずつ 別々 個別 選んで 一部だけ 検索結果'
         }
         @{
             Id = 'Restore'; Label = '書き換えたファイルを元に戻す'; Group = '設計書を作る・直す'; Tool = 'Restore-ExcelBackup.ps1'

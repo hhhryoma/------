@@ -29,6 +29,8 @@ param(
 
     [string] $Selection,
 
+    [string] $SearchResult,
+
     [string] $BackupDir,
 
     [switch] $Force,
@@ -48,6 +50,138 @@ $wantComment = $Target -contains 'Comment'
 $wantShape   = $Target -contains 'Shape'
 $wantHeaderFooter = $Target -contains 'HeaderFooter'
 $wantValidation   = $Target -contains 'Validation'
+
+# ---- -SearchResult: 一覧に書いた文への置き換えを、置換の規則（New-ReplaceRule）と同じ形で扱うためのもの
+
+
+class WrittenEdit {
+    #     元の文の中の、変える部分（正規表現の一致と同じ使い方をする）
+    [int] $Index
+    [int] $Length
+    [string] $Value
+    [string] $New
+    WrittenEdit([int] $index, [int] $length, [string] $value, [string] $new) { $this.Index = $index; $this.Length = $length; $this.Value = $value; $this.New = $new }
+    [string] Result([string] $to) { return $this.New }
+}
+
+class WrittenText {
+    #     文を、一覧に書いた文にするときの、変える部分を求める。変わらない文字はそのまま残すので、部分ごとの書式（太字・色など）が変わらない
+    #     Space: 改行を空白とみなす（Word の表の行。一覧ではセルの中の改行を空白にしている）
+    [string] $Old
+    [string] $New
+    [bool] $Space
+    WrittenText([string] $old, [string] $new, [bool] $space) { $this.Old = $old; $this.New = [WrittenText]::ToLine($new); $this.Space = $space }
+
+    static [string] ToLine([string] $text) {
+        if ($text.IndexOf([char]10) -lt 0 -and $text.IndexOf([char]13) -lt 0) { return $text }
+        return $text.Replace("`r`n", '↵').Replace("`n", '↵').Replace("`r", '↵')
+    }
+
+    static [string] Flat([string] $text) {
+        #     比べる形にする（改行は ↵。Excel に書けない文字と、前後の空白を除く）
+        $line = [WrittenText]::ToLine($text)
+        if ([regex]::IsMatch($line, '[\x00-\x1F\uFFFE\uFFFF]')) { $line = [regex]::Replace($line, '[\x00-\x1F\uFFFE\uFFFF]', '') }
+        return $line.Trim()
+    }
+
+    [string] Shape([string] $text) {
+        if ($this.Space) { return [regex]::Replace($text, '\s*\n\s*', ' ') }
+        return [WrittenText]::ToLine($text)
+    }
+
+    [bool] IsMatch([string] $text) { return [WrittenText]::Flat($this.Shape($text)) -ceq [WrittenText]::Flat($this.Old) }
+
+    static [string[]] Tokens([string] $text) {
+        #     英数字は続き、ほかは 1 文字ずつに分ける
+        $list = New-Object System.Collections.Generic.List[string]
+        foreach ($m in [regex]::Matches($text, '[\uD800-\uDBFF][\uDC00-\uDFFF]|[0-9A-Za-z]+|[\s\S]')) { $list.Add($m.Value) }
+        return $list.ToArray()
+    }
+
+    [object[]] Matches([string] $text) {
+        $none = New-Object System.Collections.Generic.List[object]
+        # 一覧の書き方にした文字の位置 → 元の文の位置（改行が 2 文字のときや、空白にまとめたときのため）
+        $line = $this.Shape($text)
+        $at = $null
+        if ($line.Length -ne $text.Length) {
+            $at = New-Object 'int[]' ($line.Length + 1)
+            $pattern = "`r`n"
+            if ($this.Space) { $pattern = '\s*\n\s*' }
+            $breaks = [regex]::Matches($text, $pattern)
+            $b = 0; $p = 0
+            for ($i = 0; $i -lt $line.Length; $i++) {
+                $at[$i] = $p
+                if ($b -lt $breaks.Count -and $p -eq $breaks[$b].Index) { $p += $breaks[$b].Length; $b++ } else { $p++ }
+            }
+            $at[$line.Length] = $text.Length
+        }
+        # 一覧に出ていない前後の空白（Word の段落の字下げなど）は変えない
+        $lead = 0; $tail = 0
+        if ($this.Old.Length -gt 0 -and -not [char]::IsWhiteSpace($this.Old[0])) { $lead = $line.Length - $line.TrimStart().Length }
+        if ($this.Old.Length -gt 0 -and -not [char]::IsWhiteSpace($this.Old[$this.Old.Length - 1])) { $tail = $line.Length - $line.TrimEnd().Length }
+        $a = [WrittenText]::Tokens($line.Substring($lead, $line.Length - $lead - $tail))
+        $z = [WrittenText]::Tokens($this.New)
+        $head = 0
+        while ($head -lt $a.Length -and $head -lt $z.Length -and $a[$head] -ceq $z[$head]) { $head++ }
+        $foot = 0
+        while ($foot -lt $a.Length - $head -and $foot -lt $z.Length - $head -and $a[$a.Length - 1 - $foot] -ceq $z[$z.Length - 1 - $foot]) { $foot++ }
+        $n = $a.Length - $head - $foot
+        $m = $z.Length - $head - $foot
+        if ($n -eq 0 -and $m -eq 0) { return $none.ToArray() }
+
+        # 変える部分（元の文字の並びの From〜To を、新しい並びの From2〜To2 にする）
+        $parts = New-Object System.Collections.Generic.List[int[]]
+        if ($n -eq 0 -or $m -eq 0 -or $n * $m -gt 10000) { $parts.Add([int[]]@($head, ($head + $n), $head, ($head + $m))) }
+        else {
+            # いちばん長い共通の並びを残す（離れたところをいくつも変えたとき、間の文字の書式を変えないため）
+            $w = $m + 1
+            $size = New-Object 'int[]' (($n + 1) * $w)
+            for ($i = $n - 1; $i -ge 0; $i--) {
+                for ($j = $m - 1; $j -ge 0; $j--) {
+                    if ($a[$head + $i] -ceq $z[$head + $j]) { $size[$i * $w + $j] = $size[($i + 1) * $w + $j + 1] + 1 }
+                    else { $size[$i * $w + $j] = [math]::Max($size[($i + 1) * $w + $j], $size[$i * $w + $j + 1]) }
+                }
+            }
+            $i = 0; $j = 0; $i0 = 0; $j0 = 0
+            while ($i -lt $n -and $j -lt $m) {
+                if ($a[$head + $i] -ceq $z[$head + $j]) {
+                    if ($i -gt $i0 -or $j -gt $j0) { $parts.Add([int[]]@(($head + $i0), ($head + $i), ($head + $j0), ($head + $j))) }
+                    $i++; $j++; $i0 = $i; $j0 = $j
+                }
+                elseif ($size[($i + 1) * $w + $j] -ge $size[$i * $w + $j + 1]) { $i++ }
+                else { $j++ }
+            }
+            if ($n -gt $i0 -or $m -gt $j0) { $parts.Add([int[]]@(($head + $i0), ($head + $n), ($head + $j0), ($head + $m))) }
+        }
+
+        $start = New-Object 'int[]' ($a.Length + 1)
+        $start[0] = $lead
+        for ($i = 0; $i -lt $a.Length; $i++) { $start[$i + 1] = $start[$i] + $a[$i].Length }
+        $newline = "`n"
+        if ($text.Contains("`r`n")) { $newline = "`r`n" }
+        $edits = New-Object System.Collections.Generic.List[object]
+        foreach ($p in $parts) {
+            $from = $p[0]; $to = $p[1]; $from2 = $p[2]; $to2 = $p[3]
+            # 足すだけのところは、隣の文字と一緒に置き換える（隣の文字と同じ書式になる）
+            if ($from -eq $to) {
+                if ($from -gt 0) { $from--; $from2-- } elseif ($to -lt $a.Length) { $to++; $to2++ } else { continue }
+            }
+            $added = ''
+            for ($k = $from2; $k -lt $to2; $k++) { $added += $z[$k] }
+            $first = $start[$from]; $last = $start[$to]
+            if ($null -ne $at) { $first = $at[$first]; $last = $at[$last] }
+            $edits.Add([WrittenEdit]::new($first, $last - $first, $text.Substring($first, $last - $first), $added.Replace('↵', $newline)))
+        }
+        return $edits.ToArray()
+    }
+}
+
+class WrittenSet {
+    #     一覧に書いた文のある箇所の、元の文の集まり（関係の無い箇所を手早く除く）
+    [System.Collections.Generic.HashSet[string]] $Texts
+    WrittenSet() { $this.Texts = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal) }
+    [bool] IsMatch([string] $text) { return $this.Texts.Contains([WrittenText]::Flat($text)) }
+}
 
 $regexOptions = [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
 if (-not $CaseSensitive) { $regexOptions = $regexOptions -bor [System.Text.RegularExpressions.RegexOptions]::IgnoreCase }
@@ -96,7 +230,13 @@ function Get-RuleReplacement {
 
 # 置換の規則: -Pattern / -Replacement の 1 つ、または -ListPath の CSV（置換前・置換後・正規表現）の行
 $script:Rules = New-Object System.Collections.Generic.List[object]
-if ($ListPath) {
+if ($SearchResult) {
+    # どこを何に変えるかは一覧に書いてあるので、ほかの指定はできない（Read-WrittenList）
+    $extra = @(@('Pattern', 'Replacement', 'ListPath', 'Path', 'SimpleMatch', 'CaseSensitive', 'Target', 'IncludeWord', 'IncludeName', 'IncludeFileName', 'NoRecurse', 'SkipHiddenSheets', 'SheetNamePattern', 'SheetNameExclude', 'Selection') |
+            Where-Object { $PSBoundParameters.ContainsKey($_) })
+    if ($extra.Count -gt 0) { throw ('-SearchResult と {0} は同時に指定できません（どこを何に変えるかは、検索の結果に書いたとおりにします）。' -f (($extra | ForEach-Object { '-' + $_ }) -join '・')) }
+}
+elseif ($ListPath) {
     if ($PSBoundParameters.ContainsKey('Pattern')) { throw '-Pattern と -ListPath は同時に指定できません。' }
     $ListPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ListPath)
     if (-not (Test-Path -LiteralPath $ListPath)) { throw "置換リストが見つかりません: $ListPath" }
@@ -124,7 +264,7 @@ if ($ListPath) {
     if ($spaced.Count -gt 0) { Write-Warning ('置換リストに、前か後ろに空白のある文字があります。空白も含めて置換します（{0} 件）: {1}' -f $spaced.Count, (Join-FileName $spaced)) }
 }
 else {
-    if (-not $Pattern) { throw '置換する文字（-Pattern）と置換後の文字（-Replacement）、または置換リスト（-ListPath）を指定してください。' }
+    if (-not $Pattern) { throw '置換する文字（-Pattern）と置換後の文字（-Replacement）、置換リスト（-ListPath）、置換後の文を書いた検索の結果（-SearchResult）のどれかを指定してください。' }
     if (-not $PSBoundParameters.ContainsKey('Replacement')) { throw '置換後の文字（-Replacement）を指定してください（削除するなら空文字 '''' を指定）。' }
     $script:Rules.Add((New-ReplaceRule $Pattern $Replacement ([bool]$SimpleMatch)))
 }
@@ -166,6 +306,13 @@ if ($BackupDir) { $BackupDir = $ExecutionContext.SessionState.Path.GetUnresolved
 if ($OutXlsx) {
     $OutXlsx = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutXlsx)
     if ([System.IO.Path]::GetExtension($OutXlsx) -ne '.xlsx') { throw "-OutXlsx の拡張子は .xlsx にしてください: $OutXlsx" }
+}
+
+if ($SearchResult) {
+    $SearchResult = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SearchResult)
+    if (-not (Test-Path -LiteralPath $SearchResult -PathType Leaf)) { throw "検索の結果（-SearchResult）が見つかりません: $SearchResult" }
+    if (@('.xlsx', '.xlsm') -notcontains [System.IO.Path]::GetExtension($SearchResult)) { throw "検索の結果（-SearchResult）には、Search-Excel.ps1 -OutXlsx（画面では「文字を探す（検索）」）で作った Excel（.xlsx）を指定してください: $SearchResult" }
+    if ($OutXlsx -and [string]::Equals($OutXlsx, $SearchResult, [System.StringComparison]::OrdinalIgnoreCase)) { throw '-OutXlsx には、-SearchResult と違うファイルを指定してください。' }
 }
 
 if ($Selection) {
@@ -221,7 +368,7 @@ function Invoke-TextReplace {
     $text = $before
     if ($Escaped) { $text = Get-NodeText $nodes -Escaped }
     # どの規則にも一致しなければ、順に当てても何も変わらない
-    if (-not (Test-AnyRuleMatch $text)) { return $null }
+    if ($null -eq $script:Written -and -not (Test-AnyRuleMatch $text)) { return $null }
     $changed = $false
     $original = $text
     $done = @()
@@ -484,6 +631,7 @@ function Update-SharedFormulas {
         foreach ($m in $members) {
             if ($m -ne $master) { $m.Text = Move-FormulaReference $master.Text ($m.Row - $master.Row) ($m.Col - $master.Col) }
             $m.New = $m.Text
+            if ($null -ne $script:Written) { Set-FormulaRule $SheetName $m.Ref $m.Text }
             $res = Invoke-StringReplace $m.Text
             if (-not $res) { continue }
             $result[$m.Ref] = New-ReplaceItem $SheetName $m.Ref '数式' ('=' + $res[0]) ('=' + $res[1])
@@ -512,6 +660,7 @@ function Update-HeaderFooter {
     foreach ($hf in @($Doc.SelectNodes("//*[local-name()='headerFooter']/*"))) {
         $label = Get-HeaderFooterName $hf.LocalName
         if (-not $label -or -not $hf.InnerText) { continue }
+        if ($null -ne $script:Written) { foreach ($item in @(Set-HeaderFooterText $hf $SheetName $label)) { $result.Add($item) }; continue }
         $tokens = Split-HeaderFooterText $hf.InnerText
         $before = Get-HeaderFooterSections $tokens
         # 位置の指定・項目で区切った、文字の並びごとに置換する
@@ -561,9 +710,10 @@ function Update-DataValidations {
         $first = ($range -split '[\s:]')[0]
         foreach ($v in (Get-ValidationTexts $dv)) {
             $isFormula = -not $v.IsList -and -not $v.Attribute
-            if (($isFormula -and -not $wantFormula) -or (-not $isFormula -and -not $wantValidation)) { continue }
             $text = $v.Text
             if ($isFormula) { $text = $text.Substring(1) }
+            if ($null -ne $script:Written) { Set-ValidationRule $SheetName $first ('{0}（{1}）' -f $v.Name, $range) $v }
+            elseif (($isFormula -and -not $wantFormula) -or (-not $isFormula -and -not $wantValidation)) { continue }
             $res = Invoke-StringReplace $text
             if (-not $res) { continue }
             $new = $res[1]
@@ -845,6 +995,7 @@ function Invoke-LinesReplace {
     param($Lines, [string] $Remove)
     $before = Get-ShapeText $lines
     if (-not $before) { return $null }
+    if ($null -ne $script:Written) { return Set-LinesText $Lines $Remove }
     $changed = $false
     $texts = $null
     $original = $null
@@ -875,6 +1026,7 @@ function Invoke-LinesReplace {
 function Test-ShapeMatch {
     #     図形の文字が、どれかの規則に一致するか（段落ごと・段落をつないだ文字のどちらかで。一致しない図形を手早く除く）
     param($Body)
+    if ($null -ne $script:Written) { return Test-AnyRuleMatch (Get-ElementText $Body) }
     $all = New-Object System.Text.StringBuilder
     foreach ($line in (Get-ShapeTextLines (Get-BodyParagraphs $Body))) {
         $text = -join @($line.Nodes | ForEach-Object { $_.InnerText })
@@ -1054,6 +1206,7 @@ function Invoke-Place {
     #     文書の 1 つの要素（Element）を置換し、記録を返す（変わらなければ $null）。-Selection で選んでいない箇所は、元に戻して、記録の Keep に理由を入れる。
     #     Replace: 要素を置換して @(置換前, 置換後) を返す処理。Place: @{ Sheet; Cell; Name; Copy（前に決めた箇所の写しか） }
     param([System.Xml.XmlNode] $Element, [scriptblock] $Replace, $Place, [string] $Kind)
+    if ($null -ne $script:Written) { return Invoke-WrittenPlace $Element $Replace $Place $Kind }
     $original = $null
     if ($null -ne $script:Places) { $original = $Element.CloneNode($true) }
     $res = & $Replace $Element
@@ -1067,6 +1220,667 @@ $replaceText = { param($e) Invoke-TextReplace @($e) }
 $replaceEscapedText = { param($e) Invoke-TextReplace @($e) -Escaped }
 $replaceRichText = { param($e) Invoke-RichTextReplace $e }
 $replaceShapeText = { param($e) Invoke-ShapeTextReplace (Get-BodyParagraphs $e) }
+
+# ---------------------------------------------------------------- 検索の結果に書いた文への置き換え（-SearchResult）
+
+
+$script:Written = $null       # -SearchResult のとき: ファイルのフルパス → 一覧の行の並び
+$script:WrittenRows = $null   # いま調べているファイルの、場所と種類 → 行の並び
+$script:WrittenLast = $null   # いま調べているファイルの、最後に使った行（同じ箇所の写しを、同じように扱うため）
+$script:GraphicParts = $null  # いま調べているグラフ・SmartArt の、文字の部分ごとの @{ Old; New; Used }
+$script:GraphicShared = $false
+$fieldLabels = '&\[(?:ページ番号|総ページ数|日付|時刻|パス|ファイル名|シート名|図)\]'
+$script:WrittenWhy = @{
+    Header    = 'テーブルの見出しのセルは、列の名前と合わせる必要があります。Excel で直してください'
+    Formula   = '数式の結果を表示しているセルです。元のセルを置き換えていれば、ファイルを開いたときに新しい文になります'
+    Number    = '数・日付・TRUE などのセルです。文字ではないので、Excel で直してください'
+    Name      = '名前の定義は、Excel の「数式」タブの「名前の管理」で直してください'
+    Text      = '数式は、" " で囲んだ文字だけを変えられます。ほかのところは Excel で直してください'
+    Equal     = '数式の行には、「=」で始まる文を書いてください（Excel で数式を文字として入れるには、先頭に '' を付けます）'
+    Lines     = 'グラフや図（SmartArt）の文は、改行の印（↵）の数を変えないでください'
+    Cells     = 'Word の表の行は、セルの区切り（ | ）の数を変えないでください'
+    Paragraph = 'セルの中の段落をまたいで書き換えているので、どの段落に入れるか決められません。Word で直してください'
+    Field     = 'ヘッダー・フッターの &[ページ番号] などの項目は、数と順番を変えないでください'
+    Long      = 'Excel に入れられる長さを超えます。文を短くしてください'
+    Empty     = '文字の入っていないところに文を足すことになるので、Excel や Word で直してください'
+    Gone      = '検索した後に、無くなったか、場所が変わっています。もう一度検索してください'
+    Changed   = '検索した後に、文が変わっています。もう一度検索してください'
+    Already   = 'もう置き換えてあります'
+    Twice     = '同じ箇所の行が 2 つあります。先の行だけを使いました'
+    Missing   = 'ファイルが見つかりません。検索した後に、名前や場所が変わっていないか確かめてください'
+    OldFormat = '古い形式のファイルは書き換えられません。{0}。そのあと、もう一度検索してください' -f (Get-OldFormatHint '.xlsx・.docx')
+    Number2   = '「置換後」が日付・％・金額などの数になっていて、書いたとおりの文か分かりません。先頭に '' を付けて、文字として書いてください'
+    Zero      = '「置換後」が数になっていて、先頭の 0 や、長い番号の終わりの桁が消えているかもしれません。先頭に '' を付けて、文字として書いてください'
+    Error     = '「置換後」の数式がエラーになっています。「=」から始まる文をそのまま書くときは、先頭に '' を付けてください'
+    Start     = '「置換後」が = で始まる文字になっています。数式のつもりなら、セルの書式を「標準」にして入れ直してください'
+    Other     = 'この箇所は書き換えられません。Excel や Word で直してください'
+}
+
+function Read-WrittenList {
+    #     検索の結果（Search-Excel -OutXlsx）を読む。「置換後」に文を書いた行だけを、書いた文に置き換える（空欄の行は変えない）
+    param([string] $FilePath)
+
+    # 開いたままだと、保存していない文を読めない
+    if (-not (New-Object System.IO.FileInfo($FilePath)).IsReadOnly -and (Test-FileLocked $FilePath)) { throw "検索の結果を開いているようです。保存して閉じてから、もう一度実行してください: $FilePath" }
+    $sheets = [ordered]@{}
+    foreach ($hit in @(& (Join-Path $PSScriptRoot 'Search-Excel.ps1') -Pattern '(?s).' -Path $FilePath -Target Value 6>$null 3>$null)) {
+        if ($hit.Cell -notmatch '^([A-Z]+)(\d+)$') { continue }
+        $no = [int]$Matches[2]
+        if (-not $sheets.Contains($hit.Sheet)) { $sheets[$hit.Sheet] = New-Object 'System.Collections.Generic.SortedDictionary[int,hashtable]' }
+        if (-not $sheets[$hit.Sheet].ContainsKey($no)) { $sheets[$hit.Sheet][$no] = @{} }
+        $sheets[$hit.Sheet][$no][$Matches[1]] = [string]$hit.Text
+    }
+    $names = @('ファイル', '場所', '種類', '内容', 'フルパス')
+    $sheet = $null; $head = 0; $column = @{}
+    foreach ($s in $sheets.Keys) {
+        foreach ($no in $sheets[$s].Keys) {
+            $found = @{}
+            foreach ($c in $sheets[$s][$no].Keys) {
+                $title = $sheets[$s][$no][$c].Trim()
+                if ($title -like '置換後*') { $title = '置換後' }
+                if (-not $found.ContainsKey($title)) { $found[$title] = $c }
+            }
+            if (@($names | Where-Object { -not $found.ContainsKey($_) }).Count -eq 0) { $sheet = $s; $head = $no; $column = $found }
+            break   # 見出しは、文字のある最初の行だけを見る
+        }
+        if ($sheet) { break }
+    }
+    if (-not $sheet) { throw "検索の結果ではないようです（「$($names -join '」「')」の列がありません）。Search-Excel.ps1 -OutXlsx（画面では「文字を探す（検索）」）で作った Excel を指定してください: $FilePath" }
+    if (-not $column.ContainsKey('置換後')) { throw "検索の結果に「置換後」の列がありません。もう一度検索して作り直すか、1 行目に「置換後」と書いた列を足してください: $FilePath" }
+
+    # 「置換後」のセルの種類（文字・数・エラー）。数や日付になっていると、書いたつもりの文と違うことがある
+    $types = @{}
+    $pkg = Open-ZipPackage -FilePath $FilePath
+    try {
+        $wb = Get-WorkbookSheetParts $pkg
+        $plain = New-Object System.Collections.Generic.List[bool]    # スタイルの番号 → 表示形式が標準・数値・文字列か
+        if ($wb.StylesPart) {
+            $doc = Read-PartXml -Package $pkg -PartName $wb.StylesPart
+            foreach ($xf in $doc.SelectNodes("/*/*[local-name()='cellXfs']/*[local-name()='xf']")) { $plain.Add((@('', '0', '1', '49') -contains $xf.GetAttribute('numFmtId'))) }
+        }
+        $reader = New-PartXmlReader -Package $pkg -PartName $wb.Sheets[$sheet]
+        try {
+            while ($reader.Read()) {
+                if ($reader.NodeType -ne [System.Xml.XmlNodeType]::Element -or $reader.LocalName -ne 'c') { continue }
+                $ref = [string]$reader.GetAttribute('r')
+                if ($ref -notmatch ('^' + $column['置換後'] + '\d+$')) { continue }
+                $type = [string]$reader.GetAttribute('t')
+                if (-not $type -or $type -eq 'n') {
+                    $type = 'n'
+                    $style = [int]('0' + $reader.GetAttribute('s'))
+                    if ($style -lt $plain.Count -and -not $plain[$style]) { $type = 'd' }
+                }
+                $types[$ref] = $type
+            }
+        }
+        finally { $reader.Dispose() }
+    }
+    finally { $pkg.Zip.Dispose() }
+
+    $script:Written = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $count = 0; $blank = 0; $filled = 0
+    foreach ($no in $sheets[$sheet].Keys) {
+        if ($no -le $head) { continue }
+        $v = @{}
+        foreach ($n in $names) { $v[$n] = [string]$sheets[$sheet][$no][$column[$n]] }
+        $file = $v['フルパス'].Trim()
+        if (-not $file -or -not $v['種類'].Trim()) { continue }
+        $count++
+        $new = [string]$sheets[$sheet][$no][$column['置換後']]
+        $row = [pscustomobject]@{ No = $no; File = $v['ファイル'].Trim(); Path = $file; Location = $v['場所'].Trim(); Kind = $v['種類'].Trim(); Name = [string]$sheets[$sheet][$no][$column['名前']]
+            Old = $v['内容']; New = $null; Used = $false; Done = $false; Reason = '' }
+        if (-not $new.Trim() -or $new -ceq $row.Old) { $blank++ }
+        else {
+            $filled++
+            $row.New = $new
+            $type = $types[$column['置換後'] + $no]
+            if ($type -eq 'e') { $row.Reason = $script:WrittenWhy.Error }
+            elseif ($type -eq 'd') { $row.Reason = $script:WrittenWhy.Number2 }
+            elseif ($type -eq 'n') { if ($row.Old -match '^0\d' -or $new -match '\d{15}|E\+') { $row.Reason = $script:WrittenWhy.Zero } }
+            elseif ($row.Kind -eq '名前の定義') { $row.Reason = $script:WrittenWhy.Name }
+            elseif ($new.StartsWith('=') -and -not $row.Old.StartsWith('=')) { $row.Reason = $script:WrittenWhy.Start }
+            if (-not $row.Reason -and $row.Old.StartsWith('=') -and @('数式', '入力規則') -contains $row.Kind -and -not $new.StartsWith('=')) { $row.Reason = $script:WrittenWhy.Equal }
+        }
+        if (-not $script:Written.ContainsKey($file)) { $script:Written[$file] = New-Object System.Collections.Generic.List[object] }
+        $script:Written[$file].Add($row)
+    }
+    if ($count -eq 0) { throw "検索の結果に、見つかった箇所の行がありません: $FilePath" }
+    if ($filled -eq 0) { throw "「置換後」に、変える文がどの行にも書かれていません。変えたい行の「置換後」に、変えた後の文を書いて保存してください（「内容」を書き換えても、置き換わりません）: $FilePath" }
+    Write-Host ('検索の結果: {0}（置き換える {1} 行・空欄なので変えない {2} 行）' -f $FilePath, $filled, $blank)
+}
+
+function Get-WrittenFile {
+    #     一覧のファイルのうち、書き換えるもの（シート名を変えるときは、リンクを直すために全部）を、見つかった順に返す
+    $all = @($script:Written.Values | ForEach-Object { $_ } | Where-Object { $_.Kind -eq 'シート名' -and $null -ne $_.New -and -not $_.Reason }).Count -gt 0
+    foreach ($path in $script:Written.Keys) {
+        $rows = $script:Written[$path]
+        $change = @($rows | Where-Object { $null -ne $_.New -and -not $_.Reason })
+        if ($change.Count -eq 0 -and -not $all) { continue }
+        $why = ''
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $why = $script:WrittenWhy.Missing }
+        elseif (@('.xls', '.xlsb', '.doc') -contains [System.IO.Path]::GetExtension($path)) { $why = $script:WrittenWhy.OldFormat }
+        if ($why) { foreach ($r in $change) { $r.Reason = $why }; continue }
+        $info = New-Object System.IO.FileInfo($path)
+        # 検索したフォルダ（残すファイルのフォルダの分け方と、表示する名前を、検索の結果と同じにする）
+        $relative = $info.Name
+        $root = $info.DirectoryName
+        $name = $rows[0].File.Replace('/', '\')
+        if ($info.FullName.Replace('/', '\').EndsWith('\' + $name, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $relative = $info.FullName.Substring($info.FullName.Length - $name.Length)
+            $root = $info.FullName.Substring(0, $info.FullName.Length - $name.Length).TrimEnd('\', '/')
+        }
+        [pscustomobject]@{ Info = $info; Root = $root; Relative = $relative; IsWord = (Test-WordPath $info.FullName) }
+    }
+}
+
+function Set-WrittenFile {
+    #     これから調べるファイルの、一覧の行を用意する
+    param([string] $FilePath)
+    $script:WrittenRows = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::Ordinal)
+    $script:WrittenLast = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::Ordinal)
+    $set = [WrittenSet]::new()
+    $kinds = @{}
+    foreach ($r in $script:Written[$FilePath]) {
+        $r.Used = $false
+        $key = $r.Location + "`n" + $r.Kind
+        if (-not $script:WrittenRows.ContainsKey($key)) { $script:WrittenRows[$key] = New-Object System.Collections.Generic.List[object] }
+        $script:WrittenRows[$key].Add($r)
+        if ($null -eq $r.New -or $r.Reason) { continue }
+        [void]$set.Texts.Add([WrittenText]::Flat($r.Old))
+        $kinds[$r.Kind] = $true
+    }
+    $script:Rules = @()
+    $script:RuleChecks = @($set)
+    # 書いた行のある種類だけを調べる
+    $script:wantValue = $kinds.ContainsKey('値') -or $kinds.ContainsKey('段落') -or $kinds.ContainsKey('表')
+    $script:wantFormula = $kinds.ContainsKey('数式')
+    $script:wantComment = $kinds.ContainsKey('コメント')
+    $script:wantShape = $kinds.ContainsKey('図形')
+    $script:wantHeaderFooter = $kinds.ContainsKey('ヘッダー・フッター')
+    $script:wantValidation = $kinds.ContainsKey('入力規則')
+}
+
+function Find-WrittenRow {
+    #     場所（Invoke-Place の Place）・種類・いまの文が合う、一覧の行を返す（無いとき・「置換後」が空欄のときは $null）。
+    #     同じ場所に同じ文の箇所がいくつもあるときは、見つけた順に、一覧の行の順と合わせる（空欄の行も 1 つと数える）
+    param($Place, [string] $Kind, [string] $Text)
+    $location = [string]$Place.Sheet
+    if ($Place.Cell) { $location = '{0}!{1}' -f $Place.Sheet, $Place.Cell }
+    $key = $location.Trim() + "`n" + $Kind
+    $flat = [WrittenText]::Flat($Text)
+    $row = $null
+    if ($Place.Copy) { [void]$script:WrittenLast.TryGetValue($key + "`n" + $flat, [ref]$row) }
+    else {
+        $rows = $null
+        if (-not $script:WrittenRows.TryGetValue($key, [ref]$rows)) { return $null }
+        foreach ($r in $rows) {
+            if ($r.Used -or [WrittenText]::Flat($r.Old) -cne $flat) { continue }
+            if ($Place.Name -and $r.Name -and $r.Name.Trim() -cne ([string]$Place.Name).Trim()) { continue }
+            $row = $r
+            break
+        }
+        if (-not $row) { return $null }
+        $row.Used = $true
+        $script:WrittenLast[$key + "`n" + $flat] = $row
+    }
+    if (-not $row -or $null -eq $row.New -or $row.Reason) { return $null }
+    return $row
+}
+
+function Set-WrittenRule {
+    #     次の置換で使う規則を、一覧の行（Old・New。置換した箇所の記録なら Before・After）にする。$null なら、何も置換しない
+    param($Row, [switch] $Space)
+    # -SearchResult でないときは、指定された規則を変えない（ふつうの置換でも通る処理から呼ぶため）
+    if ($null -eq $script:Written) { return }
+    if (-not $Row) { $script:Rules = @(); return }
+    $old = $Row.Old; $new = $Row.New
+    if ($Row.PSObject.Properties['Before']) { $old = $Row.Before; $new = $Row.After }
+    $script:Rules = @([pscustomobject]@{ Find = $old; Rx = [WrittenText]::new($old, $new, [bool]$Space); To = $new; Literal = $false; Protect = $null; Parts = $null; Hit = $false; HitOriginal = $false })
+}
+
+function Set-WrittenReason {
+    param($Row, [string] $Reason)
+    if ($Row -and -not $Row.Reason) { $Row.Reason = $Reason }
+}
+
+function Complete-WrittenRow {
+    #     書いた文に置き換えた行に印を付けて、記録を返す
+    param($Row, $Place, [string] $Kind)
+    $Row.Done = $true
+    return New-ReplaceItem $Place.Sheet $Place.Cell $Kind $Row.Old $Row.New $Row.Name
+}
+
+function Get-ElementText {
+    #     文書の要素（セルの文字列・コメント・図形など）の、いまの文（Search-Excel と同じ）
+    param($Element)
+    if ($Element.SelectSingleNode("*[local-name()='p']")) { return Get-ShapeText (Get-ShapeTextLines (Get-BodyParagraphs $Element)) }
+    $nodes = $Element.SelectNodes(".//*[local-name()='t'][not(ancestor::*[local-name()='rPh'])]")
+    if ($nodes.Count -gt 0) { return Get-NodeText $nodes -Escaped }
+    return ConvertFrom-OoxmlEscape $Element.InnerText
+}
+
+function Invoke-WrittenPlace {
+    #     Invoke-Place の、-SearchResult のときの処理
+    param([System.Xml.XmlNode] $Element, [scriptblock] $Replace, $Place, [string] $Kind)
+    $text = Get-ElementText $Element
+    if ($null -ne $script:GraphicParts) { $row = Find-GraphicPart $text -Copy:([bool]$Place.Copy) } else { $row = Find-WrittenRow $Place $Kind $text }
+    if (-not $row) { return $null }
+    Set-WrittenRule $row
+    $res = & $Replace $Element
+    Set-WrittenRule $null
+    if (-not $res) { return $null }
+    if ($null -ne $script:GraphicParts) { return New-ReplaceItem $Place.Sheet $Place.Cell $Kind $res[0] $res[1] $Place.Name }
+    return Complete-WrittenRow $row $Place $Kind
+}
+
+function Set-LinesText {
+    #     文字の行の並び（図形・テキストボックス・Word のコメント）を、一覧に書いた文（いまの規則）にする。
+    #     変わらない行はそのまま残し、変わる行は上から順に組にする。行が減ったら残りの行を消し、増えたら最後の行に改行を足して入れる。
+    #     Remove: 行を消す関数の名前。返り値: 変えたら @(前, 後)、変わらなければ $null
+    param($Lines, [string] $Remove)
+    if (@($script:Rules).Count -eq 0) { return $null }
+    $rule = $script:Rules[0]
+    $row = $rule.Rx
+    $before = Get-ShapeText $Lines
+    $split = { param([string] $Text) , @($Text.Split([string[]]@('↵'), [System.StringSplitOptions]::None)) }
+    $old = & $split ([WrittenText]::ToLine($row.Old))
+    $new = & $split $row.New
+    # Word の空の段落は、一覧の文に出ていない
+    $at = New-Object System.Collections.Generic.List[int]
+    $texts = New-Object System.Collections.Generic.List[string]
+    $skipBlank = $Remove -eq 'Remove-WordLine'
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        $t = -join @($Lines[$i].Nodes | ForEach-Object { $_.InnerText })
+        if ($skipBlank -and -not $t.Trim()) { continue }
+        $at.Add($i); $texts.Add($t)
+    }
+    if ($skipBlank) {
+        if (@($old | Where-Object { -not $_.Trim() }).Count -gt 0) { $new = @($new | Where-Object { $_.Trim() }) }
+        $old = @($old | Where-Object { $_.Trim() })
+    }
+    else { while ($texts.Count -gt 0 -and -not $texts[$texts.Count - 1]) { $texts.RemoveAt($texts.Count - 1); $at.RemoveAt($at.Count - 1) } }
+    $same = { param([string] $A, [string] $B) [WrittenText]::Flat($A) -ceq [WrittenText]::Flat($B) }
+    if ($texts.Count -eq 0 -or -not (& $same ($texts -join '↵') ($old -join '↵'))) { return $null }
+
+    $head = 0
+    while ($head -lt $texts.Count -and $head -lt $new.Count -and (& $same $texts[$head] $new[$head])) { $head++ }
+    $foot = 0
+    while ($foot -lt $texts.Count - $head -and $foot -lt $new.Count - $head -and (& $same $texts[$texts.Count - 1 - $foot] $new[$new.Count - 1 - $foot])) { $foot++ }
+    $from = $texts.Count - $head - $foot
+    $to = $new.Count - $head - $foot
+    $target = @{}   # 行の番号（texts の） → 新しい文
+    if ($from -eq 0) {
+        # 行を足すだけのときは、上の行（いちばん上に足すときは、下の行）に続ける
+        $added = @(for ($k = 0; $k -lt $to; $k++) { $new[$head + $k] })
+        if ($head -gt 0) { $target[$head - 1] = (@($texts[$head - 1]) + $added) -join "`n" } else { $target[0] = ($added + @($texts[0])) -join "`n" }
+    }
+    for ($k = 0; $k -lt [math]::Min($from, $to); $k++) { $target[$head + $k] = $new[$head + $k] }
+    if ($from -gt 0 -and $to -gt $from) { $target[$head + $from - 1] = (@(for ($k = $from - 1; $k -lt $to; $k++) { $new[$head + $k] })) -join "`n" }
+    foreach ($i in $target.Keys) { if ($Lines[$at[$i]].Nodes.Count -eq 0) { $script:LinesFailed = $true; return $null } }
+
+    foreach ($i in $target.Keys) {
+        $nodes = $Lines[$at[$i]].Nodes.ToArray()
+        # 改行は、下で図形の改行（<a:br>）にする（Word は Write-WordPieces が <w:br> にする）
+        $line = [pscustomobject]@{ Old = $texts[$i]; New = $target[$i] }
+        Set-WrittenRule $line
+        [void](Invoke-RuleReplace $nodes $script:Rules[0])
+        if (-not $skipBlank) { foreach ($n in $nodes) { Split-ShapeRun $n } }
+    }
+    $script:Rules = @($rule)
+    for ($k = $from - 1; $k -ge $to; $k--) { if ($Lines.Count -gt 1) { & $Remove $Lines $at[$head + $k] } }
+    return @($before, $row.New)
+}
+
+function Split-ShapeRun {
+    #     図形の文字（<a:r> の <a:t>）の中の改行を、図形の改行（<a:br>）にする
+    param($TextNode)
+    $parts = @($TextNode.InnerText.Replace("`r`n", "`n").Split([char]10))
+    if ($parts.Count -le 1) { return }
+    $run = $TextNode.ParentNode
+    $TextNode.InnerText = $parts[0]
+    $last = $run
+    for ($i = 1; $i -lt $parts.Count; $i++) {
+        $br = $run.OwnerDocument.CreateElement($run.Prefix, 'br', $run.NamespaceURI)
+        $style = $run.SelectSingleNode("*[local-name()='rPr']")
+        if ($style) { [void]$br.AppendChild($style.CloneNode($true)) }
+        $next = $run.CloneNode($true)
+        $next.SelectSingleNode("*[local-name()='t']").InnerText = $parts[$i]
+        [void]$run.ParentNode.InsertAfter($br, $last)
+        [void]$run.ParentNode.InsertAfter($next, $br)
+        $last = $next
+    }
+}
+
+function Split-WrittenText {
+    #     区切り（セルの「 | 」・行の ↵ など）でつないだ文を、書いた文から、元の部分ごとの文に分ける。区切りの数が違えば $null。
+    #     Parts: 元の部分ごとの文（中に区切りと同じ文字があってもよい）
+    param([string] $New, [string[]] $Parts, [string] $Separator)
+    $pieces = @($New.Split([string[]]@($Separator), [System.StringSplitOptions]::None))
+    $counts = @($Parts | ForEach-Object { @(([string]$_).Split([string[]]@($Separator), [System.StringSplitOptions]::None)).Count })
+    if (($counts | Measure-Object -Sum).Sum -ne $pieces.Count) { return $null }
+    $at = 0
+    $result = New-Object System.Collections.Generic.List[string]
+    foreach ($n in $counts) { $result.Add(($pieces[$at..($at + $n - 1)] -join $Separator)); $at += $n }
+    return , $result.ToArray()
+}
+
+function Find-GraphicRow {
+    #     グラフ・SmartArt の、一覧の行を返す。一覧では 1 つの図の文字を ↵ でつないであるので、部分（タイトル・系列名・図の中の文字など）ごとに分けて、
+    #     $script:GraphicParts に入れる
+    param($Package, $Node, $Rels, $Place, [bool] $Shown)
+    $found = Get-GraphicFrameTexts -Package $Package -Frame $Node -DrawingRels $Rels -Shown:$Shown
+    $texts = @(foreach ($t in $found) { [WrittenText]::ToLine($t) })
+    if ($texts.Count -eq 0) { return $null }
+    $row = Find-WrittenRow $Place '図形' ($texts -join '↵')
+    if (-not $row) { return $null }
+    $new = Split-WrittenText ([WrittenText]::ToLine($row.New)) $texts '↵'
+    if ($null -eq $new) { Set-WrittenReason $row $script:WrittenWhy.Lines; return $null }
+    $script:GraphicParts = @(for ($i = 0; $i -lt $texts.Count; $i++) { [pscustomobject]@{ Old = $texts[$i]; New = $new[$i]; Used = $false } })
+    # 表を参照する文字（Word）は、同じ文字がいくつあっても、一覧には 1 回だけ出ている
+    $script:GraphicShared = $Shown
+    return $row
+}
+
+function Find-GraphicPart {
+    #     グラフ・SmartArt の中の文字に合う部分を返す（変えないなら $null）。Copy: 前に置き換えた部分の写し
+    param([string] $Text, [switch] $Copy)
+    $flat = [WrittenText]::Flat($Text)
+    foreach ($p in $script:GraphicParts) {
+        if ([WrittenText]::Flat($p.Old) -cne $flat) { continue }
+        if ($Copy) { if ($p.Old -cne $p.New) { return $p }; continue }
+        if ($p.Used -and -not $script:GraphicShared) { continue }
+        $p.Used = $true
+        if ($p.Old -ceq $p.New) { return $null }
+        return $p
+    }
+}
+
+function Test-FormulaText {
+    #     数式の変わるところが、" " で囲んだ文字だけか（ほかを変えると、参照先が変わったり、開けないファイルになったりする）。返り値: できない理由（できるなら空）
+    param([string] $Old, [string] $New)
+    $rx = '"(?:[^"]|"")*"'
+    if ([regex]::Replace([WrittenText]::ToLine($Old), $rx, '""').Trim() -cne [regex]::Replace([WrittenText]::ToLine($New), $rx, '""').Trim()) { return $script:WrittenWhy.Text }
+    foreach ($m in [regex]::Matches($New, $rx)) { if ($m.Length -gt 257) { return $script:WrittenWhy.Long } }
+    if ($New.Length -gt 8192) { return $script:WrittenWhy.Long }
+    return ''
+}
+
+function Set-FormulaRule {
+    #     数式（先頭の = を除いた文字）を、一覧に書いた数式にする規則を用意する
+    param([string] $SheetName, [string] $Ref, [string] $Text)
+    Set-WrittenRule $null
+    $row = Find-WrittenRow @{ Sheet = $SheetName; Cell = $Ref } '数式' ('=' + $Text)
+    if (-not $row) { return }
+    $why = Test-FormulaText $row.Old $row.New
+    if ($why) { Set-WrittenReason $row $why; return }
+    $row.Done = $true
+    Set-WrittenRule ([pscustomobject]@{ Old = $row.Old.TrimStart().Substring(1); New = $row.New.TrimStart().Substring(1) })
+}
+
+function Set-ValidationRule {
+    #     入力規則の文字（Get-ValidationTexts の 1 つ）を、一覧に書いた文にする規則を用意する
+    param([string] $SheetName, [string] $Ref, [string] $Name, $Validation)
+    Set-WrittenRule $null
+    $row = Find-WrittenRow @{ Sheet = $SheetName; Cell = $Ref; Name = $Name } '入力規則' $Validation.Text
+    if (-not $row) { return }
+    $why = ''
+    $old = $row.Old; $new = $row.New
+    if (-not $Validation.IsList -and -not $Validation.Attribute) {
+        $why = Test-FormulaText $old $new
+        $old = $old.TrimStart().Substring(1); $new = $new.TrimStart().Substring(1)
+    }
+    elseif ($new.Length -gt $(if ($Validation.Attribute -like '*Title') { 32 } elseif ($Validation.Attribute -eq 'error') { 225 } else { 255 })) { $why = $script:WrittenWhy.Long }
+    if ($why) { Set-WrittenReason $row $why; return }
+    $row.Done = $true
+    Set-WrittenRule ([pscustomobject]@{ Old = $old; New = $new })
+}
+
+function Set-HeaderFooterText {
+    #     ヘッダー・フッター（oddHeader などの要素）の、左・中央・右の文を、一覧に書いた文にする。返り値: 置き換えた位置ごとの記録
+    param($Element, [string] $SheetName, [string] $Label)
+    foreach ($key in @('L', 'C', 'R')) {
+        $tokens = Split-HeaderFooterText $Element.InnerText
+        $section = @((Get-HeaderFooterSections $tokens) | Where-Object { $_.Key -eq $key })[0]
+        if (-not $section) { continue }
+        $place = @{ Sheet = $SheetName; Name = ('{0}（{1}）' -f $Label, $section.Section) }
+        $row = Find-WrittenRow $place 'ヘッダー・フッター' $section.Text
+        if (-not $row) { continue }
+
+        # ページ番号などの項目で区切った、文字の並び（Tokens は文字、After はその並びの前にある区切りの番号）
+        $runs = New-Object System.Collections.Generic.List[object]
+        $runs.Add([pscustomobject]@{ Tokens = (New-Object System.Collections.Generic.List[object]); After = -1 })
+        $labels = New-Object System.Collections.Generic.List[string]
+        for ($i = 0; $i -lt $tokens.Count; $i++) {
+            $t = $tokens[$i]
+            if ($t.Section -ne $key) { continue }
+            if ($t.Kind -eq 'Field') { $labels.Add($t.InnerText); $runs.Add([pscustomobject]@{ Tokens = (New-Object System.Collections.Generic.List[object]); After = $i }) }
+            else {
+                if ($t.Kind -eq 'Text') { $runs[$runs.Count - 1].Tokens.Add($t) }
+                if ($runs[$runs.Count - 1].Tokens.Count -eq 0) { $runs[$runs.Count - 1].After = $i }
+            }
+        }
+        $new = [WrittenText]::ToLine($row.New)
+        $written = @([regex]::Matches($new, $fieldLabels) | ForEach-Object { $_.Value })
+        if (($written -join "`n") -cne ($labels -join "`n")) { Set-WrittenReason $row $script:WrittenWhy.Field; continue }
+        $texts = [regex]::Split($new, $fieldLabels)
+        for ($i = $runs.Count - 1; $i -ge 0; $i--) {
+            $run = $runs[$i]
+            $old = -join @($run.Tokens | ForEach-Object { $_.InnerText })
+            if ($run.Tokens.Count -eq 0) {
+                if ($texts[$i]) { $tokens.Insert($run.After + 1, [pscustomobject]@{ Section = $key; Kind = 'Text'; Raw = ''; InnerText = $texts[$i].Replace('↵', "`n") }) }
+                continue
+            }
+            Set-WrittenRule ([pscustomobject]@{ Old = $old; New = $texts[$i] })
+            [void](Invoke-TextReplace $run.Tokens.ToArray())
+            Set-WrittenRule $null
+        }
+        $text = Join-HeaderFooterText $tokens
+        if ($text.Length -gt 255) { Set-WrittenReason $row $script:WrittenWhy.Long; continue }
+        $Element.InnerText = $text
+        Complete-WrittenRow $row $place 'ヘッダー・フッター'
+    }
+}
+
+function Get-WrittenSheetRow {
+    #     シート名を変える行（無ければ $null）
+    param([string] $Name)
+    $rows = $null
+    if (-not $script:WrittenRows.TryGetValue($Name.Trim() + "`nシート名", [ref]$rows)) { return $null }
+    foreach ($r in $rows) { if ($null -ne $r.New -and -not $r.Reason -and [WrittenText]::Flat($r.Old) -ceq [WrittenText]::Flat($Name)) { return $r } }
+}
+
+function Get-WrittenSheetName {
+    param([string] $Name)
+    $row = Get-WrittenSheetRow $Name
+    if ($row) { return $row.New.Trim().Replace('↵', "`n") }
+    return $Name
+}
+
+function Set-ThreadNoteRule {
+    #     スレッド形式のコメントの互換用のメモ（全部のコメントの文が 1 つに入っている）を、置き換えたコメントに合わせる規則を用意する
+    param($Items)
+    $script:Rules = @(foreach ($it in $Items) {
+            $lines = @($it.Before.Split([string[]]@('↵'), [System.StringSplitOptions]::None) | ForEach-Object { [regex]::Escape($_.Trim()) })
+            New-ReplaceRule ('(?-i)(?<=\n[ \t]*)' + ($lines -join '[ \t]*\r?\n[ \t]*') + '(?=[ \t]*(?:\r?\n|\z))') $it.After.Replace('$', '$$').Replace('↵', "`n") $false
+        })
+}
+
+function Update-WrittenStrings {
+    #     共有文字列のセルを、一覧に書いた文にする。同じ文字列を使うセルでも、セルごとに違う文にできるように、新しい文字列を足してセルを付け替える
+    #     （Repoint: シートのパーツ → セル番地 → 新しい番号）。返り値: 変えたか
+    param($Package, [string] $PartName, $Sheets, $Items, [hashtable] $Repoint, [hashtable] $Changes)
+    $doc = Read-PartXmlForEdit -Package $Package -PartName $PartName
+    $list = @($doc.DocumentElement.SelectNodes("*[local-name()='si']"))
+    $texts = @{}
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        if (-not (Test-RichTextMatch $list[$i])) { continue }
+        $text = Get-ElementText $list[$i]
+        if (Test-AnyRuleMatch $text) { $texts[$i] = $text }
+    }
+    if ($texts.Count -eq 0) { return $false }
+    $uses = @{}   # 番号 → @{ Kept（変えないセルの数）; Texts（新しい文 → セルの並び） }
+    foreach ($i in $texts.Keys) { $uses[$i] = @{ Kept = 0; Texts = (New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::Ordinal)) } }
+    foreach ($sh in $Sheets) {
+        if ($sh.IsChart) { continue }
+        foreach ($x in (Get-SharedStringCells $Package $sh $texts)) {
+            $place = @{ Sheet = $sh.Name; Cell = $x.Ref }
+            $row = $null
+            if ($x.Ref) { $row = Find-WrittenRow $place '値' $texts[$x.Index] }
+            if ($row -and $sh.Headers.ContainsKey($x.Ref)) { Set-WrittenReason $row $script:WrittenWhy.Header; $row = $null }
+            $use = $uses[$x.Index]
+            if (-not $row) { $use.Kept++; continue }
+            if (-not $use.Texts.ContainsKey($row.New)) { $use.Texts[$row.New] = New-Object System.Collections.Generic.List[object] }
+            $use.Texts[$row.New].Add([pscustomobject]@{ Sheet = $sh; Place = $place; Row = $row })
+        }
+    }
+    $root = $doc.DocumentElement
+    $added = 0; $changed = $false
+    foreach ($i in @($uses.Keys | Sort-Object)) {
+        $alone = $uses[$i].Kept -eq 0 -and $uses[$i].Texts.Count -eq 1
+        foreach ($new in $uses[$i].Texts.Keys) {
+            $cells = $uses[$i].Texts[$new]
+            $si = $list[$i]
+            if (-not $alone) { $si = $list[$i].CloneNode($true) }
+            Set-WrittenRule $cells[0].Row
+            $res = Invoke-RichTextReplace $si
+            Set-WrittenRule $null
+            if (-not $res) { continue }
+            $changed = $true
+            if (-not $alone) { [void]$root.AppendChild($si) }
+            foreach ($c in $cells) {
+                if (-not $alone) {
+                    if (-not $Repoint.ContainsKey($c.Sheet.Part)) { $Repoint[$c.Sheet.Part] = @{} }
+                    $Repoint[$c.Sheet.Part][$c.Place.Cell] = $list.Count + $added
+                }
+                $Items.Add((Complete-WrittenRow $c.Row $c.Place '値'))
+            }
+            if (-not $alone) { $added++ }
+        }
+    }
+    if (-not $changed) { return $false }
+    if ($added -gt 0 -and $root.HasAttribute('uniqueCount')) { $root.SetAttribute('uniqueCount', [string]([int]$root.GetAttribute('uniqueCount') + $added)) }
+    $Changes[$PartName.ToLowerInvariant()] = ConvertTo-XmlString $doc
+    return $true
+}
+
+function Set-WordBlockText {
+    #     Word の段落・表の行（Get-WordBlocks）を、一覧に書いた文にする。返り値: 書き換えた w:t の並び（できなければ $null）
+    param($Block, $Row, $Nsm)
+    $written = New-Object System.Collections.Generic.List[object]
+    if ($Block.Kind -ne '表') {
+        $pieces = Get-WordPieces $Block.Node $Nsm
+        Set-WrittenRule $Row
+        $res = Invoke-TextReplace $pieces
+        Set-WrittenRule $null
+        if (-not $res) { return $null }
+        foreach ($t in @(Write-WordPieces $pieces $Nsm)) { $written.Add($t) }
+        return , $written
+    }
+
+    $flat = { param([string] $Text) ($Text -replace '\s*\n\s*', ' ') }
+    $new = [WrittenText]::ToLine($Row.New)
+    if ($new.EndsWith(' |')) { $new += ' ' }   # 最後のセルが空のとき、書いた人が消しやすい空白を補う
+    if ($new.StartsWith('| ')) { $new = ' ' + $new }
+    $old = @($Block.Cells | ForEach-Object { & $flat $_ })
+    $texts = Split-WrittenText $new $old ' | '
+    if ($null -eq $texts) { Set-WrittenReason $Row $script:WrittenWhy.Cells; return $null }
+    $plan = New-Object System.Collections.Generic.List[object]    # @{ Paragraph; Old; New }
+    for ($c = 0; $c -lt $old.Count; $c++) {
+        if ([WrittenText]::Flat($texts[$c]) -ceq [WrittenText]::Flat($old[$c])) { continue }
+        $paras = @(foreach ($p in $Block.Paragraphs[$c]) { $t = Get-WordParagraphText $p $Nsm; if ($t) { [pscustomobject]@{ Paragraph = $p; Old = (& $flat $t); New = '' } } })
+        if ($paras.Count -eq 0) { Set-WrittenReason $Row $script:WrittenWhy.Empty; return $null }
+        if ($paras.Count -eq 1) { $paras[0].New = $texts[$c]; $plan.Add($paras[0]); continue }
+        # いくつもの段落をつないだ文なので、変える部分がどの段落かを見て、段落ごとの文にする
+        $joined = @($paras | ForEach-Object { $_.Old }) -join ' '
+        $edits = @([WrittenText]::new($joined, $texts[$c], $false).Matches($joined))
+        $start = 0; $used = 0
+        foreach ($p in $paras) {
+            $end = $start + $p.Old.Length
+            $text = $p.Old
+            for ($k = $edits.Count - 1; $k -ge 0; $k--) {
+                $from = $edits[$k].Index; $length = $edits[$k].Length; $add = $edits[$k].New
+                # 段落の先頭に足すときは、前の段落との間の空白と一緒になっている
+                if ($from -eq $start - 1 -and $add.StartsWith(' ')) { $from++; $length--; $add = $add.Substring(1) }
+                if ($from -lt $start -or $from + $length -gt $end) { continue }
+                $text = $text.Remove($from - $start, $length).Insert($from - $start, $add)
+                $used++
+            }
+            if ($text -cne $p.Old) { $p.New = $text; $plan.Add($p) }
+            $start = $end + 1
+        }
+        if ($used -ne $edits.Count) { Set-WrittenReason $Row $script:WrittenWhy.Paragraph; return $null }
+    }
+    foreach ($p in $plan) {
+        $pieces = Get-WordPieces $p.Paragraph $Nsm
+        Set-WrittenRule ([pscustomobject]@{ Old = $p.Old; New = $p.New }) -Space
+        if (Invoke-TextReplace $pieces) { foreach ($t in @(Write-WordPieces $pieces $Nsm)) { $written.Add($t) } }
+        Set-WrittenRule $null
+    }
+    if ($written.Count -eq 0 -and $plan.Count -eq 0) { return $null }
+    return , $written
+}
+
+function Set-LeftReason {
+    #     書いた文に置き換えられなかった行の理由を、いまのファイルを見て決める
+    param([string] $FilePath)
+    $left = @($script:Written[$FilePath] | Where-Object { $null -ne $_.New -and -not $_.Done -and -not $_.Reason })
+    if ($left.Count -eq 0) { return }
+    $now = @{}
+    foreach ($h in @(& (Join-Path $PSScriptRoot 'Search-Excel.ps1') -Pattern '(?s).' -Path $FilePath -IncludeWord 6>$null 3>$null)) {
+        $key = $h.Location + "`n" + $h.Kind
+        if (-not $now.ContainsKey($key)) { $now[$key] = New-Object System.Collections.Generic.List[string] }
+        $now[$key].Add([WrittenText]::Flat($h.Text))
+    }
+    $done = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::Ordinal)
+    foreach ($r in $script:Written[$FilePath]) { if ($r.Done) { [void]$done.Add($r.Location + "`n" + $r.Kind + "`n" + $r.Old) } }
+    $cells = New-Object System.Collections.Generic.List[object]    # 文字でないかもしれないセル
+    foreach ($r in $left) {
+        $key = $r.Location + "`n" + $r.Kind
+        $texts = $now[$key]
+        if ($null -eq $texts) { $r.Reason = $script:WrittenWhy.Gone; continue }
+        if ($texts -ccontains [WrittenText]::Flat($r.New)) { $r.Reason = $script:WrittenWhy.Already; continue }
+        if ($texts -cnotcontains [WrittenText]::Flat($r.Old)) { $r.Reason = $script:WrittenWhy.Changed; continue }
+        if ($done.Contains($key + "`n" + $r.Old)) { $r.Reason = $script:WrittenWhy.Twice; continue }
+        $r.Reason = $script:WrittenWhy.Other
+        if ($r.Kind -eq '値' -and $r.Location.Contains('!')) { $cells.Add($r) }
+    }
+    if ($cells.Count -eq 0) { return }
+    $pkg = Open-ZipPackage -FilePath $FilePath
+    try {
+        $parts = (Get-WorkbookSheetParts $pkg).Sheets
+        foreach ($g in @($cells | Group-InOrder { $_.Location.Substring(0, $_.Location.LastIndexOf('!')) })) {
+            if (-not $parts.Contains($g.Name)) { continue }
+            $rows = @{}
+            foreach ($r in $g.Group) { $rows[$r.Location.Substring($g.Name.Length + 1)] = $r }
+            $reader = New-PartXmlReader -Package $pkg -PartName $parts[$g.Name]
+            $r = $null
+            try {
+                while ($reader.Read()) {
+                    if ($reader.NodeType -ne [System.Xml.XmlNodeType]::Element) { continue }
+                    if ($reader.LocalName -eq 'c') {
+                        $r = $rows[[string]$reader.GetAttribute('r')]
+                        # 数・日付・TRUE・エラー（文字は s・str・inlineStr）
+                        if ($r -and @('', 'n', 'd', 'b', 'e') -contains [string]$reader.GetAttribute('t')) { $r.Reason = $script:WrittenWhy.Number }
+                    }
+                    elseif ($r -and $reader.LocalName -eq 'f') { $r.Reason = $script:WrittenWhy.Formula }
+                }
+            }
+            finally { $reader.Dispose() }
+        }
+    }
+    finally { $pkg.Zip.Dispose() }
+}
+
+function Write-WrittenNotice {
+    #     書いた文に置き換えられなかった行を、理由ごとに知らせる
+    $left = @($script:Written.Values | ForEach-Object { $_ } | Where-Object { $null -ne $_.New -and $_.Reason } | Sort-Object No)
+    foreach ($g in @($left | Group-InOrder Reason)) {
+        $places = @($g.Group | Select-Object -First 5 | ForEach-Object { '{0} 行目 {1}（{2}）' -f $_.No, $_.Location, $_.File }) -join '、'
+        if ($g.Count -gt 5) { $places += ' ほか {0} 行' -f ($g.Count - 5) }
+        if ($g.Name -ceq $script:WrittenWhy.Already) { Write-Host ('もう置き換えてある行（{0} 行）: {1}' -f $g.Count, $places) }
+        else { Write-Warning ('置き換えていない行があります（{0} 行）: {1}。{2}' -f $g.Count, $places, $g.Name) }
+    }
+}
 
 # ---------------------------------------------------------------- 図形・グラフ・SmartArt
 
@@ -1090,6 +1904,7 @@ function Update-ChartText {
     if ($null -ne $Shown) {
         $said = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)    # 項目名は系列ごとに同じものがあるので、記録は 1 回だけ（置換前の文字 → 記録）
         foreach ($n in @($doc.SelectNodes("//*[local-name()='strCache' or local-name()='multiLvlStrCache']//*[local-name()='v'] | //*[local-name()='txData'][*[local-name()='f']]/*[local-name()='v'] | //*[local-name()='strDim']//*[local-name()='pt']"))) {
+            if ($null -ne $script:Written) { Set-WrittenRule (Find-GraphicPart $n.InnerText) }
             $res = Invoke-TextReplace @($n)
             if (-not $res) { continue }
             if (-not $said.ContainsKey($res[0])) {
@@ -1140,10 +1955,11 @@ function Update-SmartArtText {
         $paras = Get-BodyParagraphs $t
         $key = '{0}|{1}' -f $paras.Count, (Get-ShapeText (Get-ShapeTextLines $paras))
         $item = Invoke-Place $t $replaceShapeText $Place '図形'
-        if (-not $item) { continue }
-        $result.Add($item)
-        if (-not $nodes.ContainsKey($key)) { $nodes[$key] = @{ Count = $paras.Count; Keep = (New-Object System.Collections.Generic.List[bool]); At = 0 } }
-        $nodes[$key].Keep.Add([bool]$item.Keep)
+        if (-not $item -and $null -eq $script:Written) { continue }
+        if ($item) { $result.Add($item) }
+        if (-not $nodes.ContainsKey($key)) { $nodes[$key] = @{ Count = $paras.Count; Keep = (New-Object System.Collections.Generic.List[bool]); Items = (New-Object System.Collections.Generic.List[object]); At = 0 } }
+        $nodes[$key].Keep.Add(($null -eq $item -or [bool]$item.Keep))
+        $nodes[$key].Items.Add($item)
     }
     if (@($result | Where-Object { -not $_.Keep }).Count -eq 0) { return , $result }
     $Changes[$PartName.ToLowerInvariant()] = ConvertTo-XmlString $doc
@@ -1168,6 +1984,7 @@ function Update-SmartArtText {
                 $node = $nodes[('{0}|{1}' -f $n, (Get-ShapeText (Get-ShapeTextLines $group)))]
                 if ($null -eq $node) { continue }
                 $keep = $node.Keep[[math]::Min($node.At, $node.Keep.Count - 1)]
+                if ($null -ne $script:Written) { Set-WrittenRule $node.Items[[math]::Min($node.At, $node.Keep.Count - 1)] }
                 $node.At++
                 if (-not $keep -and (Invoke-ShapeTextReplace $group)) { $edited = $true }
                 $step = $n
@@ -1194,6 +2011,15 @@ function Update-GraphicText {
     if (-not $id) { return , $none }
     $target = @($Rels | Where-Object { $_.Id -eq $id })[0]
     if ($null -eq $target) { return , $none }
+    $row = $null
+    if ($null -ne $script:Written) {
+        $row = Find-GraphicRow $Package $Node $Rels $Place ($null -ne $Shown)
+        if (-not $row) { return , $none }
+        try { if ($chart) { [void](Update-ChartText $Package $target.Target $Changes $Place $Shown) } else { [void](Update-SmartArtText $Package $target.Target $Rels $Changes $Place) } }
+        finally { $script:GraphicParts = $null; Set-WrittenRule $null }
+        $none.Add((Complete-WrittenRow $row $Place '図形'))
+        return , $none
+    }
     if ($chart) { return , (Update-ChartText $Package $target.Target $Changes $Place $Shown) }
     return , (Update-SmartArtText $Package $target.Target $Rels $Changes $Place)
 }
@@ -1335,7 +2161,7 @@ function Get-NameChange {
             $name = $s.GetAttribute('name')
             [void]$result.All.Add($name)
             $new = $name
-            if (Test-SheetIncluded $name $s.GetAttribute('state')) { $new = Get-RuledName $name }
+            if (Test-SheetIncluded $name $s.GetAttribute('state')) { if ($null -ne $script:Written) { $new = Get-WrittenSheetName $name } else { $new = Get-RuledName $name } }
             $reason = ''
             if ($new -cne $name) {
                 $reason = Get-SheetNameProblem $new
@@ -2291,7 +3117,10 @@ function Get-ReplacePlan {
         $renames = $IncludeName -and ($change.Sheets.Count + $change.Names.Count) -gt 0
         if ($IncludeName) {
             foreach ($n in $change.Notes) { $warnings.Add("置換できません: $n") }
-            foreach ($s in $change.Sheets.Keys) { $items.Add((New-ReplaceItem $s $null 'シート名' $s $change.Sheets[$s])) }
+            foreach ($s in $change.Sheets.Keys) {
+                $items.Add((New-ReplaceItem $s $null 'シート名' $s $change.Sheets[$s]))
+                if ($null -ne $script:Written) { [void](Complete-WrittenRow (Get-WrittenSheetRow $s) @{ Sheet = $s } 'シート名') }
+            }
             foreach ($n in $change.Names.Keys) { $items.Add((New-NameItem $n $change.Names[$n])) }
             foreach ($it in $change.Kept) { $items.Add($it) }
         }
@@ -2323,7 +3152,9 @@ function Get-ReplacePlan {
         $repoint = @{}    # シートのパーツ → (セル番地 → 新しい共有文字列の番号)
         $sstDoc = $null
         $sstChanged = @{}
-        if ($wantValue -and $sstPart) {
+        $wrote = $false
+        if ($null -ne $script:Written) { $wrote = $wantValue -and $sstPart -and (Update-WrittenStrings $pkg $sstPart $sheets $items $repoint $changes) }
+        elseif ($wantValue -and $sstPart) {
             $sstDoc = Read-PartXmlForEdit -Package $pkg -PartName $sstPart
             $siList = @($sstDoc.DocumentElement.SelectNodes("*[local-name()='si']"))
             for ($i = 0; $i -lt $siList.Count; $i++) {
@@ -2374,7 +3205,7 @@ function Get-ReplacePlan {
 
         # ---- シートごと: セル内の文字列・共有文字列の付け替え・数式、コメント、図形
         $formulaChanged = $false
-        $valueChanged = @($sstChanged.Values | Where-Object { $_.In.Count -gt 0 }).Count -gt 0
+        $valueChanged = $wrote -or @($sstChanged.Values | Where-Object { $_.In.Count -gt 0 }).Count -gt 0
         foreach ($sh in $sheets) {
             if (-not $sh.Included) { continue }
             if ($sh.IsChart) {
@@ -2385,7 +3216,7 @@ function Get-ReplacePlan {
             $raw = Get-SheetText $pkg $sh
             if ($null -eq $raw) { continue }
             $sh.Text = $null   # もう使わない
-            if ($wantValue -or $wantFormula) { $sh.Left = Find-LeftText $raw $sheets.Name }
+            if (($wantValue -or $wantFormula) -and $null -eq $script:Written) { $sh.Left = Find-LeftText $raw $sheets.Name }
             if ($numberCells.ContainsKey($sh.Name)) { $leftNumbers += @(Get-LeftPlace $sh.Name @(Select-NumberCell $raw $numberCells[$sh.Name])) }
             $needCells = $repoint.ContainsKey($sh.Part) -or ($wantValue -and $raw.Contains('inlineStr')) -or ($wantFormula -and $raw -match '<(\w+:)?f[ >]')
             $needSheet = $needCells -or
@@ -2414,7 +3245,8 @@ function Get-ReplacePlan {
                     if ($wantValue -and $c.GetAttribute('t') -eq 'inlineStr') {
                         $is = $c.SelectSingleNode("*[local-name()='is']")
                         if ($is -and $sh.Headers.ContainsKey($ref)) {
-                            if (Test-AnyRuleMatch (ConvertFrom-OoxmlEscape $is.InnerText)) { $skippedHeaders.Add(('{0}!{1}' -f $sh.Name, $ref)) }
+                            if ($null -ne $script:Written) { Set-WrittenReason (Find-WrittenRow @{ Sheet = $sh.Name; Cell = $ref } '値' (Get-ElementText $is)) $script:WrittenWhy.Header }
+                            elseif (Test-AnyRuleMatch (ConvertFrom-OoxmlEscape $is.InnerText)) { $skippedHeaders.Add(('{0}!{1}' -f $sh.Name, $ref)) }
                         }
                         elseif ($is -and (Test-RichTextMatch $is)) {
                             $item = Invoke-Place $is $replaceRichText @{ Sheet = $sh.Name; Cell = $ref } '値'
@@ -2427,6 +3259,7 @@ function Get-ReplacePlan {
                         else {
                             $f = $c.SelectSingleNode("*[local-name()='f']")
                             if ($f -and $f.InnerText) {
+                                if ($null -ne $script:Written) { Set-FormulaRule $sh.Name $ref $f.InnerText }
                                 $res = Invoke-TextReplace @($f)
                                 if ($res) {
                                     $item = New-ReplaceItem $sh.Name $ref '数式' ('=' + $res[0]) ('=' + $res[1])
@@ -2474,6 +3307,7 @@ function Get-ReplacePlan {
                         if ($null -eq $text) { continue }
                         $ref = $cm.GetAttribute('ref')
                         if ($threaded.ContainsKey($ref)) {
+                            if ($null -ne $script:Written) { Set-ThreadNoteRule @($items | Where-Object { $_.Kind -eq 'コメント' -and $_.Sheet -eq $sh.Name -and $_.Cell -eq $ref }) }
                             if (-not $keptThread.ContainsKey($ref) -and (Invoke-RichTextReplace $text)) { $edited = $true }
                             continue
                         }
@@ -2684,7 +3518,7 @@ function Update-WordSources {
     #     置換した文字のうち、別のところから表示しているものは、開いたとき・更新したときに元の文字に戻るので、元のほうも置換する:
     #     文書のプロパティ・カスタム XML とつながった内容コントロール（w:dataBinding。表紙のタイトルなど）と、プロパティを表示するフィールド（TITLE・DOCPROPERTY など）。
     #     ほかの文書やファイル名などから表示しているフィールドは直せないので、名前を Unfixed に足す。返り値: 置換したプロパティの記録
-    param($Package, $Doc, $Nsm, $Nodes, [hashtable] $Sources, [hashtable] $Unfixed)
+    param($Package, $Doc, $Nsm, $Nodes, [hashtable] $Sources, [hashtable] $Unfixed, $Rows)
 
     $wanted = New-Object System.Collections.Generic.List[object]    # @{ Part; Find（要素を探す処理）; Label }
     $fields = $null
@@ -2702,7 +3536,7 @@ function Update-WordSources {
                     if ((Read-PartXml -Package $Package -PartName $name).DocumentElement.GetAttribute('itemID', 'http://schemas.openxmlformats.org/officeDocument/2006/customXml') -eq $id) { $part = $name -replace 'itemprops(\d+)\.xml$', 'item$1.xml' }
                 }
             }
-            if ($part) { $wanted.Add([pscustomobject]@{ Part = $part; XPath = $binding.GetAttribute('xpath', $wordNs); Prefixes = $binding.GetAttribute('prefixMappings', $wordNs); Label = $null }) }
+            if ($part) { $wanted.Add([pscustomobject]@{ Part = $part; XPath = $binding.GetAttribute('xpath', $wordNs); Prefixes = $binding.GetAttribute('prefixMappings', $wordNs); Label = $null; Text = (-join @($sdt.SelectNodes('w:sdtContent//w:t', $Nsm) | ForEach-Object { $_.InnerText })) }) }
         }
         if ($null -eq $fields) { $fields = Get-WordFieldCodes $Doc $Nsm }
         foreach ($code in @($fields[$t])) {
@@ -2711,9 +3545,11 @@ function Update-WordSources {
             $kind = $words[0].ToUpperInvariant()
             $key = $kind.ToLowerInvariant()
             if ($kind -eq 'DOCPROPERTY' -and $words.Count -gt 1) { $key = $words[1].ToLowerInvariant() }
+            # 同じ段落の中で、同じフィールドが表示している文字
+            $shownText = -join @($t.SelectNodes('ancestor::w:p[1]//w:t', $Nsm) | Where-Object { $fields[$_] -and @($fields[$_]) -ccontains $code } | ForEach-Object { $_.InnerText })
             if (@('TITLE', 'SUBJECT', 'KEYWORDS', 'COMMENTS', 'DOCPROPERTY') -contains $kind) {
-                if ($wordProperties.ContainsKey($key)) { $wanted.Add([pscustomobject]@{ Part = $wordProperties[$key][0]; XPath = ("//*[local-name()='{0}']" -f $wordProperties[$key][1]); Prefixes = ''; Label = $wordProperties[$key][2] }) }
-                elseif ($words.Count -gt 1) { $wanted.Add([pscustomobject]@{ Part = 'docProps/custom.xml'; XPath = ("//*[local-name()='property'][translate(@name,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='{0}']/*" -f $key.Replace("'", '')); Prefixes = ''; Label = $words[1] }) }
+                if ($wordProperties.ContainsKey($key)) { $wanted.Add([pscustomobject]@{ Part = $wordProperties[$key][0]; XPath = ("//*[local-name()='{0}']" -f $wordProperties[$key][1]); Prefixes = ''; Label = $wordProperties[$key][2]; Text = $shownText }) }
+                elseif ($words.Count -gt 1) { $wanted.Add([pscustomobject]@{ Part = 'docProps/custom.xml'; XPath = ("//*[local-name()='property'][translate(@name,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='{0}']/*" -f $key.Replace("'", '')); Prefixes = ''; Label = $words[1]; Text = $shownText }) }
             }
             elseif (@('FILENAME', 'AUTHOR', 'LASTSAVEDBY', 'USERNAME', 'USERINITIALS', 'USERADDRESS', 'TEMPLATE', 'INFO', 'DOCVARIABLE', 'MERGEFIELD', 'LINK', 'INCLUDETEXT', 'DATABASE') -contains $kind) { $Unfixed[$kind] = $true }
         }
@@ -2734,7 +3570,13 @@ function Update-WordSources {
         # いくつものところに表示していても、置換するのは 1 回だけ
         if ($source.Done.ContainsKey($node)) { continue }
         $source.Done[$node] = $true
-        $res = Invoke-StringReplace ([string]$node.InnerText)
+        if ($null -ne $script:Written) {
+            # 書いた文に置き換えた箇所に出ていた文字だけを、いま表示している文字に合わせる
+            $value = [string]$node.InnerText
+            $res = $null
+            if ($value -and $value -cne $w.Text -and @($Rows | Where-Object { $_.Done -and $_.Old.Contains($value) }).Count -gt 0) { $res = @($value, $w.Text) }
+        }
+        else { $res = Invoke-StringReplace ([string]$node.InnerText) }
         if (-not $res) { continue }
         $node.InnerText = $res[1]
         $source.Changed = $true
@@ -2779,6 +3621,17 @@ function Get-WordReplacePlan {
                 }
                 if (-not $want) { continue }
                 if ($b.Kind -eq '表') { $itemKind = '表' } else { $itemKind = $kind }
+                if ($null -ne $script:Written) {
+                    $place = @{ Sheet = $part.Name; Cell = $b.Cell }
+                    $row = Find-WrittenRow $place $itemKind $b.Text
+                    if (-not $row) { continue }
+                    $texts = Set-WordBlockText $b $row $nsm
+                    if ($null -eq $texts) { continue }
+                    foreach ($t in $texts) { $written.Add($t) }
+                    $edited = $true
+                    $items.Add((Complete-WrittenRow $row $place $itemKind))
+                    continue
+                }
                 foreach ($cell in $b.Paragraphs) {
                     foreach ($p in $cell) {
                         $pieces = Get-WordPieces $p $nsm
@@ -2797,11 +3650,20 @@ function Get-WordReplacePlan {
                 # 互換用の写し（mc:Fallback）も同じように置換する（記録は 1 回だけ）
                 $boxes = @(Get-WordTextBoxes $part.Doc $nsm) + @($part.Doc.SelectNodes('//w:txbxContent[ancestor::mc:Fallback]', $nsm) | ForEach-Object { [pscustomobject]@{ Name = $null; Node = $_ } })
                 $keptBoxes = @{}   # -Selection で選んでいないテキストボックス（mc:AlternateContent）
+                $boxRows = @{}     # -SearchResult のとき: テキストボックス（mc:AlternateContent） → 一覧の行
                 foreach ($box in $boxes) {
                     $lines = Get-WordTextLines (Get-WordTextBoxParagraphs $box.Node $nsm) $nsm
                     $pieces = @($lines | ForEach-Object { $_.Nodes })
                     $parent = $box.Node.SelectSingleNode('ancestor::mc:AlternateContent[1]', $nsm)
                     if (-not $box.Name -and $parent -and $keptBoxes.ContainsKey($parent)) { continue }
+                    if ($null -ne $script:Written) {
+                        # 互換用の写しは、元のテキストボックスと同じ行を使う
+                        $place = @{ Sheet = $part.Name; Cell = $box.Name; Name = $box.Name }
+                        if ($box.Name) { $row = Find-WrittenRow $place '図形' (Get-WordTextBoxText $box.Node $nsm); if ($parent) { $boxRows[$parent] = $row } }
+                        elseif ($parent) { $row = $boxRows[$parent] }
+                        else { $row = $null }
+                        Set-WrittenRule $row
+                    }
                     if ($box.Name -and $null -ne $script:Places) {
                         # 行を消すと元に戻せないので、先に、すぐ後ろに置いた写しで試して決める
                         $copy = $box.Node.CloneNode($true)
@@ -2816,8 +3678,12 @@ function Get-WordReplacePlan {
                     if (-not $res) { continue }
                     $edited = $true
                     foreach ($t in @(Write-WordPieces $pieces $nsm)) { $written.Add($t) }
-                    if ($box.Name) { $items.Add((New-ReplaceItem $part.Name $box.Name '図形' $res[0] $res[1] $box.Name)) }
+                    if ($box.Name) {
+                        $items.Add((New-ReplaceItem $part.Name $box.Name '図形' $res[0] $res[1] $box.Name))
+                        if ($null -ne $script:Written) { $items[$items.Count - 1] = Complete-WrittenRow $row $place '図形' }
+                    }
                 }
+                Set-WrittenRule $null
                 $rels = $null
                 foreach ($g in @(Get-WordGraphics $part.Doc)) {
                     if ($null -eq $rels) { $rels = Get-PartRelationships -Package $pkg -PartName $part.Part }
@@ -2828,7 +3694,7 @@ function Get-WordReplacePlan {
             }
 
             if (-not $edited) { continue }
-            foreach ($it in @(Update-WordSources $pkg $part.Doc $nsm $written $sources $unfixed)) { $items.Add($it) }
+            foreach ($it in @(Update-WordSources $pkg $part.Doc $nsm $written $sources $unfixed $(if ($null -ne $script:Written) { $script:Written[$FilePath] }))) { $items.Add($it) }
             $changes[$part.Part.ToLowerInvariant()] = ConvertTo-XmlString $part.Doc
         }
 
@@ -2838,6 +3704,20 @@ function Get-WordReplacePlan {
                 $nsm = New-WordNamespaceManager $doc
                 $edited = $false
                 foreach ($cm in $doc.SelectNodes('//w:comment', $nsm)) {
+                    if ($null -ne $script:Written) {
+                        $place = @{ Sheet = '本文'; Cell = [string]$commentAt[$cm.GetAttribute('id', $wordNs)]; Name = $cm.GetAttribute('author', $wordNs) }
+                        $lines = Get-WordTextLines $cm.SelectNodes('.//w:p', $nsm) $nsm
+                        $pieces = @($lines | ForEach-Object { $_.Nodes })
+                        $row = Find-WrittenRow $place 'コメント' (Get-ShapeText $lines)
+                        Set-WrittenRule $row
+                        if ($row -and (Invoke-LinesReplace $lines 'Remove-WordLine')) {
+                            $null = @(Write-WordPieces $pieces $nsm)
+                            $edited = $true
+                            $items.Add((Complete-WrittenRow $row $place 'コメント'))
+                        }
+                        Set-WrittenRule $null
+                        continue
+                    }
                     foreach ($p in $cm.SelectNodes('.//w:p', $nsm)) {
                         $pieces = Get-WordPieces $p $nsm
                         $res = Invoke-TextReplace $pieces
@@ -2918,6 +3798,7 @@ function Get-FileSignature {
 
 
 if ($Selection) { Read-PlaceList $Selection }
+if ($SearchResult) { Read-WrittenList $SearchResult; $Path = @() }
 $files = New-Object System.Collections.Generic.List[object]
 $otherNames = New-Object System.Collections.Generic.List[string]   # 中を置換しない文書（.xls・PowerPoint・PDF など）
 $seen = @{}
@@ -2967,12 +3848,17 @@ foreach ($p in $Path) {
         }
     }
 }
+if ($SearchResult) {
+    foreach ($entry in @(Get-WrittenFile)) { $files.Add($entry) }
+    $IncludeWord = @($files | Where-Object { $_.IsWord }).Count -gt 0
+    $IncludeName = @($script:Written.Values | ForEach-Object { $_ } | Where-Object { $_.Kind -eq 'シート名' -and $null -ne $_.New -and -not $_.Reason }).Count -gt 0
+}
 if ($keptFolders.Count -gt 0) { Write-Host ('前に残した「書き換える前のファイル」のフォルダの中は、書き換えません: {0}' -f ((@($keptFolders.Keys) | Sort-Object) -join '、')) }
 Write-OldFormatNotice $oldFormat '置換していない'
 Write-OldFormatNotice $oldWord '置換していない' -Word
 if ($wordFiles.Count -gt 0) { Write-Warning ('Word の文書は置換していません（{0} 件）: {1}。Word も置換するときは、-IncludeWord（画面では「Word の文書も置き換える」）を付けてください' -f $wordFiles.Count, (Join-FileName $wordFiles.Values)) }
 if ($unread.Count -gt 0) { Write-Host ('Excel・Word ではないため、置換していないファイル {0}' -f (Format-UnreadFile $unread)) -ForegroundColor Yellow }
-if ($files.Count -eq 0) { Write-Warning ('対象の Excel ファイル（.xlsx / .xlsm）{0}がありません。' -f $(if ($IncludeWord) { 'と Word の文書（.docx / .docm）' })); return }
+if ($files.Count -eq 0 -and -not $SearchResult) { Write-Warning ('対象の Excel ファイル（.xlsx / .xlsm）{0}がありません。' -f $(if ($IncludeWord) { 'と Word の文書（.docx / .docm）' })); return }
 $backupFolders = Get-BackupFolderNames $files.ToArray()
 $renamed = New-Object System.Collections.Generic.List[string]   # 前に残したファイルと名前が同じため、番号を付けて残したもの
 
@@ -3017,6 +3903,7 @@ if ($IncludeName) {
                 $doc = Read-PartXml -Package $package -PartName (Get-WorkbookPart $package)
                 if ($null -eq $doc) { continue }
                 Set-PlaceFile $entry.Relative
+                if ($SearchResult) { Set-WrittenFile $entry.Info.FullName }
                 $change = Get-NameChange $package $doc
                 $change.ReadOnly = $entry.Info.IsReadOnly
                 $script:Renames[$entry.Info.FullName] = $change
@@ -3032,6 +3919,7 @@ $leftNumbers = New-Object System.Collections.Generic.List[object]    # 置換し
 $leftGaps = New-Object System.Collections.Generic.List[string]       # 置換していない、途中に改行や空白が入った語
 $notMoved = New-Object System.Collections.Generic.List[string]   # 名前を変えられなかったファイル
 $keptPlaces = New-Object System.Collections.Generic.List[object]   # -Selection で選んでいないので置換しない箇所
+$leftRows = New-Object System.Collections.Generic.List[object]     # -SearchResult で、書いた文に置き換えられない行
 $index = 0
 $progressWatch = [System.Diagnostics.Stopwatch]::StartNew()   # 進み具合を最後に出してからの時間（表示にも時間がかかるので、0.2 秒おきに出す）
 foreach ($entry in $files) {
@@ -3045,7 +3933,12 @@ foreach ($entry in $files) {
         # 読む前の更新日時と大きさ（書き換える直前に、変わっていないかを確かめる）
         $stamp = Get-FileStamp $entry.Info.FullName
         Set-PlaceFile $entry.Relative
+        if ($SearchResult) { Set-WrittenFile $entry.Info.FullName }
         if ($entry.IsWord) { $plan = Get-WordReplacePlan $entry.Info.FullName } else { $plan = Get-ReplacePlan $entry.Info.FullName }
+        if ($SearchResult) {
+            Set-LeftReason $entry.Info.FullName
+            foreach ($r in $script:Written[$entry.Info.FullName]) { if ($null -ne $r.New -and $r.Reason) { $leftRows.Add((& $newResult $entry (New-ReplaceItem $r.Location $null $r.Kind $r.Old $r.New $r.Name) 'そのまま' $r.Reason)) } }
+        }
         if ($plan.LeftNames) { foreach ($n in $plan.LeftNames) { $leftNames.Add(('{0}（{1}）' -f $n, $entry.Relative)) } }
         foreach ($x in $plan.LeftGaps) { $leftGaps.Add(('「{0}」（{1}）' -f $x, $entry.Relative)) }
         foreach ($x in $plan.LeftFormulas) { $leftFormulas.Add([pscustomobject]@{ Text = ('{0}（{1}）' -f $x.Text, $entry.Relative); Count = $x.Count }) }
@@ -3104,12 +3997,23 @@ if ($script:FileNames.Count -gt 0) {
 
 Write-PlaceNotice $keptPlaces @($results | Where-Object { $_.Result -ne 'そのまま' } | ForEach-Object { $_.File })
 
+if ($SearchResult) {
+    Write-WrittenNotice
+    # 調べられなかったファイルの行
+    $planned = @($files | ForEach-Object { $_.Info.FullName })
+    foreach ($full in $script:Written.Keys) {
+        if ($planned -contains $full) { continue }
+        $lost = [pscustomobject]@{ Relative = $script:Written[$full][0].File; Info = (New-Object System.IO.FileInfo($full)) }
+        foreach ($r in $script:Written[$full]) { if ($null -ne $r.New -and $r.Reason) { $leftRows.Add((& $newResult $lost (New-ReplaceItem $r.Location $null $r.Kind $r.Old $r.New $r.Name) 'そのまま' $r.Reason)) } }
+    }
+}
+
 $total = 0
 $references = 0
 foreach ($p in $plans) { $total += $p.Plan.Items.Count; if ($p.Plan.References) { $references += $p.Plan.References } }
 Write-Host ''
 Write-ListNotice
-if ($total -eq 0) {
+if ($total -eq 0 -and $leftRows.Count -eq 0) {
     Write-Host ("{0} ファイルを調べました。置換する箇所はありません。" -f $files.Count)
     $results
     return
@@ -3137,7 +4041,7 @@ if ($total -gt $shown) { Write-Host ("  …ほか {0} か所" -f ($total - $show
 if ($references -gt 0) { Write-Host ('名前を変えるシートなどを参照している数式・リンク・グラフなども直します（{0} か所）。' -f $references) }
 
 $go = $true
-if (-not $WhatIfPreference -and -not $Force) {
+if ($total -gt 0 -and -not $WhatIfPreference -and -not $Force) {
     $go = $PSCmdlet.ShouldContinue(('{0} ファイル・{1} か所を置換します。よろしいですか？' -f $plans.Count, $total), '置換の確認')
 }
 
@@ -3196,6 +4100,7 @@ foreach ($p in $plans) {
         $results.Add($r)
     }
 }
+foreach ($r in $leftRows) { $results.Add($r) }
 
 if ($notWritten.Count -gt 0 -and $linksWritten) { Write-Warning ('ほかのブックからのリンクは新しいシート名に直しましたが、次のブックのシート名は変えられませんでした。ブックを閉じてから、もう一度実行してください: {0}' -f (Join-FileName $notWritten)) }
 if ($notMoved.Count -gt 0 -and $linksWritten) { Write-Warning ('ほかのファイルのリンクは新しいファイル名に直しましたが、次のファイルの名前は変えられませんでした。ファイルを閉じてから、もう一度実行してください: {0}' -f (Join-FileName $notMoved)) }
@@ -3219,13 +4124,15 @@ if ($OutXlsx) {
         }
         $rows.Add($row)
     }
+    $columns = @(@{ Header = '置換する'; Width = 10; Choices = @('○', '×') }, @{ Header = 'ファイル'; Width = 36 }, @{ Header = '場所'; Width = 20 }, @{ Header = '種類'; Width = 9 }, @{ Header = '結果'; Width = 9 },
+        @{ Header = '置換前'; Width = 45 }, @{ Header = '置換後'; Width = 45 }, @{ Header = '詳細'; Width = 30 })
+    if ($SearchResult) {
+        # 置き換える箇所は検索の結果で選ぶので、「置換する」の列は付けない
+        $columns = $columns[1..7]
+        foreach ($row in $rows) { $row.Values = $row.Values[1..7]; if ($row.Link) { $row.Link.Column-- } }
+    }
     try {
-        Export-Workbook -FilePath $OutXlsx -Sheets @(@{
-            Name = '置換結果'
-            Columns = @(@{ Header = '置換する'; Width = 10; Choices = @('○', '×') }, @{ Header = 'ファイル'; Width = 36 }, @{ Header = '場所'; Width = 20 }, @{ Header = '種類'; Width = 9 }, @{ Header = '結果'; Width = 9 },
-                @{ Header = '置換前'; Width = 45 }, @{ Header = '置換後'; Width = 45 }, @{ Header = '詳細'; Width = 30 })
-            Rows = $rows
-        })
+        Export-Workbook -FilePath $OutXlsx -Sheets @(@{ Name = '置換結果'; Columns = $columns; Rows = $rows })
     }
     catch {
         Write-Warning ("結果を保存できませんでした（同名のファイルを Excel で開いていませんか）: {0} : {1}" -f $OutXlsx, $_.Exception.Message)
@@ -3240,7 +4147,7 @@ if ($BackupDir -and @($results | Where-Object Result -eq '置換').Count -gt 0) 
 if ($renamed.Count -gt 0) { Write-Host ('  前に残したファイルと名前が同じため、上書きせずに番号を付けて残したもの: {0}' -f ($renamed -join '、')) }
 if ($OutXlsx) {
     Write-Host "結果を保存しました: $OutXlsx"
-    if ($WhatIfPreference) { Write-Host '  置換したくない箇所があれば、この Excel の「置換する」を × にして保存し、-Selection（画面では「置き換える箇所を選んだ一覧」）に指定してください' }
+    if ($WhatIfPreference -and -not $SearchResult) { Write-Host '  置換したくない箇所があれば、この Excel の「置換する」を × にして保存し、-Selection（画面では「置き換える箇所を選んだ一覧」）に指定してください' }
 }
 
 # .SYNOPSIS
@@ -3272,6 +4179,11 @@ if ($OutXlsx) {
 #     置換リストの CSV。複数の置換をまとめて行います（-Pattern / -Replacement の代わり）。
 #     「置換前」「置換後」の列が必要で、「正規表現」の列が ○ / 1 / true の行は正規表現として扱います（UTF-8 / Shift_JIS）。
 #     Test-ExcelTerms.ps1 -OutCsv で作った置換リストをそのまま使えます。
+#
+# .PARAMETER SearchResult
+#     Search-Excel.ps1 -OutXlsx で作った検索の結果の Excel。「置換後」の列に、変えたい行だけ、変えた後の文（「内容」の全体）を書いて保存したもの。
+#     書いた行だけを、書いたとおりの文に置き換えます。場所ごとに違う文にできます。空欄の行は変えません。
+#     対象のファイルは一覧の「フルパス」で決まるので、-Path・-Pattern・-Target などは指定しません。検索した後に変わった箇所は、置き換えずに知らせます。
 #
 # .PARAMETER Path
 #     対象のファイルまたはフォルダ（複数可・ワイルドカード可）。既定はカレントフォルダ。
@@ -3363,6 +4275,11 @@ if ($OutXlsx) {
 #     # 置換したくない箇所を残す: 一覧を作り、「置換する」を × にして保存してから、同じ指定に -Selection を付ける
 #     .\Replace-Excel.ps1 '受注' '販売' D:\設計書 -SimpleMatch -WhatIf -OutXlsx D:\置換する箇所.xlsx
 #     .\Replace-Excel.ps1 '受注' '販売' D:\設計書 -SimpleMatch -Selection D:\置換する箇所.xlsx -BackupDir D:\置換前
+#
+# .EXAMPLE
+#     # 場所ごとに違う文にする: 検索の結果の「置換後」に、変えたい行だけ書いて保存してから、-SearchResult に指定する
+#     .\Search-Excel.ps1 '得意先' D:\設計書 -IncludeWord -OutXlsx D:\検索結果.xlsx
+#     .\Replace-Excel.ps1 -SearchResult D:\検索結果.xlsx -BackupDir D:\置換前
 #
 # .EXAMPLE
 #     # 置換リスト（Test-ExcelTerms.ps1 -OutCsv で作ったものなど）でまとめて置換する

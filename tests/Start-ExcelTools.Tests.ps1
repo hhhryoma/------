@@ -333,6 +333,59 @@ Test-Case 'Start-ExcelTools: 元に戻す処理には、最後に書き換えた
     Assert-Equal @('Restore|Path') @($entry | ForEach-Object { '{0}|{1}' -f $_.Id, $_.LatestBackup })
 }
 
+Test-Case 'Start-ExcelTools: 検索の結果から置き換える処理には、最後の検索の結果、無ければいちばん新しい「検索_日時.xlsx」を最初から入れる' {
+    $dir = New-TestDir
+    Assert-Equal '' (Get-GuiLatestResult '' '検索' (Join-Path $dir '無い')) '保存先がまだ無い'
+    Assert-Equal '' (Get-GuiLatestResult '' '検索' $dir) '検索していない'
+    foreach ($name in @('検索_20261227_235959.xlsx', '検索_20261228_090000.xlsx', '検索_20261228_090000(2).xlsx', '検索_メモ.xlsx', '~$検索_20261229_090000.xlsx', '置換_20261230_090000.xlsx', '別名.xlsx')) { [System.IO.File]::WriteAllText((Join-Path $dir $name), 'x') }
+    Assert-Equal (Join-Path $dir '検索_20261228_090000(2).xlsx') (Get-GuiLatestResult '' '検索' $dir)
+    Assert-Equal (Join-Path $dir '別名.xlsx') (Get-GuiLatestResult (Join-Path $dir '別名.xlsx') '検索' $dir) 'この画面で最後に作った結果'
+    Assert-Equal (Join-Path $dir '検索_20261228_090000(2).xlsx') (Get-GuiLatestResult (Join-Path $dir '消した.xlsx') '検索' $dir) '最後の結果を消したとき'
+    $catalog = Get-GuiCatalog
+    $entry = @($catalog.Tools | Where-Object { $_.LatestResult.Count -gt 0 })
+    Assert-Equal @('ReplaceFound') @($entry | ForEach-Object { $_.Id })
+    Assert-Equal @('SearchResult', 'BackupDir', 'OutXlsx') @(Get-GuiFields $entry[0] | ForEach-Object { $_.Name }) 'ほかの欄は出さない'
+    Assert-Equal '検索' @($catalog.Tools | Where-Object Id -eq $entry[0].LatestResult['SearchResult'])[0].OutputName
+    Assert-True (@(Get-GuiFields (Get-TestEntry 'Replace') | ForEach-Object { $_.Name }) -notcontains 'SearchResult')
+}
+
+Test-Case 'Start-ExcelTools: 画面で検索すると、「検索の結果から置き換える」にその結果が最初から入り、書いた行だけを置き換える' -WindowsOnly {
+    $dir = New-TestDir
+    $file = Join-Path $dir '一覧.xlsx'
+    New-SheetsBook $file ([ordered]@{ '一覧' = @(@('項目'), @('得意先名'), @('得意先名')) })
+    $list = Join-Path (New-TestDir) '見つけた一覧.xlsx'
+    $form = New-GuiWindow -SettingsPath (Join-Path $dir '画面の設定.json') -Tool 'Search' -Quiet
+    try {
+        $s = Get-GuiState
+        Set-GuiValue 'Pattern' '得意先'; Set-GuiValue 'Path' @($file); Set-GuiValue 'OutXlsx' $list
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Equal '終わりました' $s.Status.Text
+        Assert-Match $s.Log.Text 'この結果の「置換後」に書いて保存し、「検索の結果から置き換える」を選んでください'
+        # 何も見つからなかった検索では案内せず、前の結果を覚えておく
+        Set-GuiValue 'Pattern' '無い語'; Set-GuiValue 'OutXlsx' (Join-Path $dir '0件.xlsx')
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.Log.Text '0 件ヒット'
+        Assert-Equal 1 ([regex]::Matches($s.Log.Text, 'この結果の「置換後」に書いて').Count) '案内は、見つかったときだけ'
+        Set-WrittenText $list @{ '一覧!A3|値' = '請求先名' }
+        Select-GuiTool 'ReplaceFound'
+        Assert-Equal $list ([string](Get-GuiValues)['SearchResult']) '最初から入っている検索の結果'
+        Assert-True $s.WhatIf.Checked '最初は「試しに実行」'
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.Log.Text '1 ファイル・1 か所を置換します。[\s\S]+一覧!A3  値: 得意先名 → 請求先名'
+        Assert-True ((Get-Texts $file) -contains '一覧!A3=得意先名') '試しに実行では変えない'
+        $s.WhatIf.Checked = $false
+        $s.QuietAnswer = $true
+        Set-GuiValue 'BackupDir' (Join-Path $dir '控え')
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Equal @('一覧!A1=項目', '一覧!A2=得意先名', '一覧!A3=請求先名') (Get-Texts $file)
+    }
+    finally { $form.Dispose() }
+}
+
 Test-Case 'Start-ExcelTools: 書き換える処理を実行すると、保存先が空欄でも書き換える前のファイルを残し、確認で場所を見せる' -WindowsOnly {
     $dir = New-TestDir
     $results = Join-Path $dir '結果'

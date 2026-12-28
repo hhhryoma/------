@@ -99,12 +99,8 @@ Test-Case 'Measure-Effort: 時刻（h:mm）・経過時間（[h]:mm）の書式�
     $logRows = @(@('2026/10/05', '佐藤', '設計', 0.3125), @('2026/10/06', '佐藤', '設計', 0.3125), @('2026/10/07', '佐藤', '設計', (31.25 / 24)))
     Export-Workbook -FilePath $log -Sheets @(@{ Name = '10月'; Columns = $logCols; Rows = @($logRows | ForEach-Object { @{ Values = $_ } }) })
     # Excel で 7:30 と入れたセル: D2 は時刻の h:mm（組み込みの 20）、D3・D4 は経過時間の [h]:mm
-    Edit-ZipText $log 'xl/styles.xml' {
-        param($x)
-        $x = $x.Replace('</numFmts>', '<numFmt numFmtId="177" formatCode="[h]:mm"/></numFmts>')
-        $x.Replace('<cellXfs count="5">', '<cellXfs count="7">').Replace('</cellXfs>', '<xf numFmtId="20" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="177" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>')
-    }
-    Edit-ZipText $log 'xl/worksheets/sheet1.xml' { param($x) $x.Replace('<c r="D2" s="2">', '<c r="D2" s="5">').Replace('<c r="D3" s="2">', '<c r="D3" s="6">').Replace('<c r="D4" s="2">', '<c r="D4" s="6">') }
+    $first = Add-CellFormat $log @(20, 177) '<numFmt numFmtId="177" formatCode="[h]:mm"/>'
+    Edit-ZipText $log 'xl/worksheets/sheet1.xml' { param($x) $x.Replace('<c r="D2" s="2">', ('<c r="D2" s="{0}">' -f $first)).Replace('<c r="D3" s="2">', ('<c r="D3" s="{0}">' -f ($first + 1))).Replace('<c r="D4" s="2">', ('<c r="D4" s="{0}">' -f ($first + 1))) }
     $warnings = @()
     $r = @(& $EffortTool $dir -AsOf '2026-10-23' -Unit 時間 -WarningVariable +warnings -WarningAction SilentlyContinue 6>$null)
     Assert-Equal @('設計|46.25|佐藤') @($r | ForEach-Object { '{0}|{1}|{2}' -f $_.Task, $_.Actual, $_.Owner }) '7:30 + 7:30 + 31:15'

@@ -802,70 +802,6 @@ function Search-SheetComments {
     }
 }
 
-function Get-TextBodyText {
-    #     DrawingML の文字の入れ物（図形の txBody・グラフの c:rich・SmartArt の dgm:t など、a:p を子に持つ要素）の文字。
-    #     段落の区切りと、段落の中の改行（<a:br>。Shift+Enter の改行）を改行にする
-    param($Body)
-
-    $paragraphs = New-Object System.Collections.Generic.List[string]
-    foreach ($p in $Body.SelectNodes("*[local-name()='p']")) {
-        $sb = New-Object System.Text.StringBuilder
-        foreach ($t in $p.SelectNodes(".//*[local-name()='t' or local-name()='br']")) {
-            if ($t.LocalName -eq 'br') { [void]$sb.Append("`n") } else { [void]$sb.Append($t.InnerText) }
-        }
-        $paragraphs.Add($sb.ToString())
-    }
-    return ($paragraphs -join "`n").TrimEnd("`n")
-}
-
-function Get-GraphicFrameTexts {
-    #     グラフ・SmartArt（描画の graphicFrame）の文字を、要素ごとに返す。
-    #       グラフ    タイトル・軸ラベル・データラベルなどに書き込んだ文字（セルを参照する文字はセルで見つかるので除く）、
-    #                 セルを参照しない系列名、グラフの中に置いたテキストボックス・図形（userShapes）。新しい種類のグラフ（chartEx）も同じ
-    #       SmartArt  図形（ノード）ごとの文字
-    #     Shown: グラフに表示している系列名・項目名も返す（Word のグラフ。元の表は文書の中に隠れていて、ほかでは見つからない）
-    param($Package, $Frame, $DrawingRels, [switch] $Shown)
-
-    $texts = New-Object System.Collections.Generic.List[string]
-    $data = $Frame.SelectSingleNode(".//*[local-name()='graphicData']")
-    if ($null -eq $data) { return ,$texts }
-    # 項目名は系列ごとに同じものがあるので、1 回だけ返す
-    $add = { param([string] $Text) if (-not [string]::IsNullOrWhiteSpace($Text) -and -not ($Shown -and $texts.Contains($Text))) { $texts.Add($Text) } }
-
-    $chartRef = $data.SelectSingleNode("*[local-name()='chart']")
-    if ($null -ne $chartRef) {
-        $id = Get-RelationshipIdAttribute $chartRef
-        $rel = @($DrawingRels | Where-Object { $_.Id -eq $id })[0]
-        if ($null -eq $rel) { return ,$texts }
-        $doc = Read-PartXml -Package $Package -PartName $rel.Target -KeepSpace
-        if ($null -eq $doc) { return ,$texts }
-        # c:rich は書き込んだ文字（c:txPr は書式だけ）。系列名は c:tx の直下の c:v、chartEx は cx:f の無い cx:txData の cx:v が書き込んだ文字
-        $xpath = "//*[local-name()='rich'] | //*[local-name()='ser']/*[local-name()='tx']/*[local-name()='v'] | //*[local-name()='txData'][not(*[local-name()='f'])]/*[local-name()='v']"
-        if ($Shown) { $xpath += " | //*[local-name()='strCache' or local-name()='multiLvlStrCache']//*[local-name()='v'] | //*[local-name()='txData'][*[local-name()='f']]/*[local-name()='v'] | //*[local-name()='strDim']//*[local-name()='pt']" }
-        foreach ($n in $doc.SelectNodes($xpath)) {
-            if ($n.LocalName -eq 'rich') { & $add (Get-TextBodyText $n) } else { & $add $n.InnerText }
-        }
-        foreach ($u in @((Get-PartRelationships -Package $Package -PartName $rel.Target) | Where-Object { $_.Kind -eq 'chartUserShapes' })) {
-            $userDoc = Read-PartXml -Package $Package -PartName $u.Target -KeepSpace
-            if ($null -eq $userDoc) { continue }
-            foreach ($body in $userDoc.SelectNodes("//*[local-name()='sp']/*[local-name()='txBody']")) { & $add (Get-TextBodyText $body) }
-        }
-        return ,$texts
-    }
-
-    $relIds = $data.SelectSingleNode("*[local-name()='relIds']")
-    if ($null -ne $relIds) {
-        $dataId = $null
-        foreach ($a in $relIds.Attributes) { if ($a.LocalName -eq 'dm') { $dataId = $a.Value } }
-        $rel = @($DrawingRels | Where-Object { $_.Id -eq $dataId })[0]
-        if ($null -eq $rel) { return ,$texts }
-        $doc = Read-PartXml -Package $Package -PartName $rel.Target -KeepSpace
-        if ($null -eq $doc) { return ,$texts }
-        foreach ($t in $doc.SelectNodes("//*[local-name()='pt']/*[local-name()='t']")) { & $add (Get-TextBodyText $t) }
-    }
-    return ,$texts
-}
-
 function Search-SheetShapes {
     #     描画パーツ（drawingN.xml）の図形・テキストボックスと、グラフ・SmartArt の文字を検索する。
     #     グラフ・SmartArt は 1 つを 1 件にし、文字は要素（タイトル・軸ラベル・ノードなど）ごとに改行でつなぐ（一致は要素ごとに見る）。
@@ -1345,7 +1281,7 @@ function Search-ComWorkbook {
 
 
 function Export-HitsToXlsx {
-    #     検索結果を xlsx に書き出す（Excel 不要）。
+    #     検索結果を xlsx に書き出す（Excel 不要）。「置換後」に変えたい文を書いて保存すると、Replace-Excel.ps1 -SearchResult で書いた行だけを置き換えられる。
     #     「場所」列は、クリックすると該当ファイルのそのセルが開くハイパーリンクにする。
     param($Hits, [string] $FilePath)
 
@@ -1358,7 +1294,7 @@ function Export-HitsToXlsx {
         $location = $null
         if ($h.Sheet -and -not (Test-WordFile $h.Path)) { $location = "'{0}'!{1}" -f $h.Sheet.Replace("'", "''"), $cell }
         $rows.Add(@{
-            Values = @($h.File, $h.Location, $h.Sheet, $h.Cell, $h.Kind, $h.Text, $h.Name, $h.Path)
+            Values = @($h.File, $h.Location, $h.Sheet, $h.Cell, $h.Kind, $h.Text, '', $h.Name, $h.Path)
             Link   = @{ Column = 1; Path = $h.Path; Location = $location; Tooltip = ('{0} を開く' -f $h.File) }
         })
     }
@@ -1366,8 +1302,8 @@ function Export-HitsToXlsx {
     Export-Workbook -FilePath $FilePath -Sheets @(@{
         Name    = '検索結果'
         Columns = @(
-            @{ Header = 'ファイル'; Width = 40 }, @{ Header = '場所'; Width = 24 }, @{ Header = 'シート'; Width = 18 },
-            @{ Header = 'セル'; Width = 8 }, @{ Header = '種類'; Width = 9 }, @{ Header = '内容'; Width = 80 },
+            @{ Header = 'ファイル'; Width = 34 }, @{ Header = '場所'; Width = 24 }, @{ Header = 'シート'; Width = 16 },
+            @{ Header = 'セル'; Width = 8 }, @{ Header = '種類'; Width = 9 }, @{ Header = '内容'; Width = 60 }, @{ Header = '置換後（変える行だけ書く）'; Width = 60; Input = $true },
             @{ Header = '名前'; Width = 18 }, @{ Header = 'フルパス'; Width = 60 })
         Rows    = $rows
     })
@@ -1867,6 +1803,7 @@ if ($Open -and $allHits.Count -gt 0) { Show-HitPicker -Hits $allHits }
 #     結果を Excel ファイル（.xlsx）に保存します。Excel がなくても作成できます。
 #     「場所」列はハイパーリンクになっており、クリックすると該当ファイルのそのセルが開きます。
 #     見出し行の固定とオートフィルターを設定済みです。
+#     「置換後」の列に変えた後の文を書いて保存すると、Replace-Excel.ps1 -SearchResult で、書いた行だけを置き換えられます。
 #
 # .PARAMETER Extensions
 #     対象とする拡張子。既定は .xlsx .xlsm .xltx .xltm .xls .xlsb
