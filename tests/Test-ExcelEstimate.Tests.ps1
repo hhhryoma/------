@@ -152,14 +152,10 @@ Test-Case 'Test-ExcelEstimate: 合計の範囲の上の、元号（[$-411]ggge"�
         '曜日別' = @(@('作業', '初日', '翌日'), @('', 46296, 46297), @('設計', 1, 2), @('製造', 3, 4), @('合計', '=SUM(B3:B4)', '=SUM(C3:C4)'))
         '人数' = @(@('項目', '人数'), @('設計', 3), @('製造', 5), @('テスト', 4), @('合計', '=SUM(B3:B4)'))
         '工数' = @(@('項目', '時間'), @('設計', 0.5), @('製造', 1.25), @('テスト', 0.75), @('合計', '=SUM(B3:B4)')) })
-    # 2 行目の値に、上の表示形式（177〜179 と組み込みの 46）を付ける（シートの順に 5〜8 番の書式）
-    Edit-ZipText $file 'xl/styles.xml' {
-        param($x)
-        $x = $x.Replace('</numFmts>', '<numFmt numFmtId="177" formatCode="[$-411]ggge&quot;年度&quot;"/><numFmt numFmtId="178" formatCode="aaa"/><numFmt numFmtId="179" formatCode="G/標準&quot;人&quot;"/></numFmts>')
-        $x.Replace('<cellXfs count="5">', '<cellXfs count="9">').Replace('</cellXfs>', ((@(177, 178, 179, 46) | ForEach-Object { '<xf numFmtId="{0}" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' -f $_ }) -join '') + '</cellXfs>')
-    }
+    # 2 行目の値に、上の表示形式（177〜179 と組み込みの 46）を付ける（シートの順）
+    $first = Add-CellFormat $file @(177, 178, 179, 46) '<numFmt numFmtId="177" formatCode="[$-411]ggge&quot;年度&quot;"/><numFmt numFmtId="178" formatCode="aaa"/><numFmt numFmtId="179" formatCode="G/標準&quot;人&quot;"/>'
     for ($i = 1; $i -le 4; $i++) {
-        Edit-ZipText $file "xl/worksheets/sheet$i.xml" { param($x) $x.Replace('<c r="B2" s="2">', ('<c r="B2" s="{0}">' -f ($i + 4))).Replace('<c r="C2" s="2">', ('<c r="C2" s="{0}">' -f ($i + 4))) }
+        Edit-ZipText $file "xl/worksheets/sheet$i.xml" { param($x) $x.Replace('<c r="B2" s="2">', ('<c r="B2" s="{0}">' -f ($first + $i - 1))).Replace('<c r="C2" s="2">', ('<c r="C2" s="{0}">' -f ($first + $i - 1))) }
     }
     $issues = Invoke-Estimate @{ Path = $file }
     $keys = @(Get-EstimateKeys $issues)
