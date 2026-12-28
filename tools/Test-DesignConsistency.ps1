@@ -551,6 +551,7 @@ $kinds = @($ruleList | ForEach-Object { $_.Kind } | Select-Object -Unique)
 
 # 重複定義: 同じ ID が 2 か所以上で定義されている（一覧は一覧の中で。基本設計書と詳細設計書は、それぞれの中で）。
 # 親のある種類（カラム・画面項目）は、同じファイルの中だけで見る（別のファイルで同じ親の ID を使ったときは、親の重複として 1 回だけ知らせる）
+$sameTableDuplicate = $false   # 1 つの表の中の重複（Update-DuplicateId.ps1 で振り直せるもの）があるか
 foreach ($section in @('定義', '一覧')) {
     $groups = [ordered]@{}
     foreach ($d in $defs) {
@@ -562,6 +563,7 @@ foreach ($section in @('定義', '一覧')) {
     }
     foreach ($g in $groups.Values) {
         if ($g.Count -lt 2) { continue }
+        if (@('ファイル', 'シート') -notcontains $g[0].Unit -and @($g | Group-Object { $_.Place.Path + '|' + $_.Place.Sheet } | Where-Object { $_.Count -gt 1 }).Count -gt 0) { $sameTableDuplicate = $true }
         # 2 つ目の場所に、ほかの場所を添えて知らせる
         $others = @($g | Where-Object { $_ -ne $g[1] } | ForEach-Object { $_.Place })
         if ($section -eq '定義') { $fmt = '{0}「{1}」は、ほかの場所でも定義されています（{2}）' } else { $fmt = '{0}「{1}」が、一覧のほかの行にも書かれています（{2}）' }
@@ -1131,6 +1133,7 @@ if ($basicBooks.Count -gt 0 -and $hasDetail) {
     if ($basicCrudSheets.Count -gt 0) { Write-Host ('基本設計の CRUD 図（{0}）を、詳細設計の使用テーブルから作った CRUD 図と比べました' -f ($basicCrudSheets -join '・')) }
 }
 Write-Host ('エラー {0} 件 / 警告 {1} 件 / 情報 {2} 件' -f @($script:Issues | Where-Object Level -eq 'エラー').Count, @($script:Issues | Where-Object Level -eq '警告').Count, @($script:Issues | Where-Object Level -eq '情報').Count)
+if ($sameTableDuplicate) { Write-Host '表の中で重複した ID は、「重複した ID を見つける」（Update-DuplicateId.ps1）で、使っている設計書も一緒に振り直せます' }
 if ($OutXlsx) {
     Write-Host "結果を保存しました: $OutXlsx"
     if ($script:Crud.Count -gt 0) { Write-Host ('CRUD 図（CRUD シート）: 画面・IF {0} 件 × テーブル {1} 件' -f $script:Crud.Count, @($script:Crud.Values | ForEach-Object { $_.Targets.Keys } | Sort-Object -Unique).Count) }

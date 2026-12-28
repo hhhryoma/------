@@ -896,6 +896,39 @@ function New-SettingsBook {
     if ($state) { & $put 'xl/workbook.xml' '<sheet name="マスタ"' ('<sheet name="マスタ"' + $state) }
 }
 
+Test-Case 'Compare-Excel: 並べ替えたシートを、動かしたものだけ「シートの順番」として出す（追加・削除・名前変更でずれただけなら出さない）' {
+    $dir = New-TestDir
+    # 名前の最後に「改」の付いたシートは、名前を変えたもの（中身は「改」の無い名前のシートと同じ）
+    $new = {
+        param([string] $Path, [string[]] $Names)
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+        $sheets = [ordered]@{}
+        foreach ($n in $Names) { $base = $n.TrimEnd('改'); $sheets[$n] = @(foreach ($i in 1..5) { , @("$base の項目 $i", "$base の説明 $i") }) }
+        New-SheetsBook $Path $sheets
+    }
+    $all = @('表紙', '一覧', '詳細', 'マスタ')
+    $cases = [ordered]@{
+        '先頭へ'       = @(@($all), @('マスタ', '表紙', '一覧', '詳細'), @('マスタ|シートの順番|変更|シートの順番: 4 番目（「詳細」の次） → 1 番目（先頭）'))
+        '追加と移動'   = @(@($all), @('目次', '表紙', '詳細', 'マスタ', '一覧'), @('目次|シート|追加|シートを追加: 5 行', '一覧|シートの順番|変更|シートの順番: 2 番目（「表紙」の次） → 5 番目（「マスタ」の次）'))
+        '名前と移動'   = @(@($all), @('表紙', '詳細', 'マスタ', '一覧改'), @('一覧改|シート|名前変更|シート名を変更: 一覧 → 一覧改', '一覧改|シートの順番|変更|シートの順番: 2 番目（「表紙」の次） → 4 番目（「マスタ」の次）'))
+        '追加と削除'   = @(@($all), @('目次', '表紙', '詳細', 'マスタ'), @('目次|シート|追加|シートを追加: 5 行', '一覧|シート|削除|シートを削除: 5 行'))
+        '名前だけ'     = @(@($all), @('表紙', '一覧改', '詳細', 'マスタ'), @('一覧改|シート|名前変更|シート名を変更: 一覧 → 一覧改'))
+        '同じ順番'     = @(@($all), @($all), @())
+    }
+    foreach ($name in $cases.Keys) { & $new (Join-Path $dir "v1/$name.xlsx") $cases[$name][0]; & $new (Join-Path $dir "v2/$name.xlsx") $cases[$name][1] }
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2') }
+    foreach ($name in $cases.Keys) {
+        Assert-Equal @($cases[$name][2]) @($d | Where-Object File -eq "$name.xlsx" | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Location, $_.Kind, $_.Change, $_.Detail }) $name
+    }
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2'); Ignore = '設定' }
+    Assert-Equal 0 @($d | Where-Object Kind -eq 'シートの順番').Count '-Ignore 設定 で外す'
+
+    # Word の文書のヘッダー・脚注は、並びを比べない
+    New-WordDoc (Join-Path $dir 'a.docx') @('本文')
+    New-WordDoc (Join-Path $dir 'b.docx') @('本文', '足した')
+    Assert-Equal @('行') @(Invoke-Compare @{ Old = (Join-Path $dir 'a.docx'); New = (Join-Path $dir 'b.docx') } | ForEach-Object { $_.Kind })
+}
+
 Test-Case 'Compare-Excel: 入力規則・ヘッダー・リンク先・結合・シートの非表示・印刷範囲・名前の定義の変更も出し、-Ignore 設定 で外す' {
     $dir = New-TestDir
     New-SettingsBook (Join-Path $dir 'v1/設計書.xlsx')
