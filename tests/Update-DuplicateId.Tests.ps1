@@ -1,4 +1,4 @@
-﻿#     Update-DuplicateId.ps1（重複した ID を見つけて振り直す）のテスト。Get-Texts・New-ReplaceDocx は Replace-Excel.Tests.ps1 のもの
+﻿#     Update-DuplicateId.ps1（重複した ID を見つけて振り直す）のテスト。Get-Texts・New-ReplaceDocx は Replace-Excel.Tests.ps1、New-DuplicateSample は Invoke-Tests.ps1 のもの
 
 $UpdateDuplicateId = Join-Path $script:ToolsDir 'Update-DuplicateId.ps1'
 
@@ -40,24 +40,6 @@ function Get-PlanUse {
     param([string] $Plan)
     $rows = (Read-XlsxSheet $Plan 2).Rows
     foreach ($n in @($rows.Keys | Where-Object { $_ -gt 1 } | Sort-Object)) { '{0}|{1}|{2}|{3}|{4}' -f $n, $rows[$n]['G'], $rows[$n]['B'], $rows[$n]['D'], $rows[$n]['C'] }
-}
-
-function New-DuplicateSample {
-    #     メッセージ一覧（E001 が 2 つ、E002 が 2 つ）と、使っている設計書（Excel と Word）
-    $dir = New-TestDir
-    $design = Join-Path $dir '設計書'
-    New-Item -ItemType Directory -Path $design | Out-Null
-    $list = Join-Path $dir 'メッセージ一覧.xlsx'
-    New-SheetsBook $list ([ordered]@{
-            'メッセージ一覧' = @(@('No', 'メッセージID', '区分', 'メッセージ'), @([double]1, 'E001', 'エラー', '受注番号を入力してください'), @([double]2, 'E002', 'エラー', '日付の形式が違います'),
-                @([double]3, 'E001', 'エラー', '権限がありません'), @([double]4, 'E003', 'エラー', '在庫が不足しています'), @([double]5, 'E002', 'エラー', '受注日以降の日付を入力してください'), @([double]6, '欠番', '-', '-'))
-            '改訂履歴' = @(@('版', 'メッセージID', '内容'), @('1.0', 'E001', '追加'), @('1.1', 'E001', '変更'))
-        })
-    New-SheetsBook (Join-Path $design '画面設計書.xlsx') ([ordered]@{
-            'チェック' = @(@('項目', 'メッセージID', 'メッセージ'), @('受注番号', 'E001', '受注番号を入力してください'), @('画面', 'Ｅ００１', '権限がありません'), @('希望日', '日付形式（E002）、受注日以降（E002）', ''), @('一覧', 'E001, E002', ''), @('別', 'E0010・SE001・E009', ''))
-        })
-    New-ReplaceDocx (Join-Path $design '手順書.docx') '@P{権限がありません（E001）を出す。}@P{エラーは E002 とする。}'
-    return [pscustomobject]@{ Dir = $dir; List = $list; Design = $design; Screen = (Join-Path $design '画面設計書.xlsx'); Word = (Join-Path $design '手順書.docx'); Plan = (Join-Path $dir '重複ID.xlsx') }
 }
 
 Test-Case 'Update-DuplicateId: 重複した 2 つ目からの行に、設計書でも使っていない番号を付け、使っている所がどの行のことかを、書いてある内容から選ぶ' {
@@ -139,6 +121,18 @@ Test-Case 'Update-DuplicateId: Word の表は、その行に書いてある内�
     $r = Find-Duplicate $list
     Assert-Equal @('', '') @($r.List | ForEach-Object { $_.NewId })
     Assert-Match $r.List[1].Note '数式で入れた ID'
+}
+
+Test-Case 'Update-DuplicateId: 画面のように、コンソールの無い所で実行しても、最後まで進む（文字の色が決まっていない）' {
+    $s = New-DuplicateSample
+    $null = Find-Duplicate $s.List $s.Design $null $s.Plan
+    $ps = [powershell]::Create()
+    try {
+        $null = $ps.AddScript({ param($Tool, $Plan) & $Tool -Plan $Plan -Force 3>&1 6>&1 | Out-String }).AddArgument($UpdateDuplicateId).AddArgument($s.Plan)
+        $text = (@($ps.Invoke()) -join '') + (@($ps.Streams.Error) -join "`n")
+    }
+    finally { $ps.Dispose() }
+    Assert-Match $text 'ID を振り直しました: 一覧 2 行・使っている所 2 か所'
 }
 
 Test-Case 'Update-DuplicateId: 新しい ID がもう使われている・2 回書いてある・選んだものが無いときは、何も書き換えずに、行を知らせて止まる' {

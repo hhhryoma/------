@@ -164,6 +164,7 @@
                 BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'; OutXlsx = ''
             }
             Required = @('Plan'); Once = @('Plan', 'UseHint'); LatestResult = @{ Plan = 'DupFind' }
+            NextHint = '次は、できた Excel の「使っている所」のシートの空欄を ▼ から選んで保存し、閉じてから「{0}」を選んでください。'
             Hide = @('Force'); Output = @('OutXlsx'); OutputName = 'ID の振り直し'
             WhatIf = $true; Confirm = '選んだとおりに ID を振り直し、ファイルを書き換えます。よろしいですか？'; ConfirmArguments = @{ Force = $true }
             Keywords = '重複 採番 番号 振り直し 付け直し 書き換え 直す メッセージID 画面ID 項目ID'

@@ -783,8 +783,9 @@ try {
         elseif ($_ -is [System.Management.Automation.InformationRecord]) {
             $m = $_.MessageData
             if ([string]$m -like '検索の結果: *') { return }
+            # 画面から実行したときは、色が無い（$null）。Linux では -1 のことがある
             $color = @{}
-            if ($m -is [System.Management.Automation.HostInformationMessage] -and [int]$m.ForegroundColor -ge 0) { $color['ForegroundColor'] = $m.ForegroundColor }
+            if ($m -is [System.Management.Automation.HostInformationMessage] -and $null -ne $m.ForegroundColor -and [int]$m.ForegroundColor -ge 0) { $color['ForegroundColor'] = $m.ForegroundColor }
             Write-Host ([regex]::Replace([string]$m, '(?<=: |、)\d+ 行目 ', '')) @color
         }
         else { $results.Add($_); $_ }
