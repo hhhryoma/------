@@ -761,7 +761,7 @@ foreach ($g in @($places | Sort-Object { [int]$_['整理番号'] } | Group-InOrd
 }
 $hinted = @($places | Where-Object { -not $_['Choice'] -and $_['手がかり'].Trim() }).Count
 if ($hinted -gt 0 -and -not $UseHint) { Write-Host ('選んでいない所のうち {0} か所には、手がかりがあります。手がかりのとおりでよければ、-UseHint（画面では「空欄の所は、手がかりのとおりにする」）を付けてください' -f $hinted) }
-if ($undecided.Count -gt 0) { Write-Warning ('どの ID のことか選んでいない所があります（{0} か所）。いまの ID のままにします: {1}。直すときは、一覧で選んで保存し、もう一度実行してください（済んだ所は、そのままです）' -f $undecided.Count, (Join-FileName $undecided)) }
+if ($undecided.Count -gt 0) { Write-Warning ('どの ID のことか選んでいない所があります（{0} か所）。いまの ID のままにします: {1}。直すときは、一覧で選んで保存し、もう一度実行してください（済んだ所は、そのままです）' -f $undecided.Count, (Join-FileName @($undecided | Select-Object -Unique))) }
 foreach ($key in $labels.Keys) {
     $same = @($labels[$key].Values | Where-Object { -not $_['New'] })
     if ($same.Count -gt 1) { Write-Warning ('{0} は、新しい ID を書いていない行が {1} つあるので、重複したままになります: {2}' -f $same[0]['いまの ID'], $same.Count, (Join-FileName @($same | ForEach-Object { $_['場所'] }))) }
