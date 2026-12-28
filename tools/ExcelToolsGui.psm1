@@ -346,8 +346,8 @@ function Get-GuiLatestResult {
     param([string] $Last, [string] $Name, [string] $Dir = (Get-GuiResultDir))
     if ($Last -and (Test-Path -LiteralPath $Last -PathType Leaf)) { return $Last }
     if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return '' }
-    # 名前の日時の順（書き込んだことで変わる更新日時は使わない）
-    $found = @(Get-ChildItem -LiteralPath $Dir -File -Filter ($Name + '_*.xlsx') | Where-Object { $_.BaseName -match '_\d{8}_\d{6}(\(\d+\))?$' } | Sort-Object Name -Descending)
+    # 名前の日時の順（書き込んだことで変わる更新日時は使わない）。拡張子を付けたまま並べると、「…(2).xlsx」の順が PowerShell の版で変わる
+    $found = @(Get-ChildItem -LiteralPath $Dir -File -Filter ($Name + '_*.xlsx') | Where-Object { $_.BaseName -match '_\d{8}_\d{6}(\(\d+\))?$' } | Sort-Object BaseName -Descending)
     if ($found.Count -eq 0) { return '' }
     return $found[0].FullName
 }
@@ -1934,9 +1934,9 @@ function Update-GuiRun {
     }
     if ($r.Succeeded) {
         Set-GuiResult $s.Entry $s.RunArguments $s.RunStarted
-        # この結果を使う処理があれば案内し、できた Excel を覚える（その処理を選ぶと、最初から入る）
+        # この結果（1 件でも出力のあったもの）を使う処理があれば案内し、できた Excel を覚える（その処理を選ぶと、最初から入る）
         $next = @($s.Catalog.Tools | Where-Object { @($_.LatestResult.Values) -contains $s.Entry.Id })[0]
-        if ($next -and $s.ResultPath -and [System.IO.Path]::GetExtension($s.ResultPath) -eq '.xlsx') {
+        if ($next -and $r.Summary -and $r.Summary.Count -gt 0 -and $s.ResultPath -and [System.IO.Path]::GetExtension($s.ResultPath) -eq '.xlsx') {
             $s.LastResults[$s.Entry.Id] = $s.ResultPath
             Write-GuiLog ('見つかった文を書き換えるときは、この結果の「置換後」に書いて保存し、「{0}」を選んでください。' -f $next.Label) 'Gray'
         }

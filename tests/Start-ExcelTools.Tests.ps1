@@ -362,6 +362,12 @@ Test-Case 'Start-ExcelTools: 画面で検索すると、「検索の結果から
         Wait-GuiRun -TimeoutSeconds 120
         Assert-Equal '終わりました' $s.Status.Text
         Assert-Match $s.Log.Text 'この結果の「置換後」に書いて保存し、「検索の結果から置き換える」を選んでください'
+        # 何も見つからなかった検索では案内せず、前の結果を覚えておく
+        Set-GuiValue 'Pattern' '無い語'; Set-GuiValue 'OutXlsx' (Join-Path $dir '0件.xlsx')
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.Log.Text '0 件ヒット'
+        Assert-Equal 1 ([regex]::Matches($s.Log.Text, 'この結果の「置換後」に書いて').Count) '案内は、見つかったときだけ'
         Set-WrittenText $list @{ '一覧!A3|値' = '請求先名' }
         Select-GuiTool 'ReplaceFound'
         Assert-Equal $list ([string](Get-GuiValues)['SearchResult']) '最初から入っている検索の結果'

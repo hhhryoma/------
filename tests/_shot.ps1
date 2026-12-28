@@ -61,7 +61,7 @@ Wait-Paint 1500
 $s = Get-GuiState
 $marks = [ordered]@{ status = $s.Status; log = $s.Log }
 $list = 'D:\受注管理システム\検索_20261228_101500.xlsx'
-Set-GuiValue 'Pattern' '得意先'
+Set-GuiValue 'Pattern' '受注一覧'
 Set-GuiValue 'Path' @($docs)
 Set-GuiValue 'OutXlsx' $list
 Invoke-GuiRun; Wait-GuiRun -TimeoutSeconds 120
