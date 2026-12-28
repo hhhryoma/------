@@ -265,7 +265,7 @@ $script:TestPng = @{
 }
 
 function Set-TestZipParts {
-    #     ブック（zip）のパーツを足す・置き換える（テスト用）。Parts: パーツ名 → 文字
+    #     ブック（zip）のパーツを足す・置き換える（テスト用）。Parts: パーツ名 → 文字（画像などはバイトの配列）
     param([string] $Path, [hashtable] $Parts)
     $utf8 = New-Object System.Text.UTF8Encoding($false)
     $fs = [System.IO.File]::Open($Path, 'Open', 'ReadWrite')
@@ -274,7 +274,7 @@ function Set-TestZipParts {
         foreach ($name in $Parts.Keys) {
             $e = $zip.GetEntry($name)
             if ($e) { $e.Delete() }
-            $bytes = $utf8.GetBytes($Parts[$name])
+            if ($Parts[$name] -is [byte[]]) { $bytes = $Parts[$name] } else { $bytes = $utf8.GetBytes($Parts[$name]) }
             $st = $zip.CreateEntry($name).Open(); $st.Write($bytes, 0, $bytes.Length); $st.Dispose()
         }
         $zip.Dispose()
