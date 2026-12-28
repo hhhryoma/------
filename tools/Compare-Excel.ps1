@@ -929,13 +929,13 @@ function Get-WordLayout {
             $w = $d.Anchor.W; $h = $d.Anchor.H
             if ($w -le 0 -or $h -le 0) { $w = $d.Width; $h = $d.Height }
             if ($w -le 0 -or $h -le 0) { $w = 100; $h = 60 }
-            $fit = [math]::Min(1, ($widths[$c] - 12) / $w)
+            $fit = [math]::Min(1.0, ($widths[$c] - 12) / $w)
             $textHeight = 20
             if ($heights.ContainsKey($r)) { $textHeight = $heights[$r] }
             if (-not $bottoms.ContainsKey($r)) { $bottoms[$r] = @{ Text = $textHeight; Cols = @{} } }
             $y = $bottoms[$r].Text
             if ($bottoms[$r].Cols.ContainsKey($c)) { $y = $bottoms[$r].Cols[$c] }
-            $height = [int][math]::Max(14, [math]::Round($h * $fit))
+            $height = [int][math]::Max(14.0, [math]::Round($h * $fit))
             $shapes.Add([pscustomobject]@{ Name = $d.Name; Kind = 'pic'; Text = ''; R1 = $r; C1 = $c; OX = 5; OY = $y + 2; W = [int][math]::Round($w * $fit); H = $height; Img = $d.Hash; Media = $d.Media; Children = @() })
             $bottoms[$r].Cols[$c] = $y + $height + 6
         }
