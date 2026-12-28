@@ -1308,6 +1308,63 @@ Test-Case 'Compare-Excel: Word のテキストボックスは、互換用の写�
     Assert-Equal "項目`n（必須）|桁数|以上" ('{0}|{1}|{2}' -f $cells.'3,1', $cells.'3,2', $cells.'4,1') 'セルの中の段落は改行でつなぐ'
 }
 
+Test-Case 'Compare-Excel: グラフ・SmartArt の文字の違いも出し、セルを参照する文字と、保存し直して変わる番号は差分にしない' {
+    $dir = New-TestDir
+    foreach ($v in 'v1', 'v2') { foreach ($n in '文字', '番号', '足す', '消す') { New-Item -ItemType Directory -Force -Path (Join-Path $dir $v) | Out-Null; New-ChartSearchBook (Join-Path $dir "$v/$n.xlsx") } }
+    $path = Join-Path $dir 'v2/文字.xlsx'
+    Edit-ZipText $path 'xl/diagrams/data1.xml' { param($x) $x.Replace('承認', '部長の承認') }
+    Edit-ZipText $path 'xl/charts/chart1.xml' { param($x) $x.Replace('売上の推移', '販売の推移').Replace('>目標<', '>計画<') }
+    Edit-ZipText $path 'xl/charts/chart2.xml' { param($x) $x.Replace('グラフシートのタイトル', '全社の売上') }
+    # 参照の番号と、セルから写した系列名（元のセルの差分に出る）
+    $path = Join-Path $dir 'v2/番号.xlsx'
+    foreach ($part in 'xl/drawings/drawing1.xml', 'xl/drawings/_rels/drawing1.xml.rels') { Edit-ZipText $path $part { param($x) $x.Replace('"rIdCh"', '"rId91"').Replace('"rIdDm"', '"rId92"') } }
+    Edit-ZipText $path 'xl/charts/chart1.xml' { param($x) $x.Replace('>実績<', '>実績値<') }
+    # SmartArt を足す・消す
+    foreach ($p in 'v1/足す.xlsx', 'v2/消す.xlsx') { Edit-ZipText (Join-Path $dir $p) 'xl/drawings/drawing1.xml' { param($x) [regex]::Replace($x, '<xdr:twoCellAnchor>(?:(?!</xdr:twoCellAnchor>).)*name="図表 1".*?</xdr:twoCellAnchor>', '') } }
+
+    $html = Join-Path $dir 'diff.html'
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2'); OutHtml = $html }
+    $of = { param([string] $Name) @($d | Where-Object File -eq $Name | ForEach-Object { '{0}|{1}|{2}|{3}|{4}' -f ($_.Location -replace '!.*'), $_.Kind, $_.Change, ($_.Old -replace "`n", '↵'), ($_.New -replace "`n", '↵') }) }
+    $text = & $of '文字.xlsx'
+    Assert-Equal 3 $text.Count ($text -join ' // ')
+    Assert-Equal @('S|図形|変更|受付↵審査↵（2 日以内）↵承認|受付↵審査↵（2 日以内）↵部長の承認', 'グラフ1|図形|変更|グラフシートのタイトル|全社の売上') @($text | Where-Object { $_ -notmatch '推移' })
+    $change = @($d | Where-Object { $_.File -eq '文字.xlsx' -and $_.Old -match '推移' })[0]
+    Assert-Match $change.Old '売上の推移'; Assert-Match $change.Old '目標'
+    Assert-Match $change.New '販売の推移'; Assert-Match $change.New '計画'
+    Assert-Equal $false ($change.Old -match '実績') 'セルを参照する系列名は、セルの差分に出るので除く'
+    Assert-Equal @() (& $of '番号.xlsx')
+    Assert-Equal @('S|図形|追加||（図表 1）受付↵審査↵（2 日以内）↵承認') (& $of '足す.xlsx')
+    Assert-Equal @('S|図形|削除|（図表 1）受付↵審査↵（2 日以内）↵承認|') (& $of '消す.xlsx')
+    $data = [regex]::Match([System.IO.File]::ReadAllText($html), 'var DATA = (\{.*?\});\r?\n').Groups[1].Value | ConvertFrom-Json
+    $sheet = @(@($data.files | Where-Object name -eq '文字.xlsx')[0].sheets | Where-Object name -eq 'S')[0]
+    Assert-Match (@($sheet.new.sh | Where-Object n -eq '図表 1')[0].t) '部長の承認' '差分の画面の図にも、中の文字を出す'
+}
+
+Test-Case 'Compare-Excel: Word のグラフ・SmartArt の文字とグラフの数値を、それのある段落の下の行として比べる' {
+    $dir = New-TestDir
+    foreach ($v in 'v1', 'v2') { New-Item -ItemType Directory -Force -Path (Join-Path $dir $v) | Out-Null; foreach ($n in '文字', '数値', '同じ', '消す') { New-ChartWordDoc (Join-Path $dir "$v/$n.docx") } }
+    Edit-ZipText (Join-Path $dir 'v2/文字.docx') 'word/diagrams/data1.xml' { param($x) $x.Replace('承認', '部長の承認') }
+    Edit-ZipText (Join-Path $dir 'v2/文字.docx') 'word/charts/chart1.xml' { param($x) $x.Replace('東京支店', '大阪支店') }
+    Edit-ZipText (Join-Path $dir 'v2/数値.docx') 'word/charts/chart1.xml' { param($x) $x.Replace('>777<', '>888<') }
+    # 保存し直すと、参照の番号や、数値の最後の桁が変わることがある
+    foreach ($part in 'word/document.xml', 'word/_rels/document.xml.rels') { Edit-ZipText (Join-Path $dir 'v2/同じ.docx') $part { param($x) $x.Replace('"rIdCh"', '"rId91"').Replace('"rIdDm"', '"rId92"') } }
+    foreach ($v in @('v1', '0.1'), @('v2', '0.10000000000000001')) { Edit-ZipText (Join-Path $dir "$($v[0])/同じ.docx") 'word/charts/chart1.xml' { param($x) $x.Replace('>777<', '>' + $v[1] + '<') } }
+    Edit-ZipText (Join-Path $dir 'v2/消す.docx') 'word/document.xml' { param($x) [regex]::Replace($x, '<w:drawing>(?:(?!</w:drawing>).)*relIds.*?</w:drawing>', '') }
+
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2') }
+    $of = { param([string] $Name) @($d | Where-Object File -eq $Name) }
+    $text = & $of '文字.docx'
+    Assert-Equal @('本文!A2|値|変更', '本文!A3|値|変更') @($text | ForEach-Object { '{0}|{1}|{2}' -f $_.Location, $_.Kind, $_.Change })
+    Assert-Match $text[0].Old '^（グラフ）売上の推移'
+    Assert-Match $text[0].Old '東京支店'; Assert-Match $text[0].New '大阪支店'
+    Assert-Equal '（SmartArt）受付↵審査↵（2 日以内）↵部長の承認' ($text[1].New -replace "`n", '↵')
+    $number = & $of '数値.docx'
+    Assert-Equal 1 $number.Count
+    Assert-Match $number[0].Old '777'; Assert-Match $number[0].New '888'
+    Assert-Equal @() (& $of '同じ.docx')
+    Assert-Equal @('本文!A3|行|削除') @((& $of '消す.docx') | ForEach-Object { '{0}|{1}|{2}' -f $_.Location, $_.Kind, $_.Change })
+}
+
 Test-Case 'Compare-Excel: -Versions で、版数だけが違うファイル・版のフォルダを版数の順に続けて比べる' {
     $dir = New-TestDir
     $hist = Join-Path $dir '履歴'
