@@ -395,6 +395,9 @@ Test-Case 'Test-DesignConsistency: 一覧ごとのファイル（BD01_・DD01_�
     Copy-Item -LiteralPath (Join-Path $sampleDir 'DD01_画面一覧.xlsx') -Destination (Join-Path $upstream '画面一覧.xlsx')
     New-SheetsBook (Join-Path $upstream '一覧.xlsx') ([ordered]@{ 'テーブル一覧' = @(@('テーブルID', 'テーブル名'), @('T_ORDER', '受注'), @('T_ORDER_DETAIL', '受注明細'), @('M_CUSTOMER', '顧客'), @('M_PRODUCT', '商品マスタ')) })
     $issues = Invoke-Consistency @{ Path = @($detail, $upstream) }
+    $guide = 'Update-DuplicateId\.ps1）で、使っている設計書も一緒に振り直せます'
+    Assert-True ((Get-HostText { $null = & $ConsistencyTool -Path @($detail, $upstream) 3>$null }) -notmatch $guide) '別々のファイルの一覧どうしの重複には、振り直しを案内しない'
+    Assert-Match (Get-HostText { $null = & $ConsistencyTool -Path $consistencyDir 3>$null }) $guide '1 つの表の中の重複（メッセージ ID）'
     Assert-Equal @('重複定義', '未確認') @($issues | ForEach-Object { $_.Item } | Select-Object -Unique) '一覧.xlsx は、名前から種類が分からない'
     Assert-Match @($issues | Where-Object Item -eq '重複定義')[0].Detail '一覧のほかの行にも書かれています.*-BasicDesign で基本設計書を指定してください'
     # -BasicDesign: 名前に「基本設計」の無いファイル（一覧.xlsx）も、基本設計書の一覧のルールで読む

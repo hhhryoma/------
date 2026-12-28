@@ -300,7 +300,7 @@ function Hide-WordPageNumber {
 # ---------------------------------------------------------------- 設定の読み取り（入力規則・条件付き書式・ヘッダーとフッター・名前の定義・印刷範囲・リンク先・シートや行と列の表示・フィルター・保護・セルの結合）
 
 
-$script:SettingKinds = @('入力規則', '条件付き書式', 'ヘッダー・フッター', '名前の定義', '印刷範囲', 'リンク先', 'シートの表示', '行の表示', '列の表示', 'フィルター', 'シートの保護', 'セルの結合')
+$script:SettingKinds = @('入力規則', '条件付き書式', 'ヘッダー・フッター', '名前の定義', '印刷範囲', 'リンク先', 'シートの順番', 'シートの表示', '行の表示', '列の表示', 'フィルター', 'シートの保護', 'セルの結合')
 
 function Read-BookSettings {
     #     .xlsx / .xlsm の、セルの中身ではない設定。ほかの形式（.xls など）は $null。
@@ -3397,6 +3397,24 @@ function Test-SameFile {
     catch { return $false }
 }
 
+function Find-MovedSheet {
+    #     順番が変わったシート。順番を保っているシートをできるだけ多く残し、動かしたシートだけを返す（追加・削除でずれただけのものは返さない）。
+    #     NewNameOf: 旧のシート名 → 対応する新のシート名。返り値: 新のシート名 → @{ Old; New }（「3 番目（「一覧」の次）」のような場所）
+    param([string[]] $OldNames, [string[]] $NewNames, [hashtable] $NewNameOf)
+    $at = @{}
+    for ($i = 0; $i -lt $OldNames.Count; $i++) { if ($NewNameOf.ContainsKey($OldNames[$i])) { $at[$NewNameOf[$OldNames[$i]]] = $i } }
+    $kept = @($NewNames | Where-Object { $at.ContainsKey($_) })
+    $moved = @{}
+    if ($kept.Count -lt 2) { return $moved }
+    $still = Get-LisIndexes ([int[]]@($kept | ForEach-Object { $at[$_] }))
+    $place = { param([string[]] $Names, [int] $Index) if ($Index -eq 0) { '1 番目（先頭）' } else { '{0} 番目（「{1}」の次）' -f ($Index + 1), $Names[$Index - 1] } }
+    for ($k = 0; $k -lt $kept.Count; $k++) {
+        if ($still.ContainsKey($k)) { continue }
+        $moved[$kept[$k]] = @{ Old = (& $place $OldNames $at[$kept[$k]]); New = (& $place $NewNames ([array]::IndexOf($NewNames, $kept[$k]))) }
+    }
+    return $moved
+}
+
 function Compare-Book {
     param([string] $OldPath, [string] $NewPath)
 
@@ -3438,13 +3456,18 @@ function Compare-Book {
         }
     }
 
+    $newNameOf = @{}   # 旧のシート名 → 対応する新のシート名
+    foreach ($s in $newBook.Keys) { if ($oldBook.Contains($s)) { $newNameOf[$s] = $s } elseif ($renamed.ContainsKey($s)) { $newNameOf[$renamed[$s]] = $s } }
+    $moved = @{}
+    if (-not (Test-WordPath $NewPath)) { $moved = Find-MovedSheet @($oldBook.Keys) @($newBook.Keys) $newNameOf }
+
     foreach ($sheet in $newBook.Keys) {
+        if ($renamed.ContainsKey($sheet)) { $script:OldSheetName = $renamed[$sheet]; Add-Diff $sheet $null $null 'シート' '名前変更' $renamed[$sheet] $sheet }
+        if ($moved.ContainsKey($sheet)) { Add-Diff $sheet $null $null 'シートの順番' '変更' $moved[$sheet].Old $moved[$sheet].New }
+        $script:OldSheetName = $null
         if ($oldBook.Contains($sheet)) { Compare-Sheet -Sheet $sheet -OldSheet $oldBook[$sheet] -NewSheet $newBook[$sheet] }
         elseif ($renamed.ContainsKey($sheet)) {
             $oldName = $renamed[$sheet]
-            $script:OldSheetName = $oldName
-            Add-Diff $sheet $null $null 'シート' '名前変更' $oldName $sheet
-            $script:OldSheetName = $null
             Compare-Sheet -Sheet $sheet -OldSheet $oldBook[$oldName] -NewSheet $newBook[$sheet] -OldName $oldName
         }
         else { Add-Diff $sheet $null $null 'シート' '追加' $null ("{0} 行" -f $newBook[$sheet].Rows.Count) }
@@ -3454,11 +3477,7 @@ function Compare-Book {
     foreach ($sheet in $oldBook.Keys) {
         if (-not $newBook.Contains($sheet) -and -not $renamedOld.ContainsKey($sheet)) { Add-Diff $sheet $null $null 'シート' '削除' ("{0} 行" -f $oldBook[$sheet].Rows.Count) $null }
     }
-    if ($oldSettings -and $newSettings) {
-        $newNameOf = @{}   # 旧のシート名 → 対応する新のシート名
-        foreach ($s in $newBook.Keys) { if ($oldBook.Contains($s)) { $newNameOf[$s] = $s } elseif ($renamed.ContainsKey($s)) { $newNameOf[$renamed[$s]] = $s } }
-        Compare-BookSettings $oldSettings $newSettings $oldBook $newBook $newNameOf $firstDiff
-    }
+    if ($oldSettings -and $newSettings) { Compare-BookSettings $oldSettings $newSettings $oldBook $newBook $newNameOf $firstDiff }
     Set-DiffTags -OldBook $oldBook -NewBook $newBook -First $firstDiff
     # 改訂履歴との突き合わせには、改訂履歴のシートの変更（版情報）も要る。外す表記だけの変更は、記載漏れとして扱わない
     $diffs = @($script:Diffs.GetRange($firstDiff, $script:Diffs.Count - $firstDiff).ToArray() | Where-Object { -not ($_.Tag -eq '表記' -and $Ignore -contains '表記') })
@@ -5196,7 +5215,7 @@ if ($OutHistory) {
 #     -CompareFormat を付けると、文字の書式（太字・斜体・下線・取り消し線・文字色）と塗りつぶし、文字列の一部だけの書式も比べます。
 #     全角・半角などの表記だけの変更と、版数・更新日・改訂履歴の変更には分類（表記・版情報）を付け、-Ignore で外せます。
 #
-#     入力規則・条件付き書式・ヘッダーとフッター・リンク先・セルの結合・シートや行と列の表示/非表示・フィルター・シートの保護・印刷範囲・名前の定義の変更も出します
+#     入力規則・条件付き書式・ヘッダーとフッター・リンク先・セルの結合・シートの順番・シートや行と列の表示/非表示・フィルター・シートの保護・印刷範囲・名前の定義の変更も出します
 #     （.xlsx / .xlsm。-Ignore 設定 で外せます）。
 #     Word（.docx / .docm）は、本文の段落と表の行を文書の順に 1 つのシート「本文」の行として読み、同じ方法で比べます。
 #     ヘッダー・フッター・脚注は別のシートとして比べ、コメントとリンク先の変更も出します（書式・図は比べません）。
@@ -5261,7 +5280,8 @@ if ($OutHistory) {
 #       表記    全角・半角、空白・改行、英字の大文字・小文字だけが違う変更（表記ゆれを直したときなど）
 #       版情報  改訂履歴のシートの変更と、版数・更新日・更新者などの欄の変更（版を上げるたびに変わるもの。表の中の行は除く）と、
 #               ヘッダー・フッターの版数・日付だけの変更
-#       設定    入力規則・条件付き書式・ヘッダーとフッター・リンク先・セルの結合・シートや行と列の表示・フィルター・シートの保護・印刷範囲・名前の定義の変更
+#       設定    入力規則・条件付き書式・ヘッダーとフッター・リンク先・セルの結合・シートの順番・シートや行と列の表示・
+#               フィルター・シートの保護・印刷範囲・名前の定義の変更
 #     指定しなくても、表記・版情報の差分は分類（Tag。一覧の「分類」の列）を付けて出力し、HTML では絞り込みで隠せます。
 #
 # .PARAMETER OutHistory
