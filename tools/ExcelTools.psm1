@@ -394,6 +394,25 @@ function Get-DrawingXfrm {
     return [pscustomobject]@{ X = $off[0]; Y = $off[1]; W = $ext[0]; H = $ext[1]; CX = $chOff[0]; CY = $chOff[1]; CW = $chExt[0]; CH = $chExt[1] }
 }
 
+function Get-MediaInfo {
+    #     画像のパーツの、中身の要約（Hash。読めなければ空）と大きさ（Width Height。わからなければ 0）。Images はパーツ名 → 返り値（使い回す）
+    param($Package, [string] $PartName, [hashtable] $Images)
+    if ($Images.ContainsKey($PartName)) { return $Images[$PartName] }
+    $info = [pscustomobject]@{ Hash = ''; Width = 0; Height = 0 }
+    $entry = Get-PackageEntry -Package $Package -PartName $PartName
+    if ($entry) {
+        $ms = New-Object System.IO.MemoryStream
+        $st = $entry.Open()
+        try { $st.CopyTo($ms) } finally { $st.Dispose() }
+        $bytes = $ms.ToArray()
+        $info.Hash = ([System.BitConverter]::ToString($script:ImageHash.ComputeHash($bytes))).Replace('-', '').Substring(0, 16).ToLowerInvariant()
+        $size = Get-ImageSize $bytes
+        $info.Width = $size[0]; $info.Height = $size[1]
+    }
+    $Images[$PartName] = $info
+    return $info
+}
+
 function Add-DrawingItem {
     #     図形を 1 つ一覧に足す（グループなら中のものも）。Top はいちばん外のグループ（Name と、グループの座標での X Y W H。
     #     シートに直接置いたものは $null）、Transform はグループの中の図形の座標を、いちばん外のグループの座標にする倍率と移動（SX TX SY TY）
@@ -445,21 +464,7 @@ function Add-DrawingItem {
         $target = $null
         if ($rid) { $target = @($Rels | Where-Object { $_.Id -eq $rid })[0] }
         if ($target) {
-            if (-not $Images.ContainsKey($target.Target)) {
-                $info = [pscustomobject]@{ Hash = ''; Width = 0; Height = 0 }
-                $entry = Get-PackageEntry -Package $Package -PartName $target.Target
-                if ($entry) {
-                    $ms = New-Object System.IO.MemoryStream
-                    $st = $entry.Open()
-                    try { $st.CopyTo($ms) } finally { $st.Dispose() }
-                    $bytes = $ms.ToArray()
-                    $info.Hash = ([System.BitConverter]::ToString($script:ImageHash.ComputeHash($bytes))).Replace('-', '').Substring(0, 16).ToLowerInvariant()
-                    $size = Get-ImageSize $bytes
-                    $info.Width = $size[0]; $info.Height = $size[1]
-                }
-                $Images[$target.Target] = $info
-            }
-            $info = $Images[$target.Target]
+            $info = Get-MediaInfo $Package $target.Target $Images
             $item.Media = $target.Target; $item.Hash = $info.Hash; $item.Width = $info.Width; $item.Height = $info.Height
         }
     }

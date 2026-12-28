@@ -1365,6 +1365,91 @@ Test-Case 'Compare-Excel: Word のグラフ・SmartArt の文字とグラフの�
     Assert-Equal @('本文!A3|行|削除') @((& $of '消す.docx') | ForEach-Object { '{0}|{1}|{2}' -f $_.Location, $_.Kind, $_.Change })
 }
 
+$script:picKeys = @{ A = 'Old'; B = 'New'; C = 'Logo' }
+function New-PictureDoc {
+    #     画像のある Word 文書。Body は New-WordDoc と同じで、「@A」「@B:300」（:幅。ピクセル）は、画像 A〜C だけの段落・セル。
+    #     Vml: 古い書き方の絵（v:imagedata）にする。Header: ヘッダーに置く画像。Id: 画像の番号の始まり
+    param([string] $Path, [object[]] $Body, [switch] $Vml, [string] $Header, [int] $Id = 1)
+    New-WordDoc $Path $Body
+    $relNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    $script:picParts = @{}; $script:picRels = ''; $script:picNo = $Id
+    $add = {
+        param([string] $Key)
+        $script:picRels += '<Relationship Id="rId{0}" Type="{1}/image" Target="media/image{0}.png"/>' -f $script:picNo, $relNs
+        $script:picParts["word/media/image$($script:picNo).png"] = [Convert]::FromBase64String($script:TestPng[$script:picKeys[$Key]])
+        $script:picNo++
+        return 'rId' + ($script:picNo - 1)
+    }
+    $xml = [regex]::Replace((Read-ZipEntryText $Path 'word/document.xml'), '<w:t xml:space="preserve">@(\w)(?::(\d+))?</w:t>', {
+            param($m)
+            $width = 100
+            if ($m.Groups[2].Success) { $width = [int]$m.Groups[2].Value }
+            $rid = & $add $m.Groups[1].Value
+            if ($Vml) { return '<w:object><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:75pt;height:37.5pt"><v:imagedata xmlns:r="' + $relNs + '" r:id="' + $rid + '"/></v:shape></w:object>' }
+            $pic = '<w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="{0}" cy="{1}"/><wp:docPr id="1" name="図 1"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill><a:blip xmlns:r="{2}" r:embed="{3}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>'
+            return $pic -f ($width * 9525), (50 * 9525), $relNs, $rid
+        })
+    if ($Header) {
+        $script:picParts['word/header1.xml'] = '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:75pt;height:37.5pt"><v:imagedata xmlns:r="' + $relNs + '" r:id="rId1"/></v:shape></w:pict></w:r></w:p></w:hdr>'
+        $script:picParts['word/_rels/header1.xml.rels'] = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + $relNs + '/image" Target="media/logo.png"/></Relationships>'
+        $script:picParts['word/media/logo.png'] = [Convert]::FromBase64String($script:TestPng[$script:picKeys[$Header]])
+        $script:picRels += '<Relationship Id="rIdH" Type="' + $relNs + '/header" Target="header1.xml"/>'
+        $xml = $xml.Replace('</w:body>', '<w:sectPr><w:headerReference xmlns:r="' + $relNs + '" w:type="default" r:id="rIdH"/></w:sectPr></w:body>')
+    }
+    $script:picParts['word/document.xml'] = $xml
+    $script:picParts['word/_rels/document.xml.rels'] = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + $script:picRels + '</Relationships>'
+    Set-TestZipParts $Path $script:picParts
+}
+
+Test-Case 'Compare-Excel: Word の画像の貼り替え・追加・削除・移動・大きさを出し、手前に段落を足しただけなら出さない' {
+    $dir = New-TestDir
+    $pair = {
+        param([string] $Name, [object[]] $Old, [object[]] $New, [hashtable] $OldArgs = @{}, [hashtable] $NewArgs = @{})
+        New-PictureDoc (Join-Path $dir "v1/$Name.docx") $Old @OldArgs
+        New-PictureDoc (Join-Path $dir "v2/$Name.docx") $New @NewArgs
+    }
+    $base = @('1. 検索', '@A', '2. 登録', '@B', '3. 削除', '削除の画面')
+    & $pair '貼り替え' $base @('1. 検索', '@A', '2. 登録', '@C', '3. 削除', '削除の画面')
+    & $pair '段落' $base @('はじめに', '1. 検索', '説明の文', '@A', '2. 登録', '@B', '3. 削除', '削除の画面')
+    & $pair '追加' $base @('1. 検索', '@A', '2. 登録', '@B', '3. 削除', '削除の画面', '@C')
+    & $pair '削除' $base @('1. 検索', '2. 登録', '@B', '3. 削除', '削除の画面')
+    & $pair '移動' $base @('1. 検索', '2. 登録', '@B', '3. 削除', '削除の画面', '@A')
+    & $pair '大きさ' $base @('1. 検索', '@A', '2. 登録', '@B:200', '3. 削除', '削除の画面')
+    # 同じ印を何度も使う文書の途中に足しても、後ろの印は動いたことにならない
+    & $pair '同じ印' @('a', '@A', 'b', '@A') @('a', '@A', '新しい行', '@A', 'b', '@A')
+    & $pair '表' @('一覧', @(@('名前', '画面'), @('検索', '@A'))) @('一覧', @(@('名前', '画面'), @('検索', '@B')))
+    & $pair 'オブジェクト' @('表', '@A', '以上') @('表', '@B', '以上') @{ Vml = $true } @{ Vml = $true }
+    # 保存し直すと、画像の番号とファイル名が変わることがある
+    & $pair '同じ' $base $base @{ Header = 'A' } @{ Header = 'A'; Id = 41 }
+    & $pair 'ロゴ' @('本文') @('本文') @{ Header = 'A' } @{ Header = 'B' }
+    & $pair 'ロゴを足す' @('本文') @('本文') @{} @{ Header = 'B' }
+    & $pair '画像だけ' @('@A') @('@B')
+
+    $html = Join-Path $dir 'diff.html'
+    $d = Invoke-Compare @{ Old = (Join-Path $dir 'v1'); New = (Join-Path $dir 'v2'); OutHtml = $html }
+    $of = { param([string] $Name) @($d | Where-Object File -eq "$Name.docx" | ForEach-Object { '{0}|{1}|{2}' -f $_.Location, $_.Kind, $_.Change }) }
+    Assert-Equal @('本文!A2|画像|変更') (& $of '貼り替え')
+    Assert-Equal @('本文!A1|行|追加', '本文!A3|行|追加') (& $of '段落')
+    Assert-Equal @('本文!A4|画像|追加') (& $of '追加')
+    Assert-Equal @('本文!A1|画像|削除') (& $of '削除')
+    Assert-Equal @('本文!A4|画像|移動') (& $of '移動')
+    Assert-Equal @('本文!A2|画像|移動') (& $of '大きさ')
+    Assert-Match @($d | Where-Object File -eq '大きさ.docx')[0].Detail '^画像の大きさを変更: '
+    Assert-Equal @('本文!A2|画像|追加', '本文!A2|行|追加') @(& $of '同じ印' | Sort-Object)
+    Assert-Equal @('本文!B3|画像|変更') (& $of '表')
+    Assert-Equal @('本文!A1|画像|変更') (& $of 'オブジェクト')
+    Assert-Equal @() (& $of '同じ')
+    Assert-Equal @('ヘッダー!A1|画像|変更') (& $of 'ロゴ')
+    Assert-Equal @('ヘッダー!A1|画像|追加') (& $of 'ロゴを足す')
+    Assert-Equal @('本文!A1|画像|変更') (& $of '画像だけ')
+
+    # 差分の画面では、段落の文字の下に、行を高くして画像を置く。名前が同じ画像も区別できる
+    $data = [regex]::Match([System.IO.File]::ReadAllText($html), 'var DATA = (\{.*?\});\r?\n').Groups[1].Value | ConvertFrom-Json
+    $sheet = @(@($data.files | Where-Object name -eq '貼り替え.docx')[0].sheets | Where-Object name -eq '本文')[0]
+    Assert-Equal @('図 1|1', '図 1（2 つ目）|2') @($sheet.new.sh | ForEach-Object { '{0}|{1}' -f $_.n, $_.r1 })
+    Assert-Equal $true ($sheet.new.h.'2' -ge $sheet.new.sh[1].oy + $sheet.new.sh[1].h) '画像が次の行に重ならない'
+}
+
 Test-Case 'Compare-Excel: -Versions で、版数だけが違うファイル・版のフォルダを版数の順に続けて比べる' {
     $dir = New-TestDir
     $hist = Join-Path $dir '履歴'

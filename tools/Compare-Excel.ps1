@@ -157,14 +157,19 @@ function Read-WordBook {
         $parts = Get-WordParts $pkg
         $comments = @(Read-WordComments $pkg)
         $rels = Get-PartRelationships -Package $pkg -PartName 'word/document.xml'
-        $targets = @{}; $figures = @{}
-        foreach ($p in $parts) { $targets[$p.Part] = Read-LinkTargets $pkg $p.Part; $figures[$p.Part] = Read-WordFigures $pkg $p }
+        $targets = @{}; $figures = @{}; $pictures = @{}; $images = @{}
+        foreach ($p in $parts) {
+            $targets[$p.Part] = Read-LinkTargets $pkg $p.Part
+            $figures[$p.Part] = Read-WordFigures $pkg $p
+            $pictures[$p.Part] = Read-WordPictures $pkg $p $images
+        }
     }
     finally { $pkg.Zip.Dispose() }
 
     $book = [ordered]@{}
     $book['本文'] = New-SheetData
     $rowOf = Add-WordRows $book['本文'] $parts[0].Doc $targets[$parts[0].Part] $figures[$parts[0].Part]
+    Add-WordPictures $book['本文'] $pictures[$parts[0].Part] $rowOf
     if ($comments.Count -gt 0) {
         $texts = @{}
         foreach ($c in $comments) { $texts[$c.Id] = $c.Text }
@@ -189,15 +194,20 @@ function Read-WordBook {
     }
     foreach ($name in @('ヘッダー', 'フッター')) {
         $sheet = New-SheetData
-        foreach ($p in $used) { if ($p.Name -eq $name) { Hide-WordPageNumber $p.Doc; [void](Add-WordRows $sheet $p.Doc $targets[$p.Part] $figures[$p.Part] -Unique) } }
-        if ($sheet.Rows.Count -gt 0) { $book[$name] = $sheet }
+        foreach ($p in $used) {
+            if ($p.Name -ne $name) { continue }
+            Hide-WordPageNumber $p.Doc
+            Add-WordPictures $sheet $pictures[$p.Part] (Add-WordRows $sheet $p.Doc $targets[$p.Part] $figures[$p.Part] -Unique) -Unique
+        }
+        if ($sheet.Rows.Count -gt 0 -or $sheet.Drawing) { $book[$name] = $sheet }
     }
     foreach ($p in $parts) {
         if ($p.Name -ne '脚注' -and $p.Name -ne '文末脚注') { continue }
         $sheet = New-SheetData
-        [void](Add-WordRows $sheet $p.Doc $targets[$p.Part] $figures[$p.Part])
-        if ($sheet.Rows.Count -gt 0) { $book[$p.Name] = $sheet }
+        Add-WordPictures $sheet $pictures[$p.Part] (Add-WordRows $sheet $p.Doc $targets[$p.Part] $figures[$p.Part])
+        if ($sheet.Rows.Count -gt 0 -or $sheet.Drawing) { $book[$p.Name] = $sheet }
     }
+    foreach ($sheet in $book.Values) { if ($null -eq $sheet.Drawing) { $sheet.Drawing = New-Object System.Collections.Generic.List[object] } }
     return $book
 }
 
@@ -276,6 +286,86 @@ function Add-WordRows {
         foreach ($row in @($links.Keys | Sort-Object)) { $Sheet.Links.Add([pscustomobject]@{ Ref = "A$row"; Shape = ''; Links = $links[$row] }) }
     }
     return $rowOf
+}
+
+function Read-WordPictures {
+    #     文書の 1 つのパーツの画像（貼り付けたオブジェクトの見本の絵も。互換用の写し mc:Fallback は除く）を、文書の順に読む。
+    #     Name（「図 1」など）・Hash（中身の要約。外のファイルを表示するものはそのパス）・Media（パーツ名）・Width Height（画像の大きさ）・
+    #     W H（文書での大きさ。ピクセル）・Node
+    param($Package, $Part, [hashtable] $Images)
+    $list = New-Object System.Collections.Generic.List[object]
+    $rels = $null; $links = $null
+    foreach ($n in $Part.Doc.SelectNodes("//*[local-name()='pic'][*[local-name()='blipFill']][not(ancestor::*[local-name()='Fallback'])] | //*[local-name()='imagedata'][not(ancestor::*[local-name()='Fallback'])]")) {
+        if ($null -eq $rels) { $rels = Get-PartRelationships -Package $Package -PartName $Part.Part; $links = Read-LinkTargets $Package $Part.Part }
+        $name = ''; $w = 0.0; $h = 0.0; $ids = @()
+        if ($n.LocalName -eq 'pic') {
+            $blip = $n.SelectSingleNode("*[local-name()='blipFill']/*[local-name()='blip']")
+            if ($blip) { $ids = @(foreach ($k in 'embed', 'link') { foreach ($at in $blip.Attributes) { if ($at.LocalName -eq $k -and $at.Value) { $at.Value } } }) }
+            # 図の名前と大きさは、文書に置いた枠（wp:inline・wp:anchor）のもの。グループの中の画像は、画像ごとのもの
+            $size = $n.SelectSingleNode("*[local-name()='spPr']/*[local-name()='xfrm']/*[local-name()='ext']")
+            $label = $n.SelectSingleNode("*[local-name()='nvPicPr']/*[local-name()='cNvPr']")
+            $data = $n.ParentNode
+            if ($data -and $data.LocalName -eq 'graphicData') {
+                $frame = $data.ParentNode.ParentNode
+                $size = $frame.SelectSingleNode("*[local-name()='extent']")
+                $label = $frame.SelectSingleNode("*[local-name()='docPr']")
+            }
+            if ($label) { $name = $label.GetAttribute('name') }
+            if ($size) { $w = [double]$size.GetAttribute('cx') / 9525; $h = [double]$size.GetAttribute('cy') / 9525 }
+        }
+        else {
+            $id = Get-RelationshipIdAttribute $n
+            if ($id) { $ids = @($id) }
+            $style = ''
+            if ($n.ParentNode -is [System.Xml.XmlElement]) { $style = $n.ParentNode.GetAttribute('style') }
+            $scale = @{ 'pt' = 4 / 3; 'in' = 96; 'cm' = 96 / 2.54; 'mm' = 96 / 25.4; 'px' = 1; '' = 1 }
+            $length = { param($key) $m = [regex]::Match($style, "(?:^|;)\s*$($key):\s*([\d.]+)(pt|in|cm|mm|px|)"); if ($m.Success) { [double]::Parse($m.Groups[1].Value, [System.Globalization.CultureInfo]::InvariantCulture) * $scale[$m.Groups[2].Value] } else { 0.0 } }
+            $w = & $length 'width'; $h = & $length 'height'
+        }
+        $item = [pscustomobject]@{ Name = $name; Hash = ''; Media = ''; Width = 0; Height = 0; W = $w; H = $h; Node = $n }
+        foreach ($id in $ids) {
+            $rel = @($rels | Where-Object { $_.Id -eq $id })[0]
+            if ($rel) {
+                $info = Get-MediaInfo $Package $rel.Target $Images
+                $item.Hash = $info.Hash; $item.Media = $rel.Target; $item.Width = $info.Width; $item.Height = $info.Height
+            }
+            elseif ($links[$id]) { $item.Hash = [string]$links[$id] }
+            if ($item.Hash) { break }
+        }
+        if (-not $item.Name) { $item.Name = '画像' }
+        if ($item.Hash) { $list.Add($item) }
+    }
+    return , $list
+}
+
+function Add-WordPictures {
+    #     画像（Read-WordPictures）を、シートの図形・画像の一覧（Drawing。Read-BookDrawings と同じ形）に足す。場所は、それのある段落・表の行と、表なら列。
+    #     文書の流れの中にあるので、位置は前後の段落で比べる（Anchor の Flow。Test-FlowPlace）。Unique: 同じ画像は 1 回だけ（ヘッダー・フッター）
+    param($Sheet, $Pictures, [hashtable] $RowOf, [switch] $Unique)
+    if ($Pictures.Count -eq 0) { return }
+    if ($null -eq $Sheet.Drawing) { $Sheet.Drawing = New-Object System.Collections.Generic.List[object] }
+    $names = @{}
+    foreach ($x in $Sheet.Drawing) { $names[$x.Name] = $true }
+    foreach ($p in $Pictures) {
+        if ($Unique -and @($Sheet.Drawing | Where-Object { $_.Hash -eq $p.Hash }).Count -gt 0) { continue }
+        $row = Get-WordRowOf $p.Node $RowOf
+        # 表の中なら、いちばん外側の表の何番目のセルか
+        $col = 1; $cell = $null
+        for ($n = $p.Node; $n -and -not $RowOf.ContainsKey($n); $n = $n.ParentNode) { if ($n.LocalName -eq 'tc') { $cell = $n } }
+        if ($cell -and $n) {
+            $i = 0
+            foreach ($tc in $n.SelectNodes("*[local-name()='tc'] | *[local-name()='sdt']/*[local-name()='sdtContent']/*[local-name()='tc']")) { $i++; if ([object]::ReferenceEquals($tc, $cell)) { $col = $i } }
+        }
+        # コピーした画像は同じ名前のことがあるので、差分の画面で区別できるようにする
+        $name = $p.Name
+        for ($i = 2; $names.ContainsKey($name); $i++) { $name = '{0}（{1} つ目）' -f $p.Name, $i }
+        $names[$name] = $true
+        $anchor = [pscustomobject]@{ R1 = [int]$row; C1 = $col; OX = 0; OY = 0; W = [int][math]::Round($p.W); H = [int][math]::Round($p.H); Flow = $true }
+        $Sheet.Drawing.Add([pscustomobject]@{
+                Name = $name; Kind = 'pic'; Text = ''; Path = $name; Key = "$name#1"; Group = ''; Cell = (ConvertTo-ColumnName $col) + $row; Anchor = $anchor; Box = $null
+                Hash = $p.Hash; Media = $p.Media; Width = $p.Width; Height = $p.Height
+            })
+    }
 }
 
 function Get-WordRowOf {
@@ -830,7 +920,27 @@ function Get-WordLayout {
             }
             if ($lines -gt 1) { $heights[[int]$rk] = 4 + 18 * $lines }
         }
-        $layout[$name] = [pscustomobject]@{ Default = 64; Widths = $widths; Merges = @(); RowDefault = 20; Heights = $heights; Shapes = @(); Wrap = $true }
+        # 画像は、それのある行の文字の下に、列の幅に収まる大きさで縦に並べる（その分、行を高くする）
+        $shapes = New-Object System.Collections.Generic.List[object]
+        $bottoms = @{}
+        foreach ($d in $sheet.Drawing) {
+            $r = $d.Anchor.R1; $c = $d.Anchor.C1
+            if (-not $widths.ContainsKey($c)) { $widths[$c] = 160 }
+            $w = $d.Anchor.W; $h = $d.Anchor.H
+            if ($w -le 0 -or $h -le 0) { $w = $d.Width; $h = $d.Height }
+            if ($w -le 0 -or $h -le 0) { $w = 100; $h = 60 }
+            $fit = [math]::Min(1, ($widths[$c] - 12) / $w)
+            $textHeight = 20
+            if ($heights.ContainsKey($r)) { $textHeight = $heights[$r] }
+            if (-not $bottoms.ContainsKey($r)) { $bottoms[$r] = @{ Text = $textHeight; Cols = @{} } }
+            $y = $bottoms[$r].Text
+            if ($bottoms[$r].Cols.ContainsKey($c)) { $y = $bottoms[$r].Cols[$c] }
+            $height = [int][math]::Max(14, [math]::Round($h * $fit))
+            $shapes.Add([pscustomobject]@{ Name = $d.Name; Kind = 'pic'; Text = ''; R1 = $r; C1 = $c; OX = 5; OY = $y + 2; W = [int][math]::Round($w * $fit); H = $height; Img = $d.Hash; Media = $d.Media; Children = @() })
+            $bottoms[$r].Cols[$c] = $y + $height + 6
+        }
+        foreach ($r in $bottoms.Keys) { $heights[$r] = [int]($bottoms[$r].Cols.Values | Measure-Object -Maximum).Maximum }
+        $layout[$name] = [pscustomobject]@{ Default = 64; Widths = $widths; Merges = @(); RowDefault = 20; Heights = $heights; Shapes = $shapes; Wrap = $true }
     }
     return $layout
 }
@@ -2382,6 +2492,12 @@ function Get-DrawingMove {
         return ''
     }
     $a = $Old.Anchor; $b = $New.Anchor
+    if ($a.PSObject.Properties['Flow'] -and $b.PSObject.Properties['Flow']) {
+        # Word の画像。縦横の大きさは、差が 2 ピクセルまでなら同じとみなす
+        if (-not (Test-FlowPlace $Old $New $Rows)) { return '位置' }
+        if ([math]::Abs($a.W - $b.W) -gt $tol -or [math]::Abs($a.H - $b.H) -gt $tol) { return '大きさ' }
+        return ''
+    }
     if (-not ((Test-ShiftExplained $Rows $a.R1 $b.R1) -and (Test-ShiftExplained $Cols $a.C1 $b.C1) -and [math]::Abs($a.OX - $b.OX) -le $tol -and [math]::Abs($a.OY - $b.OY) -le $tol)) { return '位置' }
     $twoA = $null -ne $a.PSObject.Properties['R2']
     $twoB = $null -ne $b.PSObject.Properties['R2']
@@ -2392,6 +2508,18 @@ function Get-DrawingMove {
         if ([math]::Abs($a.W - $b.W) -gt $tol -or [math]::Abs($a.H - $b.H) -gt $tol) { return '大きさ' }
     }
     return ''
+}
+
+function Test-FlowPlace {
+    #     Word の画像の、文書の流れの中での場所が同じか（前にある段落・表の行と、後ろにある段落・表の行が、対応付けた旧と新で変わらない。
+    #     手前に段落を足した・消しただけなら同じ）。Rows は対応付けた旧と新の行の組（O・N。O の順）
+    param($Old, $New, $Rows)
+    if (($Old.Anchor.C1 -gt 1) -ne ($New.Anchor.C1 -gt 1)) { return $false }
+    $lo = 0; $hi = $Rows.Count
+    while ($lo -lt $hi) { $mid = [int][math]::Floor(($lo + $hi) / 2); if ($Rows[$mid].O -le $Old.Anchor.R1) { $lo = $mid + 1 } else { $hi = $mid } }
+    if ($lo -gt 0 -and $Rows[$lo - 1].N -gt $New.Anchor.R1) { return $false }
+    if ($lo -lt $Rows.Count -and $Rows[$lo].N -le $New.Anchor.R1) { return $false }
+    return $true
 }
 
 function Test-DrawingOverlap {
@@ -2466,10 +2594,19 @@ function Compare-SheetDrawing {
     $shapeOf = { param($o, $n) @{ OldName = $(if ($o) { $o.Name } else { $null }); NewName = $(if ($n) { $n.Name } else { $null }); OldImage = $(if ($o) { $o.Hash } else { $null }); NewImage = $(if ($n) { $n.Hash } else { $null }) } }
 
     # ---- 対応付け（画像と、そのほかの図形に分けて）
-    $pics = Get-DrawingPairs @($OldItems | Where-Object Kind -eq 'pic') @($NewItems | Where-Object Kind -eq 'pic') @(
-        { param($x) '{0}|{1}' -f $x.Key, $x.Hash },
-        { param($x) $x.Hash },
-        { param($x) $x.Key }) { param($o, $n) Test-DrawingOverlap $o $n }
+    $oldPics = @($OldItems | Where-Object Kind -eq 'pic'); $newPics = @($NewItems | Where-Object Kind -eq 'pic')
+    if (@($oldPics + $newPics | Where-Object { $_.Anchor.PSObject.Properties['Flow'] }).Count -gt 0) {
+        # Word: 画像の名前は番号だけのことが多いので、場所を先に見る（場所と中身が同じもの → 中身が同じもの → 場所が同じもの）
+        $same = Get-DrawingPairs $oldPics $newPics @() { param($o, $n) $o.Hash -eq $n.Hash -and (Test-FlowPlace $o $n $rows) }
+        $pics = Get-DrawingPairs @($same.Old) @($same.New) @({ param($x) '{0}|{1}' -f $x.Key, $x.Hash }, { param($x) $x.Hash }) { param($o, $n) Test-FlowPlace $o $n $rows }
+        foreach ($p in $same.Pairs) { $pics.Pairs.Add($p) }
+    }
+    else {
+        $pics = Get-DrawingPairs $oldPics $newPics @(
+            { param($x) '{0}|{1}' -f $x.Key, $x.Hash },
+            { param($x) $x.Hash },
+            { param($x) $x.Key }) { param($o, $n) Test-DrawingOverlap $o $n }
+    }
     if ($pics.Old.Count -eq 1 -and $pics.New.Count -eq 1 -and $pics.Old[0].Group -eq $pics.New[0].Group) {
         # 残りが 1 つずつなら、貼り替えたものとみなす（画面のスクリーンショットを撮り直して貼ったときなど）
         $pics.Pairs.Add(@($pics.Old[0], $pics.New[0])); $pics.Old = @(); $pics.New = @()
@@ -3446,8 +3583,9 @@ function Compare-Book {
     $oldSettings = $null; $newSettings = $null
     if ((Test-WordPath $OldPath) -and (Test-WordPath $NewPath)) {
         # ヘッダーや脚注を足した・無くしたときも、シートではなく行の追加・削除にする
-        foreach ($s in @($oldBook.Keys)) { if (-not $newBook.Contains($s)) { $newBook[$s] = New-SheetData } }
-        foreach ($s in @($newBook.Keys)) { if (-not $oldBook.Contains($s)) { $oldBook[$s] = New-SheetData } }
+        $empty = { $sheet = New-SheetData; $sheet.Drawing = New-Object System.Collections.Generic.List[object]; $sheet }
+        foreach ($s in @($oldBook.Keys)) { if (-not $newBook.Contains($s)) { $newBook[$s] = & $empty } }
+        foreach ($s in @($newBook.Keys)) { if (-not $oldBook.Contains($s)) { $oldBook[$s] = & $empty } }
         $oldSettings = Get-WordSettings $oldBook $OldPath; $newSettings = Get-WordSettings $newBook $NewPath
     }
     else {
@@ -5238,7 +5376,7 @@ if ($OutHistory) {
 #     （.xlsx / .xlsm。-Ignore 設定 で外せます）。
 #     Word（.docx / .docm）は、本文の段落と表の行を文書の順に 1 つのシート「本文」の行として読み、同じ方法で比べます。
 #     ヘッダー・フッター・脚注は別のシートとして比べ、コメントとリンク先の変更も出します。
-#     テキストボックス・グラフ・SmartArt の文字とグラフの数値も比べます（書式・画像は比べません）。
+#     テキストボックス・グラフ・SmartArt の文字とグラフの数値、画像の貼り替え・追加・削除・移動も比べます（書式は比べません）。
 #
 #     フォルダどうしを指定すると、同じ相対パスのファイルを比べ、片方にしかないファイルは追加・削除として出力します。
 #     片方にしかないファイルどうしで中身がよく似ていれば、名前か場所が変わった同じファイルとみなして中身を比べ、「名前変更」「移動」も出力します。
