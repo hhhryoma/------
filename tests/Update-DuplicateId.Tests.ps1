@@ -117,7 +117,7 @@ Test-Case 'Update-DuplicateId: 一覧に無い ID を使っている所も、使
         })
     New-ReplaceDocx $word '@P{検索では E099 を出す。}'
     $r = Find-Duplicate $list $dir -OutXlsx $plan
-    Assert-Equal @('E001XX|チェック!B4|後ろの x を除いた E001 は、一覧にあります', 'E098|チェック!B3|', 'E099|チェック!B2|', 'E099|本文!段落 1|', 'E0XX|チェック!B4|', 'W099|チェック!B5|') `
+    Assert-Equal @('E001XX|チェック!B4|後ろの x を除いた E001 は、一覧に 2 つあります（E001・E100）。▼ から選べます', 'E098|チェック!B3|', 'E099|チェック!B2|', 'E099|本文!段落 1|', 'E0XX|チェック!B4|', 'W099|チェック!B5|') `
         @($r.Strays | ForEach-Object { '{0}|{1}|{2}' -f $_.Id.ToUpperInvariant(), $_.Location, ($_.Note -replace '^書き間違いなら、黄色の欄に.*', '') } | Sort-Object -Culture '') '番号が x の仮の ID も。改訂履歴・形の違うものは出さない'
     Assert-Match $r.Notice '一覧に無い ID を使っている所があります（5 種類・6 か所）'
     Assert-Match $r.Text '使っている所: 1 か所（どの ID のことか、自動で選んだ所 1・選んでほしい所 0' '選んでほしい所には数えない'
@@ -140,6 +140,42 @@ Test-Case 'Update-DuplicateId: 一覧に無い ID を使っている所も、使
     $texts = Get-Texts $screen
     foreach ($x in @('チェック!B2=E002', 'チェック!B3=「権限がありません」（E100）か E098', 'チェック!B4=E0xx と E001xx', 'チェック!B5=W099', '改訂履歴!B2=E050 を削除した')) { Assert-True ($texts -contains $x) $x }
     Assert-Match (Read-PartText $word 'word/document.xml') '検索では e100 を出す'
+}
+
+Test-Case 'Update-DuplicateId: 一覧に無い ID（E0xx・E001xx など）にも、どの ID のことかの手がかりと、▼ の候補を出す。新しく付ける番号も候補にする' {
+    $dir = New-TestDir
+    $list = Join-Path $dir 'メッセージ一覧.xlsx'; $screen = Join-Path $dir '画面設計書.xlsx'; $word = Join-Path $dir '手順書.docx'; $plan = Join-Path $dir '重複ID.xlsx'
+    New-SheetsBook $list ([ordered]@{ 'メッセージ一覧' = @(@('メッセージID', 'メッセージ', '備考'), @('E001', '受注番号を入力してください', ''), @('E001', '権限がありません', ''), @('E002', '登録しました', ''), @('E003', '在庫が不足しています', ''),
+                @('E004', '在庫の引き当てに失敗しました', ''), @('E005', '得意先が見つかりません', '旧 E055'), @('W001', '取り消しますか', '')) })
+    New-SheetsBook $screen ([ordered]@{ 'チェック' = @(@('項目', 'メッセージID', '内容'), @('権限', 'E0xx', '権限がありません'), @('権限', '', '権限が無いとき（E0xx）'), @('登録', '', 'E001xx を表示する'), @('登録', '', '権限が無ければ E001xx を表示する'),
+                @('登録', '', 'E002xx を表示する'), @('在庫', '', '在庫エラー（E0xx）'), @('ほか', '', 'エラーのとき E0xx を表示する'), @('複数', '', '「得意先が見つかりません」（E099）か E098'), @('在庫', 'E003', '在庫が不足しています'), @('在庫', 'E003', 'E098')) })
+    New-ReplaceDocx $word '@P{権限が無い利用者には E0xx を出す。}'
+    $r = Find-Duplicate $list $dir -OutXlsx $plan
+    Assert-Match $r.Notice 'そのうち 8 か所には、どの ID のことかの手がかりがあります'
+    $sheet = (Read-XlsxSheet $plan 2).Rows
+    $got = @(foreach ($n in @($sheet.Keys | Where-Object { $_ -gt 1 } | Sort-Object)) { $c = $sheet[$n]; '{0}|{1}|{2}|{3}' -f $c['G'], $c['B'], ($c['D'] -replace ':.*$', ''), (@($c['N'], $c['O'], $c['P'], $c['Q'] | Where-Object { $_ } | ForEach-Object { $_ -replace ':.*$', '' }) -join '・') })
+    $none = '（一覧に無い ID）'
+    Assert-Equal @("メッセージ一覧!C7|$none||", "チェック!C2|$none|E100|E100・$none", "チェック!C3|$none|E100|E100・$none", "チェック!C4|$none||E001・E100・$none", "チェック!C5|$none|E100|E100・E001・$none", "チェック!C6|$none|E002|E002・$none",
+        "チェック!C7|$none||E003・E004・$none", "チェック!C8|$none||", "チェック!C9|$none||", "チェック!C9|$none|E005|E005・$none", "チェック!C11|$none||", "本文!段落 1|$none|E100|E100・$none" | ForEach-Object { $_ -replace '^チェック!C2\|', 'チェック!B2|' } | Sort-Object -Culture '') ($got | Sort-Object -Culture '') '同じくらい似たものは候補だけ。どの文にもある言葉・同じ行の別の ID の文・一覧の行の備考からは出さない'
+    $why = @{}
+    foreach ($x in $r.Strays) { $why[$x.Location + $x.Id] = $x.Note }
+    Assert-Equal '同じ行に「権限がありません」があるので、E100 と思われます' $why['チェック!B2E0xx']
+    Assert-Equal '近くに「権限」とあるので、E100 かもしれません' $why['チェック!C3E0xx']
+    Assert-Equal '後ろの x を除いた E002 は、一覧にあります' $why['チェック!C6E002xx']
+    Assert-Equal '近くに「在庫」とあるので、E003・E004 のどれかかもしれません。▼ から選べます' $why['チェック!C7E0xx']
+    # 候補を見せるだけで、ほかの ID も書ける（入力を止めない）
+    $xml = Read-PartText $plan 'xl/worksheets/sheet2.xml'
+    Assert-Match $xml '<dataValidation type="list" allowBlank="1" sqref="B\d+"><formula1>(?:''|&apos;)使っている所(?:''|&apos;)!\$N\$(\d+):\$O\$\1</formula1>'
+
+    # ▼ から選んだ所（新しい番号を書き直していれば、その番号）と、空欄にして手がかりのとおりにした所だけが変わる
+    $cell = { param($Place, $Id) 'B' + @($sheet.Keys | Where-Object { $sheet[$_]['G'] -eq $Place -and $sheet[$_]['A'] -eq $Id })[0] }
+    Set-PlanCell $plan 1 @{ B3 = 'E010' }
+    Set-PlanCell $plan 2 @{ (& $cell 'チェック!C4' 'E001xx') = 'E100: 権限がありません'; (& $cell 'チェック!C7' 'E0xx') = 'E004: 在庫の引き当てに失敗しました'; (& $cell 'チェック!C9' 'E098') = 'E002'; (& $cell '本文!段落 1' 'E0xx') = '' }
+    $r = Use-Plan $plan @{ UseHint = $true }
+    Assert-Match $r.Text '一覧に無い ID のうち 5 か所には、手がかりがあります。いまの ID のままにするので、合っているものは ▼ から選んでください'
+    $texts = Get-Texts $screen
+    foreach ($x in @('チェック!B2=E0xx', 'チェック!C3=権限が無いとき（E0xx）', 'チェック!C4=E010 を表示する', 'チェック!C5=権限が無ければ E001xx を表示する', 'チェック!C7=在庫エラー（E004）', 'チェック!C9=「得意先が見つかりません」（E099）か E002')) { Assert-True ($texts -contains $x) $x }
+    Assert-Match (Read-PartText $word 'word/document.xml') '権限が無い利用者には E010 を出す'
 }
 
 Test-Case 'Update-DuplicateId: Word の表は、その行に書いてある内容から選ぶ。数式は " " の中だけを見て、数式で入れた ID は変えない' {
