@@ -309,7 +309,8 @@ function Select-SameStart {
     $words = @(Get-NameWords $Texts | Where-Object { $_.Length -ge 8 } | Select-Object -Unique)
     if ($words.Count -eq 0) { return }
     foreach ($d in $Definitions) {
-        $name = Get-NameKey $d.Main
+        $name = $nameOf[$d.Main]
+        if ($null -eq $name) { $name = Get-NameKey $d.Main }
         if ($name.Length -lt 8) { continue }
         foreach ($w in $words) { if ($w.StartsWith($name, [System.StringComparison]::Ordinal) -or $name.StartsWith($w, [System.StringComparison]::Ordinal)) { $d; break } }
     }
@@ -328,7 +329,9 @@ function Select-Definition {
             # 短い内容（「受注」など）は、ほかの文の一部として出てくるので、セル全体が同じときだけ
             $hit = $all -ccontains $m
             # OrderSearch は、OrderSearchDto の中にあっても、別の名前
-            $name = Get-NameKey $d.Main
+            # （行の数だけくり返すので、調べたものは関数を呼ばずに使う）
+            $name = $nameOf[$d.Main]
+            if ($null -eq $name) { $name = Get-NameKey $d.Main }
             if (-not $hit -and $name) { if ($null -eq $words) { $words = @(Get-NameWords $Texts) }; $hit = $words -ccontains $name }
             elseif (-not $hit -and $m.Length -ge 4) { foreach ($t in $all) { if ($t.Contains($m)) { $hit = $true; break } } }
             if ($hit) { [pscustomobject]@{ Definition = $d; Text = $m } }
