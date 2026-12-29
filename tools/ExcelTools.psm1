@@ -1788,6 +1788,85 @@ function Export-Workbook {
 
 $script:Nfkc = [System.Text.NormalizationForm]::FormKC
 
+function Get-IdShape {
+    #     ID と同じ形の ID に一致する正規表現（E001 → E[0-9]{3}、MSG-E-0001 → MSG\-E\-[0-9]{4}）。形を決められない ID は空
+    #     （番号の無い ID（ERR_REQUIRED）、数だけの ID、英字 1 文字と 1〜2 桁の ID（E1。セルの番地などと区別できない））
+    param([string] $Id)
+    $t = ([string]$Id).Normalize($script:Nfkc).Trim()
+    if ($t -notmatch '\p{L}' -or $t -notmatch '[0-9]' -or $t -match '\s' -or $t -match '^\p{L}[0-9]{1,2}$') { return '' }
+    return @([regex]::Matches($t, '[0-9]+|[^0-9]+') | ForEach-Object { if ($_.Value -match '^[0-9]') { '[0-9]{{{0}}}' -f $_.Length } else { [regex]::Escape($_.Value).Replace('-', '\-') } }) -join ''
+}
+
+function Expand-IdPattern {
+    #     ルールの正規表現の {ID} を、一覧にある ID（Ids）の形に置き換える（E001・W001 があれば (?:E[0-9]{3}|W[0-9]{3})）。
+    #     形を決められない ID は、ID のとおりに書いたものだけに一致させる。ID が無ければ、どれにも一致しない (?!) にする
+    param([string] $Pattern, [string[]] $Ids)
+    if ($Pattern.IndexOf('{ID}') -lt 0) { return $Pattern }
+    $parts = @{}
+    foreach ($id in $Ids) {
+        $shape = Get-IdShape $id
+        if (-not $shape) {
+            $t = ([string]$id).Normalize($script:Nfkc).Trim()
+            # 「OK」のような短い語は、ID のほかの所にも出てくるので探さない
+            if ($t -notmatch '\p{L}' -or $t -match '\s' -or $t -notmatch '[0-9_.\-]') { continue }
+            $shape = [regex]::Escape($t) + '(?![A-Za-z0-9_])'
+        }
+        $parts[$shape] = $true
+    }
+    $list = [string[]]@($parts.Keys)
+    # 長いものから試す（E0001-01 と E0001 があるとき、E0001-01 を E0001 と読まない）。順はいつも同じにする
+    [Array]::Sort($list, [StringComparer]::Ordinal)
+    $list = @($list | Sort-Object @{ e = { -$_.Length } }, @{ e = { [Array]::IndexOf($list, $_) } })
+    $body = '(?!)'
+    if ($list.Count -gt 0) { $body = '(?:{0})' -f ($list -join '|') }
+    return $Pattern.Replace('{ID}', $body)
+}
+
+function Get-ColumnIds {
+    #     設計書の表の、見出しが Header（メッセージID など）の列に書いてある値（重複なし。Books は ConvertTo-DesignBooks の結果）
+    param($Books, [string] $Header)
+    $ids = New-Object System.Collections.Generic.List[string]
+    $seen = @{}
+    $label = ConvertTo-Label $Header
+    foreach ($book in $Books.Values) {
+        foreach ($grid in $book.Sheets.Values) {
+            foreach ($t in (Find-DesignTables $grid @($label) $label)) {
+                foreach ($dr in $t.Rows) {
+                    $id = ([string]$dr.Cells[$t.ColumnOf[$label]]).Trim()
+                    if ($id -and -not $seen.ContainsKey($id)) { $seen[$id] = $true; $ids.Add($id) }
+                }
+            }
+        }
+    }
+    return $ids.ToArray()
+}
+
+function Get-OtherIds {
+    #     設計書の中で、ほかの種類の番号を付けている列（イベントID・項目ID・機能ID など）の値。シートのすべてのセルから ID を探すとき、
+    #     同じ形の番号（イベントの E001 と、メッセージの E001）を取り違えないようにする（Book は ConvertTo-DesignBooks の結果の 1 冊）
+    #     戻り値: @{ Ids = ID（大文字）→ $true; Cells = 「シート|行|列」→ $true }
+    param($Book)
+    $ids = @{}; $cells = @{}
+    $rx = [regex]'^(イベント|画面項目|項目|機能|処理|ボタン|帳票項目|帳票|バッチ|ジョブ|テストケース|テスト|ケース|要件|課題|指摘|レコード|ファイル|テーブル|カラム|API|SQL)(ID|番号|No\.?)$'
+    foreach ($sheetName in $Book.Sheets.Keys) {
+        $grid = $Book.Sheets[$sheetName]
+        $open = @{}   # 列 → この列は、ほかの種類の番号の列
+        foreach ($row in $grid.Rows) {
+            $labels = $grid.Labels[$row]
+            foreach ($col in $grid.Cols[$row]) {
+                if ($rx.IsMatch($labels[$col])) { $open[$col] = $true; continue }
+                if (-not $open.ContainsKey($col)) { continue }
+                $v = ([string]$grid.Cells[$row][$col]).Normalize($script:Nfkc).Trim()
+                # 番号の並びが終わったら（次の節の文など）、その列はそこまで
+                if ($v -notmatch '^[A-Za-z][A-Za-z0-9_\-]*$') { $open.Remove($col); continue }
+                $ids[$v.ToUpperInvariant()] = $true
+                $cells['{0}|{1}|{2}' -f $sheetName, $row, $col] = $true
+            }
+        }
+    }
+    return @{ Ids = $ids; Cells = $cells }
+}
+
 function Read-ScreenDesign {
     #     画面設計書の画面項目定義・イベント定義と、コード定義書・メッセージ一覧を読む（Books は ConvertTo-DesignBooks の結果）。
     #     画面項目定義・イベント定義は、「画面ID」の欄のあるシートだけを読む（AnySheet を付けると、欄の無いシートも読み、Screen は空）。

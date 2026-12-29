@@ -66,6 +66,7 @@ foreach ($r in (Read-CsvFile $Rules @('種類', 'ファイル名', '探し方') 
     $how = & $get '探し方'
     $pattern = $null
     if ($how -ne 'ID' -and $how -ne '名前') {
+        # {ID} は、設計書を読んだあとに、一覧の ID の形に置き換える（下）
         try { $pattern = New-Object System.Text.RegularExpressions.Regex($how, 'IgnoreCase') }
         catch { throw ("網羅のルールの「探し方」の正規表現が正しくありません（{0}）: {1}" -f $kind, $_.Exception.Message) }
     }
@@ -76,7 +77,7 @@ foreach ($r in (Read-CsvFile $Rules @('種類', 'ファイル名', '探し方') 
         Kind = $kind; FileRx = $fileRx; SheetRx = $sheetRx
         Headers = @((& $get '見出し') -split '/' | ForEach-Object { ConvertTo-Label $_ } | Where-Object { $_ })
         Column = (ConvertTo-Field (& $get '列')); Name = (ConvertTo-Field (& $get '名前')); Scope = (ConvertTo-Field (& $get '範囲'))
-        How = $how; Pattern = $pattern
+        How = $how; Pattern = $pattern; Listed = @{}
     })
 }
 
@@ -154,6 +155,14 @@ $phaseOf = @{}
 foreach ($bookPath in @($designBooks.Keys)) { $phaseOf[$bookPath] = Get-DesignPhase $bookPath $basicRoots }
 $basicBooks = @($designBooks.Keys | Where-Object { $phaseOf[$_] } | Sort-Object)
 $chain = $basicBooks.Count -gt 0 -and @($designBooks.Keys | Where-Object { -not $phaseOf[$_] }).Count -gt 0
+# 「探し方」の {ID}: 設計書の「メッセージID」などの列（メッセージ一覧など）にある ID の形
+foreach ($kindName in @($ruleList | Where-Object { $_.Pattern -and $_.How.IndexOf('{ID}') -ge 0 } | ForEach-Object { $_.Kind } | Select-Object -Unique)) {
+    $listedIds = @(Get-ColumnIds $designBooks ($kindName + 'ID'))
+    foreach ($rule in @($ruleList | Where-Object { $_.Pattern -and $_.Kind -eq $kindName })) {
+        $rule.Pattern = New-Object System.Text.RegularExpressions.Regex((Expand-IdPattern $rule.How $listedIds), 'IgnoreCase')
+        foreach ($id in $listedIds) { $rule.Listed[(ConvertTo-Key $id)] = $true }
+    }
+}
 $elements = [ordered]@{}   # 種類|範囲|ID → 要素
 
 function Add-Element {
@@ -173,6 +182,7 @@ $bookPaths = [string[]]@($designBooks.Keys | Where-Object { -not $chain -or -not
 foreach ($bookPath in $bookPaths) {
     $book = $designBooks[$bookPath]
     $fileName = [System.IO.Path]::GetFileName($book.Path)
+    $others = $null   # イベントID など、ほかの種類の番号（メッセージの ID と取り違えない）
     foreach ($rule in $ruleList) {
         if ($rule.FileRx -and -not $rule.FileRx.IsMatch($fileName)) { continue }
         # 範囲（@画面ID など）は 1 ファイル 1 つ。見出しの無いシート（バッチ設計書のエラー処理のシートなど）は、ファイルの最初のシートの値にする
@@ -188,11 +198,15 @@ foreach ($bookPath in $bookPaths) {
             }
             if ($rule.Pattern) {
                 # 正規表現: シートのすべてのセルから ID を集める
+                if (-not $others) { $others = Get-OtherIds $book }
                 foreach ($row in $grid.Rows) {
                     foreach ($col in $grid.Cols[$row]) {
+                        if ($others.Cells.Count -gt 0 -and $others.Cells.ContainsKey(('{0}|{1}|{2}' -f $sheetName, $row, $col))) { continue }
                         foreach ($m in $rule.Pattern.Matches($grid.Cells[$row][$col].Normalize($nfkc))) {
                             $id = $m.Value
                             if ($m.Groups['id'].Success) { $id = $m.Groups['id'].Value }
+                            $idKey = $id.Trim().ToUpperInvariant()
+                            if ($others.Ids.ContainsKey($idKey) -and -not $rule.Listed.ContainsKey((ConvertTo-Key $id))) { continue }
                             Add-Element $rule $id '' $scope (New-Place $book $sheetName $row $col)
                         }
                     }

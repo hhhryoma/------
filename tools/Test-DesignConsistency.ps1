@@ -95,7 +95,7 @@ foreach ($r in (Read-CsvFile $Rules @('区分', '種類', 'ファイル名', '�
         Line = $line; Section = $section; Kind = $kind; FileRx = $null; SheetRx = $null
         Headers = @(([string]$r.'見出し') -split '/' | ForEach-Object { ConvertTo-Label $_ } | Where-Object { $_ })
         Column = (ConvertTo-Field $r.'列'); Name = (ConvertTo-Field $r.'名前'); Parent = (ConvertTo-Field $r.'親'); From = (ConvertTo-Field $r.'元')
-        Pattern = $null; AllowDuplicate = (([string]$r.'重複').Trim() -eq '可')
+        Pattern = $null; PatternText = ''; AllowDuplicate = (([string]$r.'重複').Trim() -eq '可')
         Found = $false
         # 2 段階目で足した列（無い CSV も読める）
         Attributes = (ConvertTo-Attributes ([string]$r.'属性') $ruleWhere)
@@ -108,6 +108,8 @@ foreach ($r in (Read-CsvFile $Rules @('区分', '種類', 'ファイル名', '�
     if ($section -eq '参照') {
         $p = ([string]$r.'書き方').Trim()
         if (-not $p) { throw "${ruleWhere}: 参照の「書き方」（正規表現）が空です" }
+        # {ID} は、定義を読んだあとに、その種類の ID の形に置き換える（下）
+        $rule.PatternText = $p
         $rule.Pattern = New-RuleRegex $p "${ruleWhere}の「書き方」"
         if (@($rule.Pattern.GetGroupNames()) -notcontains 'id') { throw "${ruleWhere}: 「書き方」に ID を表す (?<id>...) がありません" }
         if ((@($rule.Pattern.GetGroupNames()) -contains 'crud' -or $rule.Crud) -and -not $rule.From) { throw "${ruleWhere}: CRUD 図に使う参照（「書き方」の (?<crud>...) か「CRUD」）には、「元」（@画面ID など）も指定してください" }
@@ -300,7 +302,8 @@ function Get-RefGroup {
 
 function Add-Reference {
     #     From: 参照元（ルールの「元」）の ID の一覧。1 つのセルに複数の ID が書かれていれば、ID ごとに組み合わせ・CRUD 図に入れる
-    param($Rule, [string] $Text, [string[]] $From, $Book, [string] $Sheet, [int] $Row, [int] $Col, $Attrs)
+    #     OtherIds: この設計書で、ほかの種類の番号（イベントID など）として使っている ID。この種類の定義に無ければ、参照とみなさない
+    param($Rule, [string] $Text, [string[]] $From, $Book, [string] $Sheet, [int] $Row, [int] $Col, $Attrs, $OtherIds)
     if (-not $Text) { return }
     $matches2 = $Rule.Pattern.Matches($Text.Normalize($nfkc))
     if ($matches2.Count -eq 0) { return }
@@ -314,6 +317,7 @@ function Add-Reference {
         $key = ConvertTo-Key $id
         if ($parent) { $shown = '{0}.{1}' -f $parent, $id; $key = '{0}.{1}' -f (ConvertTo-Key $parent), $key }
         if ($excludeRx -and $excludeRx.IsMatch($shown)) { continue }
+        if ($OtherIds -and $OtherIds.ContainsKey($key) -and -not $definedKeys.ContainsKey(('{0}|{1}' -f $Rule.Kind, $key))) { continue }
         # CRUD 図: 「書き方」の (?<crud>...) か、ルールの「CRUD」。カラムの参照（T_ORDER.ORDER_NO）はテーブルへの操作として数える
         $letters = $Rule.Crud
         if ($m.Groups['crud'].Success) { $letters = $m.Groups['crud'].Value }
@@ -356,11 +360,15 @@ function Read-References {
             # 見出しの指定がなければ、シートのすべてのセルから探す
             $Rule.Found = $true
             if ($Rule.From) { Add-Coverage $Rule $fromLabel $Book $s }
+            if ($otherIds.Path -ne $Book.Path) { $script:otherIds = @{ Path = $Book.Path; Found = (Get-OtherIds $Book) } }
+            $others = $otherIds.Found
             foreach ($row in $grid.Rows) {
                 $cells = $grid.Cells[$row]
                 foreach ($col in $grid.Cols[$row]) {
                     # 一致しないセルが大半なので、先に確かめてから記録する
-                    if ($Rule.Pattern.IsMatch($cells[$col].Normalize($nfkc))) { Add-Reference $Rule $cells[$col] $fromLabel $Book $s $row $col }
+                    if (-not $Rule.Pattern.IsMatch($cells[$col].Normalize($nfkc))) { continue }
+                    if ($others.Cells.Count -gt 0 -and $others.Cells.ContainsKey(('{0}|{1}|{2}' -f $s, $row, $col))) { continue }
+                    Add-Reference $Rule $cells[$col] $fromLabel $Book $s $row $col $null $others.Ids
                 }
             }
             continue
@@ -415,24 +423,44 @@ function Read-References {
 # 重複の 2 つ目などが OS によって変わらないよう、パスの順に読む
 $bookPaths = [string[]]@($books.Keys)
 [Array]::Sort($bookPaths, [StringComparer]::Ordinal)
-foreach ($bookPath in $bookPaths) {
-    $book = $books[$bookPath]
-    $fileName = [System.IO.Path]::GetFileName($book.Path)
-    # 基本設計書（-BasicDesign の中のファイル・フォルダ名で見分けたもの）は、名前に「基本設計」があるものとしてもルールに当てはめる
-    # （「基本設計」の一覧のルールで、名前に基本設計と書いていないファイル（上流\一覧.xlsx など）も読む）
-    $basicName = $null
-    if ($script:SourceOf[$bookPath]) { $basicName = '基本設計_' + $fileName }
-    foreach ($rule in $ruleList) {
-        if ($rule.FileRx -and -not $rule.FileRx.IsMatch($fileName) -and -not ($basicName -and $rule.FileRx.IsMatch($basicName))) { continue }
-        $sheetNames = @($book.Sheets.Keys | Where-Object { -not $rule.SheetRx -or $rule.SheetRx.IsMatch($_) })
-        if ($sheetNames.Count -eq 0) { continue }
-        if ($rule.Section -eq '参照') { Read-References $rule $book $sheetNames; continue }
-        if ($rule.Headers.Count -eq 0) { $ok = Read-FileDefinition $rule $book $sheetNames } else { $ok = Read-TableDefinitions $rule $book $sheetNames }
-        if ($ok) { $rule.Found = $true }
-        elseif ($rule.Section -eq '定義' -and $rule.FileRx) {
-            $what = $rule.Column.Text
-            if ($rule.Headers.Count -gt 0) { $what = '見出し「{0}」の表' -f ($rule.Headers -join ' / ') }
-            Write-Warning ("{0}: {1}の定義（{2}）が見つかりません" -f $book.File, $rule.Kind, $what)
+# 先に定義と一覧をすべて読み、その ID の形（{ID}）で参照を探す
+$definedKeys = @{}   # 種類|キー（定義と一覧）
+$otherIds = @{ Path = ''; Found = $null }
+foreach ($readRefs in @($false, $true)) {
+    if ($readRefs) {
+        $idsOf = @{}
+        foreach ($d in $defs) {
+            $definedKeys['{0}|{1}' -f $d.Kind, $d.Key] = $true
+            if (-not $idsOf.ContainsKey($d.Kind)) { $idsOf[$d.Kind] = New-Object System.Collections.Generic.List[string] }
+            $idsOf[$d.Kind].Add($d.Id)
+        }
+        foreach ($rule in $ruleList) {
+            if ($rule.PatternText.IndexOf('{ID}') -lt 0) { continue }
+            $ids = @()
+            if ($idsOf.ContainsKey($rule.Kind)) { $ids = $idsOf[$rule.Kind].ToArray() }
+            $rule.Pattern = New-RuleRegex (Expand-IdPattern $rule.PatternText $ids) ('参照のルールの {0} 行目の「書き方」' -f $rule.Line)
+        }
+    }
+    foreach ($bookPath in $bookPaths) {
+        $book = $books[$bookPath]
+        $fileName = [System.IO.Path]::GetFileName($book.Path)
+        # 基本設計書（-BasicDesign の中のファイル・フォルダ名で見分けたもの）は、名前に「基本設計」があるものとしてもルールに当てはめる
+        # （「基本設計」の一覧のルールで、名前に基本設計と書いていないファイル（上流\一覧.xlsx など）も読む）
+        $basicName = $null
+        if ($script:SourceOf[$bookPath]) { $basicName = '基本設計_' + $fileName }
+        foreach ($rule in $ruleList) {
+            if (($rule.Section -eq '参照') -ne $readRefs) { continue }
+            if ($rule.FileRx -and -not $rule.FileRx.IsMatch($fileName) -and -not ($basicName -and $rule.FileRx.IsMatch($basicName))) { continue }
+            $sheetNames = @($book.Sheets.Keys | Where-Object { -not $rule.SheetRx -or $rule.SheetRx.IsMatch($_) })
+            if ($sheetNames.Count -eq 0) { continue }
+            if ($rule.Section -eq '参照') { Read-References $rule $book $sheetNames; continue }
+            if ($rule.Headers.Count -eq 0) { $ok = Read-FileDefinition $rule $book $sheetNames } else { $ok = Read-TableDefinitions $rule $book $sheetNames }
+            if ($ok) { $rule.Found = $true }
+            elseif ($rule.Section -eq '定義' -and $rule.FileRx) {
+                $what = $rule.Column.Text
+                if ($rule.Headers.Count -gt 0) { $what = '見出し「{0}」の表' -f ($rule.Headers -join ' / ') }
+                Write-Warning ("{0}: {1}の定義（{2}）が見つかりません" -f $book.File, $rule.Kind, $what)
+            }
         }
     }
 }
@@ -855,8 +883,26 @@ foreach ($r in $ruleList) {
     $searched[$r.Kind] = $true
     if ($parentKindOf.ContainsKey($r.Kind)) { $searched[$parentKindOf[$r.Kind]] = $true }
 }
+# すべてのセルから探す種類（メッセージなど）で、ID の形がルールの「書き方」と合わず、探せていないもの（黙っていると、使っていない・食い違いが無いように見えるため）
+$notSearched = @{}
+foreach ($g in @($ruleList | Where-Object { $_.Section -eq '参照' -and $_.Headers.Count -eq 0 -and $_.Found } | Group-InOrder Kind)) {
+    if (-not $idsOf.ContainsKey($g.Name)) { continue }
+    $ids = @($idsOf[$g.Name] | Select-Object -Unique)
+    $sampleIds = @($ids | Select-Object -First 3) -join '・'
+    if (@($g.Group | Where-Object { $_.PatternText.IndexOf('{ID}') -ge 0 }).Count -gt 0) {
+        if (@($ids | Where-Object { Get-IdShape $_ }).Count -gt 0) { continue }
+        Add-Issue '情報' '未確認' ('{0}の ID（{1} など）は、番号が無いか短いため、書き間違いを見つけられません（一覧にある ID を使っている所だけを探しました）' -f $g.Name, $sampleIds) $null $g.Name
+        continue
+    }
+    if (@($refs | Where-Object { $_.Kind -eq $g.Name -and $definedKeys.ContainsKey(('{0}|{1}' -f $_.Kind, $_.Key)) }).Count -gt 0) { continue }
+    $fits = @($ids | Where-Object { $text = ('{0}定義 {1}' -f $g.Name, $_).Normalize($nfkc); @($g.Group | Where-Object { $_.Pattern.IsMatch($text) }).Count -gt 0 }).Count
+    if ($fits -gt 0) { continue }
+    $notSearched[$g.Name] = $true
+    Add-Issue '情報' '未確認' ('{0}の ID の形（{1} など）が、参照のルールの「書き方」と合わないため、使っている所を探せていません。ルールの「書き方」の ID の部分を {{ID}} にすると、一覧の ID の形で探します' -f $g.Name, $sampleIds) $null $g.Name
+}
 $reportedUnused = @{}
 foreach ($d in $defs) {
+    if ($notSearched.ContainsKey($d.Kind)) { continue }
     if ($d.Section -ne '定義' -or -not $d.Rule.CheckUnused -or -not $searched.ContainsKey($d.Kind)) { continue }
     # 詳細設計書と比べた基本設計書の定義は、一覧として比べたので確かめない
     if ($d.Source -and $basicAsList.ContainsKey($d.Kind)) { continue }

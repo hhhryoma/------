@@ -182,6 +182,47 @@ Test-Case 'Test-DesignConsistency: 参照のルールを差し替えられる（
     Assert-Throws { & $ConsistencyTool -Path $dir -Rules $bad 6>$null } '定義 / 一覧 / 参照'
 }
 
+Test-Case 'Test-DesignConsistency: メッセージ・画面・IF・コードの ID は、一覧にある ID の形（E001・MSG-E-0001・SCR-001 など）で探す。イベントID の E001 はメッセージとみなさない' {
+    # 一覧の ID 3 つ（使う・使わない・使う）と、書き間違い。書き間違いは参照先なし、使っていないものは未使用になる
+    foreach ($c in @(
+            @{ Ids = @('E001', 'E002', 'W001'); Bad = 'E099' }, @{ Ids = @('MSG-E-0001', 'MSG-E-0002', 'MSG-W-0001'); Bad = 'MSG-E-0099' }
+            @{ Ids = @('MSG-E0001', 'MSG-E0002', 'MSG-W0001'); Bad = 'MSG-E0099' }, @{ Ids = @('E0001', 'E0002', 'W0001'); Bad = 'E0099' })) {
+        $dir = New-TestDir
+        New-SheetsBook (Join-Path $dir 'メッセージ一覧.xlsx') ([ordered]@{ '一覧' = @(, @('メッセージID', 'メッセージ')) + @($c.Ids | ForEach-Object { , @($_, "文言 $_") }) })
+        New-SheetsBook (Join-Path $dir '画面一覧.xlsx') ([ordered]@{ '画面一覧' = @(@('画面ID', '画面名'), @('SCR-001', '受注一覧'), @('SCR-002', '受注登録')) })
+        New-SheetsBook (Join-Path $dir 'IF定義書.xlsx') ([ordered]@{ '概要' = @(, @('IF ID', 'IF-01', 'IF名', '出荷指示')) })
+        New-SheetsBook (Join-Path $dir 'コード定義書.xlsx') ([ordered]@{ 'コード' = @(@('コード区分ID', 'コード区分名', 'コード値', '表示名'), @('CD-01', '状態', '1', '受付')) })
+        $e = @('E001', 'E002', 'E003', 'E004')
+        New-SheetsBook (Join-Path $dir '画面設計書_SCR-001.xlsx') ([ordered]@{
+                '概要' = @(, @('画面ID', 'SCR-001', '画面名', '受注一覧'))
+                'イベント' = @(@('イベントID', '処理概要', '遷移先'), @($e[0], "空なら $($c.Ids[0]) を出す", 'SCR-002'), @($e[1], "0 件なら$($c.Ids[2])", 'SCR-009'), @($e[2], "E004 のあとに実行。$($c.Bad)、IF-01、IF-07", ''), @($e[3], 'コード定義 CD-01、CD-05', '')) })
+        New-SheetsBook (Join-Path $dir '画面設計書_SCR-002.xlsx') ([ordered]@{ '概要' = @(, @('画面ID', 'SCR-002', '画面名', '受注登録')) })
+        $issues = Invoke-Consistency @{ Path = $dir; NoExcel = $true }
+        Assert-Equal @('IF「IF-07」が定義されていません', 'コード「CD-05」が定義されていません', "メッセージ「$($c.Bad)」が定義されていません", '画面「SCR-009」が定義されていません（遷移先）') `
+            @($issues | Where-Object { $_.Level -eq 'エラー' } | ForEach-Object { $_.Detail } | Sort-Object { [int][char]$_[0] }) $c.Ids[0]
+        Assert-Equal @("メッセージ「$($c.Ids[1]) 文言 $($c.Ids[1])」は、どこからも参照されていません") @($issues | Where-Object Item -eq '未使用' | ForEach-Object { $_.Detail }) $c.Ids[0]
+    }
+
+    # 番号の無い ID は、使っている所だけを探し、書き間違いを見つけられないことを知らせる。前の部分が同じ ID（MSG_ORDER）と取り違えない
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir 'メッセージ一覧.xlsx') ([ordered]@{ '一覧' = @(@('メッセージID', 'メッセージ'), @('MSG_ORDER', '受注'), @('MSG_ORDER_EMPTY', '受注が空'), @('OK', '正常')) })
+    New-SheetsBook (Join-Path $dir '画面設計書_SCR001.xlsx') ([ordered]@{ '概要' = @(, @('画面ID', 'SCR001', '画面名', '受注一覧')); 'イベント' = @(@('処理概要', '備考'), @('空なら MSG_ORDER_EMPTY', 'OK のとき')) })
+    $issues = Invoke-Consistency @{ Path = $dir; NoExcel = $true }
+    Assert-Equal @() @($issues | Where-Object Level -eq 'エラー')
+    Assert-Equal @('メッセージ「MSG_ORDER 受注」は、どこからも参照されていません', 'メッセージ「OK 正常」は、どこからも参照されていません') @($issues | Where-Object Item -eq '未使用' | ForEach-Object { $_.Detail })
+    Assert-Match (@($issues | Where-Object Item -eq '未確認' | ForEach-Object { $_.Detail }) -join '') '書き間違いを見つけられません'
+
+    # {ID} を使わない社内のルールで、ID の形が合わなければ、使っていないとせずに、探せていないと知らせる
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir 'メッセージ一覧.xlsx') ([ordered]@{ '一覧' = @(@('メッセージID', 'メッセージ'), @('E001', '必須')) })
+    New-SheetsBook (Join-Path $dir '画面設計書.xlsx') ([ordered]@{ 'イベント' = @(@('処理概要', '備考'), @('空なら E001', '')) })
+    $rules = Join-Path $dir 'rules.csv'
+    @('区分,種類,ファイル名,シート名,見出し,列,名前,親,元,書き方,重複,属性,未使用,CRUD', '定義,メッセージ,メッセージ一覧,,メッセージID,メッセージID,メッセージ,,,,,,確認,', '参照,メッセージ,画面設計書,,,,,,,(?<id>[EW]\d{4}),,,,') | Set-Content -LiteralPath $rules -Encoding UTF8
+    $issues = Invoke-Consistency @{ Path = $dir; Rules = $rules; NoExcel = $true }
+    Assert-Equal 0 @($issues | Where-Object Item -ne '未確認').Count '使っていないとは言わない'
+    Assert-Match (@($issues | ForEach-Object { $_.Detail }) -join "`n") 'メッセージの ID の形（E001 など）が、参照のルールの「書き方」と合わない.*\{ID\}'
+}
+
 Test-Case 'Test-DesignConsistency: -OutXlsx で指摘一覧（該当セルへのリンク付き）と種類ごとの数を保存し、設計書は変更しない' {
     $dir = Copy-Fixture 'consistency'
     $file = Join-Path $dir 'DD05_メッセージ一覧.xlsx'
