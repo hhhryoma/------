@@ -344,8 +344,9 @@ function Select-Definition {
 
 function Get-WordPairs {
     #     漢字・カタカナの続きの 2 文字ずつと、英字の 1 語ずつ（OrderSearchDto は Order・Search・Dto）。言葉が似ているかを見る
+    #     文に出てくる順に並べる（同じくらい似ている言葉があるとき、どの PC でも、先に出てくる言葉を理由に書く）
     param([string] $Text)
-    $result = @{}
+    $result = [ordered]@{}
     foreach ($m in [regex]::Matches((ConvertTo-Label $Text), '[\p{IsCJKUnifiedIdeographs}々]{2,}|[\p{IsKatakana}]{2,}|[A-Z]?[a-z]{2,}|[A-Z]{3,}(?![a-z])')) {
         if ($m.Value -match '^[A-Za-z]') { if ($m.Length -ge 3) { $result[$m.Value.ToUpperInvariant()] = $m.Value }; continue }
         for ($i = 0; $i -lt $m.Length - 1; $i++) { $result[$m.Value.Substring($i, 2)] = $m.Value }
@@ -387,11 +388,12 @@ function Get-Hint {
     $words = Get-WordPairs $Segment
     $best = $null; $bestScore = 0; $second = 0; $word = ''
     # 理由には、ほかの行に無い言葉を書く
-    $times = @{}
+    $times = @{}; $order = @{}
+    foreach ($k in $words.Keys) { $order[$k] = $order.Count }
     $all = @(foreach ($d in $Definitions) { $pairs = Get-WordPairs $d.Main; foreach ($p in $pairs.Keys) { $times[$p] = 1 + $times[$p] }; [pscustomobject]@{ Definition = $d; Pairs = $pairs } })
     foreach ($x in $all) {
         $d = $x.Definition
-        $same = @($words.Keys | Where-Object { $x.Pairs.ContainsKey($_) } | Sort-Object @{ e = { $times[$_] } }, @{ e = { -$words[$_].Length } })
+        $same = @($words.Keys | Where-Object { $x.Pairs.Contains($_) } | Sort-Object @{ e = { $times[$_] } }, @{ e = { -$words[$_].Length } }, @{ e = { $order[$_] } })
         if ($same.Count -gt $bestScore) { $second = $bestScore; $bestScore = $same.Count; $best = $d; $word = $words[$same[0]] }
         elseif ($same.Count -gt $second) { $second = $same.Count }
     }

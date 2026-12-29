@@ -201,7 +201,7 @@ Test-Case 'Update-DuplicateId: 重複が無いときも、一覧に無い ID に
     New-SheetsBook $design ([ordered]@{ '処理' = @(@('No', '画面', '説明'), @([double]1, 'SCRxxx', '受注一覧'), @([double]2, '', '在庫が不足しているとき E0xx を出す'), @([double]3, 'SCR001', 'E001 と I99 を見る'), @([double]4, '', 'E099 を出す')) })
     $r = Find-Duplicate $list $design -OutXlsx $plan
     Assert-Equal 0 ($r.List.Count + $r.Uses.Count)
-    Assert-Equal @('B2|SCRxxx|同じ行に「受注一覧」があるので、SCR001 と思われます', 'C3|E0xx|近くに「不足」とあるので、E002 かもしれません', 'C5|E099|') @($r.Strays | ForEach-Object { '{0}|{1}|{2}' -f ($_.Location -replace '^.*!'), $_.Id, ($_.Note -replace '^書き間違いなら、.*', '') } | Sort-Object -Culture '') '項目ID（I99）と、数だけの ID は調べない'
+    Assert-Equal @('B2|SCRxxx|同じ行に「受注一覧」があるので、SCR001 と思われます', 'C3|E0xx|近くに「在庫」とあるので、E002 かもしれません', 'C5|E099|') @($r.Strays | ForEach-Object { '{0}|{1}|{2}' -f ($_.Location -replace '^.*!'), $_.Id, ($_.Note -replace '^書き間違いなら、.*', '') } | Sort-Object -Culture '') '項目ID（I99）と、数だけの ID は調べない'
     Assert-Match $r.Text '(?m)^重複した ID はありません$'
     Assert-Match $r.Text '次にすること: この Excel の「使っている所」のシートの黄色の欄で、直したい所だけ'
     Assert-Match $r.Notice '^一覧に無い ID を使っている所があります（3 種類・3 か所）: [^\n]+「使っている所」のシートに、全部の場所を出しています。そのうち 2 か所には、[^\n]+$'
