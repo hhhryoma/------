@@ -293,6 +293,48 @@ Test-Case 'Replace-Excel: -OutXlsx で置換した箇所をリンク付きで保
     Assert-True (@($sheet.Links | Where-Object { $_.Location -eq "'表紙'!A2" }).Count -eq 1) '該当セルへのリンク'
 }
 
+Test-Case 'Replace-Excel: -OutXlsx の「置換前」「置換後」は、変わる文字だけを赤い太字にし、強調の付いた一覧も -Selection・-SearchResult で使える' {
+    $dir = New-TestDir; $work = New-TestDir
+    $book = Join-Path $dir 'a.xlsx'
+    New-SheetsBook $book ([ordered]@{ '一覧' = @(@('受注番号と受注日'), @("受注`n一覧"), @('SCR001 と SCR002'), @('ユーザと ユーザー'), @('発注と受注の差')) })
+    $csv = Join-Path $work 'l.csv'; $out = Join-Path $work 'r.xlsx'
+    [System.IO.File]::WriteAllText($csv, "置換前,置換後,正規表現`r`nユーザ,ユーザー,`r`nSCR(\d+),画面`$1,○`r`n画面001,初期画面,`r`n受注番号,受注No,`r`n受注,販売,", (New-Object System.Text.UTF8Encoding($true)))
+    $null = Invoke-Replace @{ ListPath = $csv; Path = $dir; WhatIf = $true; OutXlsx = $out }
+    # 上の行で変えた文字を下の行がまた変えたときは、もとの文字から、最後の文字まで
+    Assert-Equal '【受注番号】と【受注】日;【受注】↵一覧;【SCR001】 と 【SCR002】;【ユーザ】と ユーザー;発注と【受注】の差' (@(Read-MarkedColumn $out 'F') -join ';')
+    Assert-Equal '【販売No】と【販売】日;【販売】↵一覧;【初期画面】 と 【画面002】;【ユーザー】と ユーザー;発注と【販売】の差' (@(Read-MarkedColumn $out 'G') -join ';')
+
+    # 規則が 1 つのとき: 正規表現の $1・置換後の文字の一部（置き換えない）・消すだけ・$ の付いた文字
+    foreach ($case in @(
+            @('SCR(\d+)', 'ID-$1', $false, '【SCR001】 と 【SCR002】', '【ID-001】 と 【ID-002】'),
+            @('(SCR)(?=001)', '\L$1', $false, '【SCR】001 と SCR002', '【scr】001 と SCR002'),
+            @('ユーザ', 'ユーザー', $true, '【ユーザ】と ユーザー', '【ユーザー】と ユーザー'),
+            @('と受注', '', $true, '受注番号【と受注】日;発注【と受注】の差', '受注番号日;発注の差'),
+            @('発注', '$0円', $true, '【発注】と受注の差', '【$0円】と受注の差'))) {
+        $null = Invoke-Replace @{ Pattern = $case[0]; Replacement = $case[1]; Path = $dir; SimpleMatch = $case[2]; WhatIf = $true; OutXlsx = $out }
+        Assert-Equal $case[3] (@(Read-MarkedColumn $out 'F') -join ';') $case[0]
+        Assert-Equal $case[4] (@(Read-MarkedColumn $out 'G') -join ';') $case[0]
+    }
+
+    # 強調の付いた一覧を、そのまま使える（1 か所だけ × にする）
+    $null = Invoke-Replace @{ Pattern = '受注'; Replacement = '販売'; Path = $dir; SimpleMatch = $true; WhatIf = $true; OutXlsx = $out }
+    $row = @((Read-XlsxSheet -Path $out).Rows.GetEnumerator() | Where-Object { $_.Value['F'] -eq '発注と受注の差' })[0].Key
+    Set-CellValues $out '置換結果' @{ "A$row" = '×' }
+    $r = @(Invoke-Replace @{ Pattern = '受注'; Replacement = '販売'; Path = $dir; SimpleMatch = $true; Selection = $out; Force = $true })
+    Assert-Equal '置換,置換,そのまま' (@($r | ForEach-Object { $_.Result }) -join ',')
+
+    # 検索の結果に書いた文への置き換え（2 つの文を比べて強調する。足しただけなら、足した文字だけ）
+    $found = Join-Path $work 'f.xlsx'; $out2 = Join-Path $work 'r2.xlsx'
+    $null = & (Join-Path $script:ToolsDir 'Search-Excel.ps1') -Pattern '発注|SCR' -Path $dir -NoExcel -OutXlsx $found 6>$null 3>$null
+    $rows = (Read-XlsxSheet -Path $found).Rows
+    $cells = @{}
+    foreach ($no in $rows.Keys) { if ($rows[$no]['F'] -eq '発注と受注の差') { $cells["G$no"] = '発注と受注の差額' } elseif ($rows[$no]['F'] -eq 'SCR001 と SCR002') { $cells["G$no"] = 'SCR001 と SCR009' } }
+    Set-CellValues $found '検索結果' $cells
+    $null = Invoke-Replace @{ SearchResult = $found; Force = $true; OutXlsx = $out2 }
+    Assert-Equal 'SCR001 と 【SCR002】;発注と受注の差' (@(Read-MarkedColumn $out2 'E') -join ';')
+    Assert-Equal 'SCR001 と 【SCR009】;発注と受注の差【額】' (@(Read-MarkedColumn $out2 'F') -join ';')
+}
+
 Test-Case 'Replace-Excel: 一致しなければ何も変えず、不正な正規表現はエラー' {
     $dir = Copy-Fixture 'replace'
     $file = Join-Path $dir 'shared.xlsx'

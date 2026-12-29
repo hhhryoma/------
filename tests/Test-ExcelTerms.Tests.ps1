@@ -105,6 +105,10 @@ Test-Case 'Test-ExcelTerms: -OutXlsx で出現箇所へのリンク付きの一�
     Assert-Equal 6 $summary.Rows.Count '見出しと、用語集なしで見つかる 5 種類（ユーザ も自動で見つかる）'
     $detail = Read-XlsxSheet -Path $out -Index 2
     Assert-True (@($detail.Links | Where-Object { $_.Location -eq "'機能'!A4" }).Count -eq 1) 'ＩＤ の出現箇所へのリンク'
+    # 揺れている語だけを赤い太字にする
+    $words = @($detail.Rows.Keys | Sort-Object | Where-Object { $_ -ge 2 } | ForEach-Object { $detail.Rows[$_]['A'] })
+    $marked = @(Read-MarkedColumn $out 'F' 2)
+    for ($i = 0; $i -lt $words.Count; $i++) { Assert-True $marked[$i].Contains('【' + $words[$i] + '】') "$($words[$i]): $($marked[$i])" }
 }
 
 Test-Case 'Test-ExcelTerms: -IncludeWord で Word の文書の揺れも数え、出現箇所のリンクは文書を開くだけにする' {

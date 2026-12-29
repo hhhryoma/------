@@ -829,18 +829,58 @@ function Get-BackupPath {
 # ---------------------------------------------------------------- 書き出し（xlsx）
 
 
-# 部分ごとに書式を付けた文字列のフォント（削除は赤の取り消し線、追加は赤の太字・下線）
+# 部分ごとに書式を付けた文字列のフォント（削除は赤の取り消し線、追加は赤の太字・下線、見つかった文字は赤の太字）
 $runFont = '<sz val="10"/>{0}<rFont val="游ゴシック"/><family val="3"/><charset val="128"/>'
 $script:RichFonts = @{
     ''         = $runFont -f ''
     'Deleted'  = '<strike/>' + ($runFont -f '<color rgb="FFC00000"/>')
     'Inserted' = '<b/><u/>' + ($runFont -f '<color rgb="FFC00000"/>')
 }
+$script:MarkPairs = @("$([char]0xFDD2)$([char]0xFDD3)", "$([char]0xFDD3)$([char]0xFDD2)", "$([char]0xFDD2)", "$([char]0xFDD3)")
+# ConvertTo-MarkedXml の、ふつうの部分と、強調する部分（赤の太字）の始まり
+$script:MarkOpen = @(('<r><rPr>' + ($runFont -f '') + '</rPr><t xml:space="preserve">'), ('<r><rPr><b/>' + ($runFont -f '<color rgb="FFFF0000"/>') + '</rPr><t xml:space="preserve">'))
+
+function Add-HitMark {
+    #     文字の一部（Spans: @(先頭の位置, 長さ) の並び）を、強調の印（U+FDD2・U+FDD3。文書では使わない文字）で囲む。重なる部分・続く部分はまとめる。
+    #     Export-Workbook の Values に @{ Marked = 印の付いた文字 } を渡すと、囲んだ部分を赤い太字にする
+    param([string] $Text, $Spans)
+    $sb = New-Object System.Text.StringBuilder
+    $pos = 0; $open = $false
+    foreach ($s in @($Spans | Where-Object { $_ -and $_[1] -gt 0 } | Sort-Object { [int]$_[0] })) {
+        $from = [int]$s[0]; $end = [math]::Min($from + [int]$s[1], $Text.Length)
+        if ($from -gt $pos -or -not $open) {
+            if ($from -lt $pos) { $from = $pos }
+            if ($open) { [void]$sb.Append([char]0xFDD3) }
+            [void]$sb.Append($Text, $pos, $from - $pos).Append([char]0xFDD2)
+            $open = $true; $pos = $from
+        }
+        if ($end -gt $pos) { [void]$sb.Append($Text, $pos, $end - $pos); $pos = $end }
+    }
+    if ($open) { [void]$sb.Append([char]0xFDD3) }
+    return $sb.Append($Text, $pos, $Text.Length - $pos).ToString()
+}
+
+function ConvertTo-MarkedXml {
+    #     強調の印（Add-HitMark）で囲んだ部分を、赤い太字にした <is> 要素。検索で見つかった数だけ呼ばれるので、文字の置き換えだけで作る
+    param([string] $Text)
+    # 長さの無い一致と、続いている一致の印を除く
+    $Text = $Text.Replace($script:MarkPairs[0], '').Replace($script:MarkPairs[1], '')
+    # Excel のセルに入る長さを超えるときは、強調しない
+    if ($Text.Length -gt 32767) { $Text = $Text.Replace($script:MarkPairs[2], '').Replace($script:MarkPairs[3], ''); if ($Text.Length -gt 32767) { $Text = $Text.Substring(0, 32767) } }
+    if ($Text.Length -eq 0) { return '' }
+    if ($script:XmlSpecial.IsMatch($Text)) { $Text = ConvertTo-XmlText $Text }
+    if ($Text.IndexOf([char]0xFDD2) -lt 0) { return '<is><t xml:space="preserve">' + $Text + '</t></is>' }
+    $xml = $script:MarkOpen[0] + $Text.Replace($script:MarkPairs[2], '</t></r>' + $script:MarkOpen[1]).Replace($script:MarkPairs[3], '</t></r>' + $script:MarkOpen[0]) + '</t></r>'
+    return '<is>' + $xml.Replace($script:MarkOpen[0] + '</t></r>', '') + '</is>'
+}
 
 function ConvertTo-InlineStringXml {
     #     セルの文字列を <is> 要素にする（空なら ''）。
-    #     @{ Runs = @(@{ Text; Style }) } を渡すと、部分ごとに書式を付ける（Style: Deleted / Inserted / なし）
+    #     @{ Runs = @(@{ Text; Style }) } を渡すと、部分ごとに書式を付ける（Style: Deleted / Inserted / なし）。
+    #     @{ Marked = Add-HitMark の文字 } を渡すと、印の付いた部分を赤い太字にする
     param($Value)
+
+    if ($Value -is [System.Collections.IDictionary] -and $Value.Contains('Marked')) { return ConvertTo-MarkedXml $Value.Marked }
 
     if ($Value -is [System.Collections.IDictionary] -and $Value.Contains('Runs')) {
         # 書式が同じ隣どうしの部分はつなげる
@@ -1418,6 +1458,7 @@ function Export-Workbook {
     #     Sheets: @(@{ Name; Columns = @(@{ Header; Width }); Rows = @(@{ Values = @(...); Link = @{ Column; Path; Location; Tooltip } }) })
     #       Values の数値（int / long / double）は数値のセルとして、日付（datetime）は日付のセル（yyyy/mm/dd）として書く
     #       Values に @{ Runs = @(@{ Text; Style }) } を渡すと、部分ごとに書式を付けた文字列にする（Style: Deleted / Inserted / なし）
+    #       Values に @{ Marked = Add-HitMark の文字 } を渡すと、印の付いた部分（見つかった文字など）を赤い太字にする
     #       Columns に Choices（文字の並び）を渡すと、その列に、選んで入れられるリスト（入力規則）を付ける
     #       Columns の Input = $true は、使う人が書き込む列。セルに色を付ける。行に Choices = @{ 列（0 始まり） = "'シート'!$H$2:$H$4" } を渡すと、その範囲から選ぶリストを付ける
     #       Link は Values の Column 番目（0 始まり）のセルに付ける外部リンク。Path のファイルの Location（'シート'!セル）を開く
@@ -1517,6 +1558,12 @@ function Export-Workbook {
                     if ($i -eq $linkColumn) { [void]$xml.Append('" s="3" t="inlineStr"><is><t xml:space="preserve">') }
                     else { [void]$xml.Append('" s="2" t="inlineStr"><is><t xml:space="preserve">') }
                     [void]$xml.Append($raw).Append('</t></is></c>')
+                    continue
+                }
+                if ($raw -is [hashtable] -and $raw.ContainsKey('Marked')) {
+                    # 見つかった文字の強調（検索では数が多いので、先に済ませる）
+                    $content = ConvertTo-MarkedXml $raw.Marked
+                    if ($content) { [void]$xml.Append('<c r="').Append($colNames[$i]).Append($r).Append('" s="2" t="inlineStr">').Append($content).Append('</c>') }
                     continue
                 }
                 if ($raw -is [int] -or $raw -is [long] -or $raw -is [double]) {
