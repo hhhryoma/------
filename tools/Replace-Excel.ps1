@@ -14,6 +14,7 @@ param(
 
     [switch] $SimpleMatch,
     [switch] $CaseSensitive,
+    [switch] $PreserveCase,
 
     [ValidateSet('Value', 'Formula', 'Comment', 'Shape', 'HeaderFooter', 'Validation')]
     [string[]] $Target = @('Value', 'Comment', 'Shape', 'HeaderFooter', 'Validation'),
@@ -186,6 +187,65 @@ class WrittenSet {
 $regexOptions = [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
 if (-not $CaseSensitive) { $regexOptions = $regexOptions -bor [System.Text.RegularExpressions.RegexOptions]::IgnoreCase }
 
+if ($PreserveCase -and $CaseSensitive) { throw '-PreserveCase（元の文字の大文字・小文字に合わせる）と -CaseSensitive（大文字と小文字を区別する）は、同時に指定できません。order・Order・ORDER をまとめて変えるときは -PreserveCase だけ、書いたとおりの文字だけを変えるときは -CaseSensitive だけにしてください。' }
+
+function Set-WordCase {
+    #     1 つの語（Word）の大文字・小文字を、元の語（Like）に合わせる: ORDER → SALES、order → sales、Order → Sales
+    param([string] $Like, [string] $Word)
+    $upper = $Like.ToUpperInvariant(); $lower = $Like.ToLowerInvariant()
+    if ($Like -ceq $lower) { return $Word.ToLowerInvariant() }
+    if ($Like -ceq $upper -and $Like.Length -gt 1) { return $Word.ToUpperInvariant() }
+    # SalesNo のように混ざった語は、2 文字目からは書いたとおりにする
+    $mixed = $Word -cne $Word.ToUpperInvariant() -and $Word -cne $Word.ToLowerInvariant()
+    if ($Like.Substring(1) -ceq $lower.Substring(1)) {
+        if ($Like.Length -gt 1 -and -not $mixed) { $Word = $Word.ToLowerInvariant() }
+        return $Word.Substring(0, 1).ToUpperInvariant() + $Word.Substring(1)
+    }
+    if (-not $mixed) { return $Word }
+    if ([char]::IsUpper($Like[0])) { return $Word.Substring(0, 1).ToUpperInvariant() + $Word.Substring(1) }
+    return $Word.Substring(0, 1).ToLowerInvariant() + $Word.Substring(1)
+}
+
+function Convert-TextCase {
+    #     文字（Text）の大文字・小文字を、元の文字（Like）に合わせる。英字の続きを 1 つの語とみなし、語ごとに合わせる（Order_No・ORDER_NO → Sales_No）。
+    #     元の文字と同じ語は、元のまま残す（Order_No → Sales_Order_No の Order と No）。どちらに合わせるか決められなければ、書いたとおり
+    param([string] $Like, [string] $Text)
+    $from = @([regex]::Matches($Like, '[\p{Lu}\p{Ll}]+') | ForEach-Object { $_.Value })
+    $words = @([regex]::Matches($Text, '[\p{Lu}\p{Ll}]+'))
+    if ($from.Count -eq 0 -or $words.Count -eq 0) { return $Text }
+    $new = New-Object 'string[]' $words.Count
+    $same = { param([string] $A, [string] $B) [string]::Equals($A, $B, [System.StringComparison]::OrdinalIgnoreCase) }
+    # 前と後ろの、同じ語
+    $head = 0
+    while ($head -lt $from.Count -and $head -lt $words.Count -and (& $same $from[$head] $words[$head].Value)) { $new[$head] = $from[$head]; $head++ }
+    $tail = 0
+    while ($tail -lt $from.Count - $head -and $tail -lt $words.Count - $head -and (& $same $from[$from.Count - 1 - $tail] $words[$words.Count - 1 - $tail].Value)) {
+        $new[$words.Count - 1 - $tail] = $from[$from.Count - 1 - $tail]; $tail++
+    }
+    $rest = $words.Count - $head - $tail
+    $like_ = @(for ($i = $head; $i -lt $from.Count - $tail; $i++) { $from[$i] })
+    if ($like_.Count -ne $rest) {
+        # 語の数が違うときは、全体の書き方（すべて大文字・すべて小文字・語の頭だけ大文字）に合わせる。T_ORDER の T のような 1 文字は見ない
+        if ($like_.Count -eq 0) { $like_ = $from }
+        $long = @($like_ | Where-Object { $_.Length -gt 1 })
+        if ($long.Count -eq 0) { $long = $like_ }
+        $style = @($long | ForEach-Object {
+                if ($_ -ceq $_.ToLowerInvariant()) { 'a' } elseif ($_ -ceq $_.ToUpperInvariant()) { 'AA' } elseif ($_.Substring(1) -ceq $_.Substring(1).ToLowerInvariant()) { 'Aa' } else { '' }
+            } | Select-Object -Unique)
+        if ($style.Count -ne 1 -or -not $style[0]) { $like_ = $null } else { $like_ = @(for ($i = 0; $i -lt $rest; $i++) { [string]$style[0] }) }
+    }
+    $sb = New-Object System.Text.StringBuilder
+    $pos = 0
+    for ($i = 0; $i -lt $words.Count; $i++) {
+        $w = $words[$i]
+        $value = $new[$i]
+        if (-not $value) { $value = $w.Value; if ($null -ne $like_) { $value = Set-WordCase $like_[$i - $head] $w.Value } }
+        [void]$sb.Append($Text, $pos, $w.Index - $pos).Append($value)
+        $pos = $w.Index + $w.Length
+    }
+    return $sb.Append($Text, $pos, $Text.Length - $pos).ToString()
+}
+
 function New-ReplaceRule {
     #     置換の規則。Protect は置換後の文字（$1 などを使わない場合）で、その一部として一致した箇所は置換しない
     #     （「ユーザ」→「ユーザー」を「ユーザー」に当てて「ユーザーー」にしない。何度実行しても同じ結果になる）
@@ -210,13 +270,65 @@ function New-ReplaceRule {
         }
         if ($pos -lt $To.Length) { $parts.Add(@('', $To.Substring($pos))) }
     }
+    # -PreserveCase: 置換後の文字を、一致した文字の大文字・小文字に合わせる。\L・\U を書いたときは、書いたとおりにする。
+    # $1 などは一致した文字のままなので、ほかの部分（Mask。$1 などは U+0000 にしておく）だけを合わせる
+    $case = $PreserveCase -and $null -eq $parts -and $To -cmatch '[\p{Lu}\p{Ll}]'
+    $tokens = @()
+    if ($case -and -not $Literal) { $tokens = @([regex]::Matches($To, '\$(?:[$&`''+_]|\d+|\{\w+\})') | ForEach-Object { $_.Value }) }
+    $mask = $To
+    if ($tokens.Count -gt 0) { $mask = [regex]::Replace($To, '\$(?:[$&`''+_]|\d+|\{\w+\})', "`0") }
     # Hit: 一致する文字があった。HitOriginal: 上の行で置き換える前の文字に一致した（置換リストの知らせに使う）
-    return [pscustomobject]@{ Find = $Find; Rx = $rx; To = $To; Literal = $Literal; Protect = $protect; Parts = $parts; Hit = $false; HitOriginal = $false }
+    return [pscustomobject]@{ Find = $Find; Rx = $rx; To = $To; Literal = $Literal; Protect = $protect; Parts = $parts; Case = $case; Tokens = $tokens; Mask = $mask; Hit = $false; HitOriginal = $false }
+}
+
+$script:Cased = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::Ordinal)
+function Get-CasedReplacement {
+    #     -PreserveCase のときの、一致した箇所を置き換える文字
+    param($Rule, $Match)
+    $plain = $Rule.To
+    if (-not $Rule.Literal) { $plain = $Match.Result($Rule.To) }
+    # 大文字・小文字だけを変える置換（WEB → Web）は、書いたとおりにする
+    if ([string]::Equals($plain, $Match.Value, [System.StringComparison]::OrdinalIgnoreCase)) { return $plain }
+    $like = $Match.Value
+    if ($Rule.Tokens.Count -gt 0) {
+        # $1 などで残す部分は除いて見る（ORDER(\w*) → SALES$1 で OrderNo に一致したら、Order だけを見て SalesNo にする）
+        $chars = $like.ToCharArray()
+        foreach ($t in $Rule.Tokens) {
+            $name = $t.Trim('$', '{', '}')
+            if ($name -eq '&' -or $name -notmatch '^\w+$') { continue }
+            $g = $Match.Groups[$name]
+            if (-not $g.Success) { continue }
+            for ($i = $g.Index - $Match.Index; $i -lt $g.Index - $Match.Index + $g.Length; $i++) { if ($i -ge 0 -and $i -lt $chars.Length) { $chars[$i] = [char]0 } }
+        }
+        $left = [string]::new($chars)
+        if ($left -cmatch '[\p{Lu}\p{Ll}]') { $like = $left }
+    }
+    $key = $like + "`n`0" + $Rule.Mask
+    if (-not $script:Cased.ContainsKey($key)) { $script:Cased[$key] = Convert-TextCase $like $Rule.Mask }
+    $text = $script:Cased[$key]
+    if ($Rule.Tokens.Count -eq 0) { return $text }
+    $pieces = $text.Split([char]0)
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append($pieces[0])
+    $written = $Rule.Mask.Split([char]0)
+    for ($i = 0; $i -lt $Rule.Tokens.Count; $i++) {
+        $kept = $Match.Result($Rule.Tokens[$i])
+        $piece = $pieces[$i + 1]
+        # 残した文字に続けて小文字で書いた部分は、語の途中とみなす（(order) → $1s で Order は Orders。元の文字でそこから新しい語が始まるとき（myOrder の Order）は除く）
+        if ($piece -and $kept -cmatch '\p{Ll}$' -and [char]::IsUpper($piece[0]) -and [char]::IsLower($written[$i + 1][0])) {
+            $g = $Match.Groups[$Rule.Tokens[$i].Trim('$', '{', '}').Replace('&', '0')]
+            $next = $g.Index + $g.Length - $Match.Index
+            if ($next -ge $Match.Length -or -not [char]::IsUpper($Match.Value[$next])) { $piece = $piece.Substring(0, 1).ToLowerInvariant() + $piece.Substring(1) }
+        }
+        [void]$sb.Append($kept).Append($piece)
+    }
+    return $sb.ToString()
 }
 
 function Get-RuleReplacement {
     #     一致した箇所を置き換える文字（$1 などと、\L$1・\U$1 を展開したもの）
     param($Rule, $Match)
+    if ($Rule.Case) { return Get-CasedReplacement $Rule $Match }
     if ($Rule.Literal) { return $Rule.To }
     if (-not $Rule.Parts) { return $Match.Result($Rule.To) }
     $sb = New-Object System.Text.StringBuilder
@@ -232,7 +344,7 @@ function Get-RuleReplacement {
 $script:Rules = New-Object System.Collections.Generic.List[object]
 if ($SearchResult) {
     # どこを何に変えるかは一覧に書いてあるので、ほかの指定はできない（Read-WrittenList）
-    $extra = @(@('Pattern', 'Replacement', 'ListPath', 'Path', 'SimpleMatch', 'CaseSensitive', 'Target', 'IncludeWord', 'IncludeName', 'IncludeFileName', 'NoRecurse', 'SkipHiddenSheets', 'SheetNamePattern', 'SheetNameExclude', 'Selection') |
+    $extra = @(@('Pattern', 'Replacement', 'ListPath', 'Path', 'SimpleMatch', 'CaseSensitive', 'PreserveCase', 'Target', 'IncludeWord', 'IncludeName', 'IncludeFileName', 'NoRecurse', 'SkipHiddenSheets', 'SheetNamePattern', 'SheetNameExclude', 'Selection') |
             Where-Object { $PSBoundParameters.ContainsKey($_) })
     if ($extra.Count -gt 0) { throw ('-SearchResult と {0} は同時に指定できません（どこを何に変えるかは、検索の結果に書いたとおりにします）。' -f (($extra | ForEach-Object { '-' + $_ }) -join '・')) }
 }
@@ -4198,7 +4310,7 @@ function Add-ChangeMark {
     param([string] $Before, [string] $After)
 
     # 規則が 1 つなら（ほとんどがこの形）、同じ正規表現の置き換えだけで印を付けられる。置換後の文と同じになるときだけ使う
-    if ($null -eq $script:Written -and $script:Rules.Count -eq 1 -and -not $script:Rules[0].Parts -and $Before -cne $After) {
+    if ($null -eq $script:Written -and $script:Rules.Count -eq 1 -and -not $script:Rules[0].Parts -and -not $script:Rules[0].Case -and $Before -cne $After) {
         $rule = $script:Rules[0]
         $text = $Before.Replace('↵', "`n")
         if (-not ($rule.Protect -and $rule.Protect.IsMatch($text))) {
@@ -4302,6 +4414,11 @@ if ($OutXlsx) {
 # .PARAMETER CaseSensitive
 #     英字の大文字と小文字を区別します。
 #
+# .PARAMETER PreserveCase
+#     置換後の文字を、元の文字の大文字・小文字に合わせます。ORDER を SALES に置換すると、order は sales に、Order は Sales になります。
+#     ORDER_NO のように続いた語は、語ごとに合わせます（Order_No → Sales_No）。置換リスト（-ListPath）では、すべての行に効きます。
+#     大文字・小文字だけを変える置換（WEB → Web）と、\L・\U を書いた置換は、書いたとおりにします。-CaseSensitive とは同時に指定できません。
+#
 # .PARAMETER Target
 #     置換する対象。Value（セルの文字列）/ Formula（数式）/ Comment（コメント）
 #     / Shape（図形・テキストボックスの文字と、グラフのタイトルなどに書き込んだ文字・SmartArt の文字）/ HeaderFooter（ヘッダー・フッター）/ Validation（入力規則のリストとメッセージ）。
@@ -4396,6 +4513,10 @@ if ($OutXlsx) {
 # .EXAMPLE
 #     # 正規表現: 「第1.0版」→「第1.1版」のように版数だけを書き換える（表紙シートだけ）
 #     .\Replace-Excel.ps1 '第(\d+)\.0版' '第$1.1版' D:\設計書 -SheetNamePattern '^表紙$'
+#
+# .EXAMPLE
+#     # ORDER → SALES、order → sales、Order → Sales をまとめて置換する
+#     .\Replace-Excel.ps1 'ORDER' 'SALES' D:\設計書 -SimpleMatch -PreserveCase -WhatIf
 #
 # .EXAMPLE
 #     # ORDER_ID・T_ORDER のような語を小文字にする（\U$0 なら大文字）
