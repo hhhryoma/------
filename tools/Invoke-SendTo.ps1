@@ -108,6 +108,13 @@ $def = $actions[$Action]
 $notices = New-Object System.Collections.Generic.List[string]
 try { $Host.UI.RawUI.WindowTitle = 'Excel ツール - ' + $def.Label } catch { }
 
+# 動いている間は、ほかで更新してもツールを入れ替えないようにする（「ツールの画面で開く」は、開いた画面が自分で印を付ける）
+$inUse = $null
+if ($Action -ne 'Gui') {
+    Import-Module (Join-Path $PSScriptRoot 'ToolsInUse.psm1') -Force -DisableNameChecking
+    $inUse = Enter-ToolsUse $PSScriptRoot
+}
+
 $failure = $null
 try {
     $targets = @($Path | Where-Object { $_ -and $_.Trim() } | ForEach-Object { ConvertFrom-SendToArgument $_ })
@@ -279,11 +286,13 @@ catch {
 finally {
     # Install-ExcelTools.ps1 で入れたツールなら、配布元が更新されていないかを確かめる（12 時間に 1 回まで。次の実行から新しい版になる）。
     # 画面（Gui）は、開いた画面が読んでいるファイルを書き換えないよう、画面を閉じたあとに Start-ExcelTools.ps1 が確かめる
+    if ($inUse) { Exit-ToolsLock $inUse }
     $installDir = Split-Path -Parent $PSScriptRoot
     if ($Action -ne 'Gui' -and (Test-Path -LiteralPath (Join-Path $installDir 'install.json'))) {
         try {
             $u = & (Join-Path $PSScriptRoot 'Install-ExcelTools.ps1') -InstallDir $installDir -CheckOnly 6>$null 3>$null
             if ($u -and $u.Result -eq '更新') { Write-Host ''; Write-Host ('Excel ツールを新しい版に更新しました（次の実行から使います）: {0} ファイル' -f $u.Copied) }
+            elseif ($u -and $u.Result -eq '使用中') { Write-Host ''; Write-Host 'Excel ツールの新しい版があります。開いているツールの画面をすべて閉じると、新しい版になります' }
             elseif ($u -and $u.Result -eq '一部を更新') {
                 Write-Host ''
                 Write-Host ('Excel ツールを新しい版に更新しましたが、写せなかったファイルがあります（ほかのアプリで開いていれば閉じてください。次の実行のあとに写し直します）: {0}' -f ($u.Failed -join '、')) -ForegroundColor DarkYellow

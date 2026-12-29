@@ -656,6 +656,8 @@ function New-GuiConsoleScript {
     $lines = New-Object System.Collections.Generic.List[string]
     $lines.Add('$ErrorActionPreference = ''Stop''')
     $lines.Add('try { $Host.UI.RawUI.WindowTitle = ' + (ConvertTo-GuiLiteral ('Excel ツール - ' + $Title)) + ' } catch { }')
+    # 入れたツールなら、終わるまで更新で入れ替えないようにする（画面を先に閉じても動き続けるため）
+    $lines.Add('try { Import-Module ' + (ConvertTo-GuiLiteral (Join-Path $PSScriptRoot 'ToolsInUse.psm1')) + ' -DisableNameChecking; $inUse = Enter-ToolsUse ' + (ConvertTo-GuiLiteral $PSScriptRoot) + ' } catch { }')
     $lines.Add('$arguments = @{}')
     foreach ($k in $Arguments.Keys) { $lines.Add(('$arguments[{0}] = {1}' -f (ConvertTo-GuiLiteral $k), (ConvertTo-GuiLiteral $Arguments[$k]))) }
     $lines.Add('try { & ' + (ConvertTo-GuiLiteral $ToolPath) + ' @arguments | Out-Host }')
@@ -677,15 +679,69 @@ function Get-GuiSettingsPath {
     return (Join-Path (Join-Path $base 'ExcelTools') '画面の設定.json')
 }
 
+function Enter-GuiSettingsLock {
+    #     設定ファイルの読み書きを、開いている画面どうしで 1 つずつにする。戻り値は Exit-GuiSettingsLock に渡す（取れなければ $null。そのまま続ける）
+    try {
+        $mutex = New-Object System.Threading.Mutex($false, 'ExcelTools.GuiSettings')
+        try { if ($mutex.WaitOne(5000)) { return $mutex } }
+        catch [System.Threading.AbandonedMutexException] { return $mutex }
+        $mutex.Dispose()
+    }
+    catch { }
+    return $null
+}
+
+function Exit-GuiSettingsLock {
+    param($Lock)
+    if (-not $Lock) { return }
+    try { $Lock.ReleaseMutex() } catch { }
+    $Lock.Dispose()
+}
+
+function Get-GuiSavedValues {
+    #     保存する形の入力（引数の名前の順。日付と空は除く）
+    param([hashtable] $Values)
+    $saved = [ordered]@{}
+    foreach ($k in @($Values.Keys | Sort-Object)) {
+        $v = $Values[$k]
+        if ($v -is [datetime] -or $null -eq $v) { continue }
+        $saved[$k] = $v
+    }
+    return $saved
+}
+
+function Get-GuiValuesText {
+    #     入力が変わったかを比べるための文字
+    param([hashtable] $Values)
+    return (ConvertTo-Json -InputObject (Get-GuiSavedValues $Values) -Depth 6 -Compress)
+}
+
 function Read-GuiSettings {
     #     保存した入力を読む。戻り値: Tools（処理の Id → 引数の名前 → 値）・LastTool・Recent（最近実行した処理の Id）・OpenResult・ShowAdvanced・
     #     Window（画面の位置と大きさ「左,上,幅,高さ」。最大化なら末尾に「,max」）・Splitter（左の一覧の幅）・
-    #     SeenChange（知らせた「変わったこと」のいちばん大きい番号。初めて使うときは $null、番号を覚える前の版で保存したものなら 0）
+    #     SeenChange（知らせた「変わったこと」のいちばん大きい番号。初めて使うときは $null、番号を覚える前の版で保存したものなら 0）。
+    #     Base（読んだとき・最後に保存したときの値）・Touched（この画面で変えた処理）・RecentAdded（まだ保存していない、実行した処理）は、
+    #     Save-GuiSettings が、ほかの画面の保存と合わせるのに使う
     param([string] $Path = (Get-GuiSettingsPath))
-    $settings = [pscustomobject]@{ Tools = @{}; LastTool = ''; Recent = @(); OpenResult = $true; ShowAdvanced = $false; Window = ''; Splitter = 0; SeenChange = $null }
+    $lock = Enter-GuiSettingsLock
+    try { $settings = Read-GuiSettingsFile $Path } finally { Exit-GuiSettingsLock $lock }
+    foreach ($n in $script:GuiSettingNames) { $settings.Base[$n] = [string]$settings.$n }
+    foreach ($id in $settings.Tools.Keys) { $settings.Base['Tools/' + $id] = Get-GuiValuesText $settings.Tools[$id] }
+    return $settings
+}
+
+# 画面ごとに 1 つの値を覚える設定（処理ごとの入力・最近実行した処理・知らせた番号は、別の合わせ方をする）
+$script:GuiSettingNames = @('LastTool', 'Window', 'Splitter', 'OpenResult', 'ShowAdvanced')
+
+function Read-GuiSettingsFile {
+    #     設定ファイルを読む（Loaded は、読めたか）
+    param([string] $Path)
+    $settings = [pscustomobject]@{ Tools = @{}; LastTool = ''; Recent = @(); OpenResult = $true; ShowAdvanced = $false; Window = ''; Splitter = 0; SeenChange = $null; Loaded = $false; Base = @{}; Touched = @{}; RecentAdded = (New-Object System.Collections.Generic.List[string]) }
     if (-not (Test-Path -LiteralPath $Path)) { return $settings }
     try { $json = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json }
     catch { return $settings }
+    if (-not $json) { return $settings }
+    $settings.Loaded = $true
     $settings.SeenChange = 0
     if ([string]$json.SeenChange -match '^\d{1,9}$') { $settings.SeenChange = [int]$json.SeenChange }
     if ($json.LastTool) { $settings.LastTool = [string]$json.LastTool }
@@ -709,27 +765,54 @@ function Read-GuiSettings {
 }
 
 function Save-GuiSettings {
-    #     入力を保存する（結果の保存先と日付は保存しない。次は新しい名前・今日にする）
+    #     入力を保存する（結果の保存先と日付は保存しない。次は新しい名前・今日にする）。
+    #     画面はいくつも開けるので、保存の直前にファイルを読み直し、この画面で変えたものだけを書く（変えていないものは、ほかの画面が保存した値のまま残す）。
+    #     この画面でまだ変えていない処理の入力は、ほかの画面の値にそろえる（次に選んだときに出す）
     param($Settings, [string] $Path = (Get-GuiSettingsPath))
-    $tools = [ordered]@{}
-    foreach ($id in @($Settings.Tools.Keys | Sort-Object)) {
-        $values = [ordered]@{}
-        foreach ($k in @($Settings.Tools[$id].Keys | Sort-Object)) {
-            $v = $Settings.Tools[$id][$k]
-            if ($v -is [datetime] -or $null -eq $v) { continue }
-            $values[$k] = $v
+    $lock = Enter-GuiSettingsLock
+    try {
+        $disk = Read-GuiSettingsFile $Path
+        $base = @{}
+        $merged = @{}
+        foreach ($n in $script:GuiSettingNames) {
+            $base[$n] = [string]$Settings.$n
+            $merged[$n] = $Settings.$n
+            if ($disk.Loaded -and $Settings.Base[$n] -ceq $base[$n]) { $merged[$n] = $disk.$n }
         }
-        $tools[$id] = $values
+        $recent = [pscustomobject]@{ Recent = $disk.Recent; RecentAdded = (New-Object System.Collections.Generic.List[string]) }
+        if (-not $disk.Loaded) { $recent.Recent = $Settings.Recent }
+        else { foreach ($id in $Settings.RecentAdded) { Add-GuiRecent $recent $id } }
+        $tools = [ordered]@{}
+        foreach ($id in @(@($Settings.Tools.Keys) + @($disk.Tools.Keys) | Sort-Object -Unique)) {
+            $values = $Settings.Tools[$id]
+            if ($values) {
+                $base['Tools/' + $id] = Get-GuiValuesText $values
+                if ($Settings.Base['Tools/' + $id] -cne $base['Tools/' + $id]) { $Settings.Touched[$id] = $true }
+                elseif ($disk.Tools.ContainsKey($id)) { $values = $null }
+            }
+            if (-not $values) {
+                $values = $disk.Tools[$id]
+                if (-not $Settings.Touched[$id]) { $Settings.Tools[$id] = $values; $base['Tools/' + $id] = Get-GuiValuesText $values }
+            }
+            $tools[$id] = Get-GuiSavedValues $values
+        }
+        $seen = [Math]::Max([int]$Settings.SeenChange, [int]$disk.SeenChange)
+        $json = [ordered]@{ LastTool = $merged.LastTool; Recent = @($recent.Recent); Window = [string]$merged.Window; Splitter = [int]$merged.Splitter; OpenResult = [bool]$merged.OpenResult; ShowAdvanced = [bool]$merged.ShowAdvanced; SeenChange = $seen; Tools = $tools } | ConvertTo-Json -Depth 6
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+        [System.IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
+        # 書けたときだけ、保存した値として覚える（書けなければ、次の保存でもう一度書く）
+        $Settings.Base = $base
+        $Settings.Recent = @($recent.Recent)
+        $Settings.RecentAdded.Clear()
     }
-    $json = [ordered]@{ LastTool = $Settings.LastTool; Recent = @($Settings.Recent); Window = [string]$Settings.Window; Splitter = [int]$Settings.Splitter; OpenResult = [bool]$Settings.OpenResult; ShowAdvanced = [bool]$Settings.ShowAdvanced; SeenChange = [int]$Settings.SeenChange; Tools = $tools } | ConvertTo-Json -Depth 6
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
-    [System.IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
+    finally { Exit-GuiSettingsLock $lock }
 }
 
 function Add-GuiRecent {
     #     最近実行した処理の一覧の先頭に足す（同じものは前から除き、5 つまで）
     param($Settings, [string] $Id, [int] $Max = 5)
     $Settings.Recent = @(@($Id) + @($Settings.Recent | Where-Object { $_ -and $_ -ne $Id }) | Select-Object -First $Max)
+    $Settings.RecentAdded.Add($Id)
 }
 
 function Get-GuiValuesToSave {
@@ -939,7 +1022,7 @@ function New-GuiWindow {
     $s = @{
         Catalog = (Get-GuiCatalog @catalogArgs); SettingsPath = $SettingsPath; Settings = (Read-GuiSettings $SettingsPath)
         InitialPaths = @($Path | Where-Object { $_ }); Bindings = (New-Object System.Collections.Generic.List[object]); WrapLabels = (New-Object System.Collections.Generic.List[object])
-        Entry = $null; Run = $null; RunArguments = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastMessage = ''; LastConsoleScript = $null; AutoOutputs = @{}; LastRun = $null; LastSupport = ''; LastBackupDir = ''; LastResults = @{}
+        Entry = $null; ShownText = ''; Run = $null; RunArguments = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastMessage = ''; LastConsoleScript = $null; AutoOutputs = @{}; LastRun = $null; LastSupport = ''; LastBackupDir = ''; LastResults = @{}
         Quiet = [bool]$Quiet; QuietAnswer = $true; CanDrop = ([System.Threading.Thread]::CurrentThread.GetApartmentState() -eq [System.Threading.ApartmentState]::STA)
     }
     $script:Gui = $s
@@ -1353,6 +1436,8 @@ function Select-GuiTool {
         }
         if ($null -ne $v) { Set-GuiControlValue $b $v }
     }
+    # 選んだときの入力を覚える（見ただけの処理は、ほかの画面が保存した入力を上書きしない）
+    $s.ShownText = Get-GuiValuesText (Get-GuiValuesToSave $entry $s.CurrentFields (Get-GuiValues))
     if ($s.InitialPaths.Count -gt 0) { Add-GuiPaths $s.InitialPaths -Replace }
     # 表示する前の画面では Visible を読んでも false になるので、出しているかは WhatIfShown に覚える
     $s.WhatIf.Visible = $entry.WhatIf
@@ -1822,7 +1907,7 @@ function Invoke-GuiRun {
         foreach ($k in $entry.ConfirmArguments.Keys) { $arguments[$k] = $entry.ConfirmArguments[$k] }
     }
     Add-GuiRecent $s.Settings $entry.Id
-    Save-GuiCurrentValues
+    Save-GuiCurrentValues -Ran
     $s.RecentChanged = $true
     foreach ($name in $entry.Output) {
         if ($arguments.Contains($name)) { $dir = Split-Path -Parent ([string]$arguments[$name]); if ($dir) { New-Item -ItemType Directory -Force -Path $dir | Out-Null } }
@@ -2033,10 +2118,18 @@ function Open-GuiPath {
 }
 
 function Save-GuiCurrentValues {
-    #     いまの処理の入力を、次に開いたときのために保存する
+    #     いまの処理の入力を、次に開いたときのために保存する。選んだときから変えていなければ、ほかの画面の入力を消さないように書かない
+    #     （Ran: 実行したとき。変えていなくても、最後に実行した入力として書く）
+    param([switch] $Ran)
     $s = $script:Gui
     if (-not $s.Entry) { return }
-    $s.Settings.Tools[$s.Entry.Id] = Get-GuiValuesToSave $s.Entry $s.CurrentFields (Get-GuiValues)
+    $values = Get-GuiValuesToSave $s.Entry $s.CurrentFields (Get-GuiValues)
+    $text = Get-GuiValuesText $values
+    if ($Ran -or $text -cne $s.ShownText) {
+        $s.Settings.Tools[$s.Entry.Id] = $values
+        $s.ShownText = $text
+        if ($Ran) { $s.Settings.Base.Remove('Tools/' + $s.Entry.Id) }
+    }
     $s.Settings.LastTool = $s.Entry.Id
     $s.Settings.OpenResult = $s.OpenResult.Checked
     $s.Settings.ShowAdvanced = $s.ShowAdvanced.Checked

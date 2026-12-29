@@ -693,6 +693,73 @@ Test-Case 'Start-ExcelTools: 入力を保存して次に読む（結果の保存
     Assert-Equal @('Check') @(Find-GuiTool $catalog '提出前' | ForEach-Object { $_.Id })
 }
 
+Test-Case 'Start-ExcelTools: 画面を 2 つ開いても、それぞれの画面で変えた入力が両方とも残る' {
+    $path = Join-Path (New-TestDir) '画面の設定.json'
+    $first = Read-GuiSettings $path
+    $first.Tools['Search'] = @{ Pattern = '最初'; Path = [string[]]@('D:\設計書') }
+    $first.Tools['Replace'] = @{ Pattern = '最初' }
+    $first.LastTool = 'Search'; $first.Splitter = 300
+    Add-GuiRecent $first 'Check'
+    Save-GuiSettings $first $path
+    $show = { $r = Read-GuiSettings $path; '{0}|{1}|{2}|{3}|{4}|{5}' -f $r.Tools['Search'].Pattern, $r.Tools['Replace'].Pattern, $r.LastTool, $r.Splitter, $r.ShowAdvanced, ($r.Recent -join ',') }
+
+    # 2 つの画面が同じ設定を読んで開き、A は検索、B は置換を変える
+    $a = Read-GuiSettings $path; $b = Read-GuiSettings $path
+    $a.Tools['Search'] = @{ Pattern = 'A'; Path = [string[]]@('D:\設計書') }; $a.ShowAdvanced = $true; Add-GuiRecent $a 'Search'
+    Save-GuiSettings $a $path
+    $b.Tools['Replace'] = @{ Pattern = 'B' }; $b.LastTool = 'Replace'; $b.Splitter = 340; Add-GuiRecent $b 'Replace'
+    Save-GuiSettings $b $path
+    Assert-Equal 'A|B|Replace|340|True|Replace,Search,Check' (& $show) '両方の変更が残る'
+    Assert-Equal 'A' $b.Tools['Search'].Pattern 'まだ変えていない処理は、ほかの画面の入力にそろえる'
+
+    # 何も変えずに閉じた画面は、ほかの画面の保存を戻さない
+    Save-GuiSettings $a $path
+    Assert-Equal 'A|B|Replace|340|True|Replace,Search,Check' (& $show)
+
+    # 同じ処理なら、後から変えたほう。変えた画面の中では、自分の入力のまま
+    $b.Tools['Search'] = @{ Pattern = 'B2' }; Save-GuiSettings $b $path
+    $a.Tools['Compare'] = @{ Old = 'x' }; Save-GuiSettings $a $path
+    Assert-Equal 'B2|B|Replace|340|True|Replace,Search,Check' (& $show)
+    Assert-Equal 'A|B' ('{0}|{1}' -f $a.Tools['Search'].Pattern, $a.Tools['Replace'].Pattern)
+
+    # 知らせた「変わったこと」の番号は大きいほう
+    $b.SeenChange = 9; Save-GuiSettings $b $path
+    $a.SeenChange = 7; Save-GuiSettings $a $path
+    Assert-Equal 9 (Read-GuiSettings $path).SeenChange
+
+    # 設定のファイルが消えた・壊れたときは、この画面の内容で作り直す
+    foreach ($text in @($null, '{ こわれた')) {
+        if ($null -eq $text) { Remove-Item -LiteralPath $path } else { [System.IO.File]::WriteAllText($path, $text) }
+        Save-GuiSettings $b $path
+        Assert-Equal 'B2|B|Replace|340|False|Replace,Search,Check' (& $show)
+    }
+}
+
+Test-Case 'Start-ExcelTools: 見ただけの処理では、ほかの画面が保存した入力を消さない。別の処理を選ぶと、ほかの画面の新しい入力が出る' -WindowsOnly {
+    $path = Join-Path (New-TestDir) '画面の設定.json'
+    $form = New-GuiWindow -SettingsPath $path -Tool 'Search' -Quiet
+    try {
+        $form.Show(); [System.Windows.Forms.Application]::DoEvents()
+        $s = Get-GuiState
+        $value = { param($Name) (Get-GuiValues)[$Name] }
+        # 開いている間に、ほかの画面が検索と置換の入力を保存した
+        $other = Read-GuiSettings $path
+        $other.Tools['Search'] = @{ Pattern = 'ほかの画面' }; $other.Tools['Replace'] = @{ Pattern = 'ほかの画面の置換' }
+        Save-GuiSettings $other $path
+        Select-GuiTool 'Replace'
+        Assert-Equal 'ほかの画面の置換' (& $value 'Pattern')
+        Assert-Equal 'ほかの画面' (Read-GuiSettings $path).Tools['Search'].Pattern '見ただけの検索は書かない'
+        Select-GuiTool 'Search'
+        Assert-Equal 'ほかの画面' (& $value 'Pattern')
+        # この画面で変えたものは書く
+        Set-GuiControlValue @($s.Bindings | Where-Object { $_.Field.Name -eq 'Pattern' })[0] 'この画面'
+        $form.Close()
+    }
+    finally { $form.Dispose() }
+    $r = Read-GuiSettings $path
+    Assert-Equal 'この画面|ほかの画面の置換' ('{0}|{1}' -f $r.Tools['Search'].Pattern, $r.Tools['Replace'].Pattern)
+}
+
 Test-Case 'Start-ExcelTools: 変わったことの一覧は番号・日付・処理が正しく、初めて使う人には知らせず、前に知らせたものより新しいものだけを知らせる' {
     $dir = New-TestDir
     $catalog = Get-GuiCatalog

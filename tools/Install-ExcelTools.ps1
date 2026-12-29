@@ -36,6 +36,8 @@ if (-not $InstallDir) {
 $InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
 $toolsDir = Join-Path $InstallDir 'tools'
 $infoPath = Join-Path $InstallDir 'install.json'
+Import-Module (Join-Path $PSScriptRoot 'ToolsInUse.psm1') -Force -DisableNameChecking
+$inUseMessage = 'Excel ツールの画面か「送る」の処理が動いているため、{0}。すべて閉じてから、もう一度実行してください'
 
 # ---------------------------------------------------------------- ヘルパー
 
@@ -213,14 +215,18 @@ if ($PSBoundParameters.ContainsKey('ShortcutDir') -and $ShortcutDir) { $Shortcut
 
 if ($Uninstall) {
     if (-not $info) { throw "Install-ExcelTools.ps1 で入れたツールが見つかりません: $InstallDir" }
+    $lock = Enter-ToolsUpdate $InstallDir
+    if ($lock.InUse) { throw ($inUseMessage -f '削除していません') }
+    Exit-ToolsLock $lock.Handle
     if ($isWin -and -not $NoSendTo -and (Test-Path -LiteralPath (Join-Path $toolsDir 'Install-SendTo.ps1'))) {
         $sendArgs = @{ Uninstall = $true }
         if ($SendToDir) { $sendArgs['SendToDir'] = $SendToDir }
         $null = & (Join-Path $toolsDir 'Install-SendTo.ps1') @sendArgs 6>$null
     }
     if (-not $NoSendTo -and (Test-Path -LiteralPath (Join-Path $toolsDir 'ExcelTools.psm1'))) { Unregister-Launcher }
-    # 入れたもの（tools フォルダと install.json）だけを消す。-InstallDir のフォルダは、ほかのファイルが無ければ消す
+    # 入れたもの（tools フォルダ・install.json・使用中の印）だけを消す。-InstallDir のフォルダは、ほかのファイルが無ければ消す
     if (Test-Path -LiteralPath $toolsDir) { Remove-Item -LiteralPath $toolsDir -Recurse -Force }
+    Remove-Item -LiteralPath (Join-Path $InstallDir '使用中.lock') -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $infoPath -Force
     $kept = ''
     if (@(Get-ChildItem -LiteralPath $InstallDir -Force).Count -eq 0) { Remove-Item -LiteralPath $InstallDir -Force }
@@ -265,8 +271,18 @@ if ($Update -or $CheckOnly) {
         [pscustomobject]@{ Result = '最新'; InstallDir = $InstallDir; Source = $Source; Copied = 0; Removed = 0 }
         return
     }
-    $r = Sync-ToolsFolder $Source $toolsDir
-    Save-SyncedInfo $Source $fp $r
+    # ほかの画面や「送る」が動いている間は入れ替えない。確かめた日時は覚えず、次に画面を閉じたとき・「送る」で使ったあとに更新する
+    $lock = Enter-ToolsUpdate $InstallDir
+    if ($lock.InUse) {
+        if (-not $CheckOnly) { throw ($inUseMessage -f '新しい版にしていません') }
+        [pscustomobject]@{ Result = '使用中'; InstallDir = $InstallDir; Source = $Source; Copied = 0; Removed = 0 }
+        return
+    }
+    try {
+        $r = Sync-ToolsFolder $Source $toolsDir
+        Save-SyncedInfo $Source $fp $r
+    }
+    finally { Exit-ToolsLock $lock.Handle }
     Register-SendTo
     Register-Launcher
     Write-Host ("Excel ツールを新しい版に更新しました（{0} ファイル。削除 {1}）: {2}" -f $r.Copied, $r.Removed, $Source)
@@ -295,8 +311,13 @@ if (-not (Test-Path -LiteralPath $infoPath) -and (Test-Path -LiteralPath $toolsD
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 # 配布元の目印は写す前に取る（写している間に配布元が変わったら、次の確認で写す）
 $fp = Get-ToolsFingerprint $Source
-$r = Sync-ToolsFolder $Source $toolsDir
-Save-SyncedInfo $Source $fp $r
+$lock = Enter-ToolsUpdate $InstallDir
+if ($lock.InUse) { throw ($inUseMessage -f '入れ直していません') }
+try {
+    $r = Sync-ToolsFolder $Source $toolsDir
+    Save-SyncedInfo $Source $fp $r
+}
+finally { Exit-ToolsLock $lock.Handle }
 Register-SendTo
 Register-Launcher
 $result = '入れた'
@@ -320,6 +341,8 @@ Write-Host ("配布元: {0}（ここが更新されると、「送る」で使�
 #       ・スタートメニューに、ツールの画面（Start-ExcelTools.ps1）を開く「Excel ツール」を作ります（-Desktop でデスクトップにも）
 #       ・配布元が更新されると、「送る」でツールを使ったあとに自動で新しい版を写します（確認は 12 時間に 1 回まで。次の実行から新しい版になります）。
 #         写せないファイル（開いている Excel など）があっても残りは写し、写せなかったファイルは次の確認で写し直します
+#       ・ツールの画面や「送る」の処理が動いている間は、入れ替えません。すべて閉じたときに新しい版にします
+#         （ダブルクリックや -Update で入れ直したときは、閉じてから実行するように知らせて止まります）
 #       ・もう一度実行すると、すぐに入れ直します。-Uninstall で「送る」の項目・スタートメニューの「Excel ツール」とこの PC の写しを消します
 #
 # .PARAMETER Source
@@ -359,7 +382,7 @@ Write-Host ("配布元: {0}（ここが更新されると、「送る」で使�
 #     -CheckOnly で配布元を見る間隔（時間）。既定は 12。
 #
 # .PARAMETER Uninstall
-#     「送る」の項目と、この PC に入れたツール（-InstallDir の tools フォルダと install.json）を消します。
+#     「送る」の項目と、この PC に入れたツール（-InstallDir の tools フォルダ・install.json・使用中.lock）を消します。
 #     -InstallDir のフォルダは、ほかのファイルが無ければ消します（ほかのファイルは消しません）。
 #
 # .EXAMPLE
