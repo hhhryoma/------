@@ -178,6 +178,21 @@ Test-Case 'Update-DuplicateId: 一覧に無い ID（E0xx・E001xx など）に�
     Assert-Match (Read-PartText $word 'word/document.xml') '権限が無い利用者には E010 を出す'
 }
 
+Test-Case 'Update-DuplicateId: 内容がクラス名のような英字の名前なら、同じ名前の所だけを自動で選ぶ。ID の英字は手がかりにせず、DTO-xx-xx のような仮の ID も見つける' {
+    $dir = New-TestDir
+    $list = Join-Path $dir 'クラス一覧.xlsx'; $design = Join-Path $dir '処理設計書.xlsx'; $plan = Join-Path $dir '重複ID.xlsx'
+    New-SheetsBook $list ([ordered]@{ 'クラス一覧' = @(@('クラスID', 'クラス名'), @('DTO-01-01', 'OrderSearch'), @('DTO-01-01', 'OrderSearchDto'), @('DTO-01-02', 'StockListRequ'), @('DTO-01-02', 'StockListRequest'), @('DTO-01-03', 'CustomerEntryRequestDto'),
+                @('DTO-01-04', 'CustomerEntryDto'), @('DTO-02-01', 'ShipmentPlanShous'), @('DTO-02-02', 'InvoiceDto')) })
+    New-SheetsBook $design ([ordered]@{ '処理' = @(@('No', 'クラスID', 'クラス名', '説明'), @([double]1, 'DTO-01-01', 'OrderSearchDto', '同じ名前'), @([double]2, 'DTO-01-01', 'OrderSearch', '同じ名前'), @([double]3, 'DTO-01-01', '', 'DTO-01-01 を返す'),
+                @([double]4, 'DTO-01-02', 'StockListRequestDto', '一覧の名前が短い'), @([double]5, 'DTO-01-xx', 'customerEntryDto', '変数名'), @([double]6, 'DTO-xx-xx', 'ShipmentPlanShousaiDto', '途中で切れた名前'),
+                @([double]7, '', '', 'Invoice の DTO-02-xx を返す'), @([double]8, '', '', 'Order の DTO-02-xx を返す'), @([double]9, '', '', 'DTO-0x・DTO-01-0・ADTO-01-xx')) })
+    $r = Find-Duplicate $list $dir -OutXlsx $plan
+    $pick = @($r.Uses | ForEach-Object { '{0}|{1}|{2}' -f ($_.Location -replace '^.*!'), $_.NewId, $_.Note } | Sort-Object -Culture '')
+    Assert-Equal @('B2|DTO-01-05|同じ行に「OrderSearchDto」がある', 'B3|DTO-01-01|同じ行に「OrderSearch」がある', 'B4||', 'B5||名前の始めが同じ行がいくつもあるので、決められません。一覧の名前が途中で切れていないかも確かめてください', 'D4||') $pick
+    $stray = @($r.Strays | ForEach-Object { '{0}|{1}|{2}' -f ($_.Location -replace '^.*!'), $_.Id, ($_.Note -replace '^書き間違いなら、.*', '') } | Sort-Object -Culture '')
+    Assert-Equal @('B6|DTO-01-xx|同じ行に「CustomerEntryDto」があるので、DTO-01-04 と思われます', 'B7|DTO-xx-xx|名前の始めが「ShipmentPlanShous」と同じなので、DTO-02-01 かもしれません', 'D8|DTO-02-xx|近くに「Invoice」とあるので、DTO-02-02 かもしれません', 'D9|DTO-02-xx|') $stray '番号の前が違う ID（DTO-01）は候補にしない'
+}
+
 Test-Case 'Update-DuplicateId: Word の表は、その行に書いてある内容から選ぶ。数式は " " の中だけを見て、数式で入れた ID は変えない' {
     $dir = New-TestDir
     $list = Join-Path $dir 'メッセージ一覧.xlsx'; $word = Join-Path $dir '手順書.docx'; $plan = Join-Path $dir '重複.xlsx'

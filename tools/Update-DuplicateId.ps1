@@ -284,19 +284,53 @@ function Set-NewId {
 }
 
 $plainOf = @{}   # 内容 → 比べる形
+$nameOf = @{}    # 内容 → 英字の名前（クラス名など）の大文字。そうでなければ空
+
+function Get-NameKey {
+    #     内容が、英字の 1 つの名前（OrderSearchDto など）なら、その大文字
+    param([string] $Text)
+    if (-not $nameOf.ContainsKey($Text)) {
+        $t = (ConvertTo-Label $Text).Replace('↵', '')
+        $nameOf[$Text] = ''
+        if ($t.Length -ge 4 -and $t -match '^[A-Za-z][A-Za-z0-9_]*$' -and $Text.Trim() -notmatch '[A-Za-z0-9_][ 　]+[A-Za-z0-9_]') { $nameOf[$Text] = $t.ToUpperInvariant() }
+    }
+    return $nameOf[$Text]
+}
+
+function Get-NameWords {
+    #     文の中の、英字の名前（大文字にしたもの）
+    param([string[]] $Texts)
+    foreach ($t in $Texts) { foreach ($m in [regex]::Matches(([string]$t).Normalize($nfkc).ToUpperInvariant(), '[A-Z][A-Z0-9_]{3,}')) { $m.Value } }
+}
+
+function Select-SameStart {
+    #     文の中の名前と、始めの部分が同じ名前の行（一覧の名前が途中で切れているときなど）。戻り値: 行の並び
+    param($Definitions, [string[]] $Texts)
+    $words = @(Get-NameWords $Texts | Where-Object { $_.Length -ge 8 } | Select-Object -Unique)
+    if ($words.Count -eq 0) { return }
+    foreach ($d in $Definitions) {
+        $name = Get-NameKey $d.Main
+        if ($name.Length -lt 8) { continue }
+        foreach ($w in $words) { if ($w.StartsWith($name, [System.StringComparison]::Ordinal) -or $name.StartsWith($w, [System.StringComparison]::Ordinal)) { $d; break } }
+    }
+}
 
 function Select-Definition {
     #     使っている所が、重複した行のどれのことかを、同じ行（セル以外は、その文）に書いてある内容から決める。決められなければ $null
     param($Definitions, [string[]] $Texts)
     $plain = { param([string] $t) (ConvertTo-Label $t).Replace('↵', '').ToUpperInvariant() }
     $all = @($Texts | ForEach-Object { & $plain $_ })
+    $words = $null
     $found = @(foreach ($d in $Definitions) {
             $m = $plainOf[[string]$d.Main]
             if ($null -eq $m) { $m = & $plain $d.Main; $plainOf[[string]$d.Main] = $m }
             if (-not $m) { continue }
             # 短い内容（「受注」など）は、ほかの文の一部として出てくるので、セル全体が同じときだけ
             $hit = $all -ccontains $m
-            if (-not $hit -and $m.Length -ge 4) { foreach ($t in $all) { if ($t.Contains($m)) { $hit = $true; break } } }
+            # OrderSearch は、OrderSearchDto の中にあっても、別の名前
+            $name = Get-NameKey $d.Main
+            if (-not $hit -and $name) { if ($null -eq $words) { $words = @(Get-NameWords $Texts) }; $hit = $words -ccontains $name }
+            elseif (-not $hit -and $m.Length -ge 4) { foreach ($t in $all) { if ($t.Contains($m)) { $hit = $true; break } } }
             if ($hit) { [pscustomobject]@{ Definition = $d; Text = $m } }
         })
     # 「受注一覧」と「受注一覧印刷」のように、一方がもう一方を含むなら、長いほう
@@ -306,17 +340,18 @@ function Select-Definition {
 }
 
 function Get-WordPairs {
-    #     漢字・カタカナの続きの 2 文字ずつ（言葉が似ているかを見る）
+    #     漢字・カタカナの続きの 2 文字ずつと、英字の 1 語ずつ（OrderSearchDto は Order・Search・Dto）。言葉が似ているかを見る
     param([string] $Text)
     $result = @{}
-    foreach ($m in [regex]::Matches((ConvertTo-Label $Text), '[\p{IsCJKUnifiedIdeographs}々]{2,}|[\p{IsKatakana}]{2,}|[A-Za-z]{3,}')) {
+    foreach ($m in [regex]::Matches((ConvertTo-Label $Text), '[\p{IsCJKUnifiedIdeographs}々]{2,}|[\p{IsKatakana}]{2,}|[A-Z]?[a-z]{2,}|[A-Z]{3,}(?![a-z])')) {
+        if ($m.Value -match '^[A-Za-z]') { if ($m.Length -ge 3) { $result[$m.Value.ToUpperInvariant()] = $m.Value }; continue }
         for ($i = 0; $i -lt $m.Length - 1; $i++) { $result[$m.Value.Substring($i, 2)] = $m.Value }
     }
     return $result
 }
 
 function Get-Segment {
-    #     文の中の、ID のある所のまわり（読点・改行などで区切った 1 つ分）。Others を渡すと、ほかの ID の所でも区切る
+    #     文の中の、ID のある所のまわり（読点・改行などで区切った 1 つ分。ID は除く）。Others を渡すと、ほかの ID の所でも区切る
     param([string] $Text, $Match, $Others = @())
     $marks = [char[]]'、。,，;；/／↵'
     $from = 0
@@ -328,7 +363,7 @@ function Get-Segment {
         if ($end -le $Match.Index) { $from = [math]::Max($from, $end) }
         if ($o.Index -ge $Match.Index + $Match.Length) { $to = [math]::Min($to, $o.Index) }
     }
-    return $Text.Substring($from, $to - $from).Trim()
+    return ($Text.Substring($from, $Match.Index - $from) + ' ' + $Text.Substring($Match.Index + $Match.Length, $to - $Match.Index - $Match.Length)).Trim()
 }
 
 function Get-Around {
@@ -348,10 +383,13 @@ function Get-Hint {
     param($Definitions, [string] $Segment)
     $words = Get-WordPairs $Segment
     $best = $null; $bestScore = 0; $second = 0; $word = ''
-    foreach ($d in $Definitions) {
-        $pairs = Get-WordPairs $d.Main
-        $same = @($words.Keys | Where-Object { $pairs.ContainsKey($_) })
-        if ($same.Count -gt $bestScore) { $second = $bestScore; $bestScore = $same.Count; $best = $d; $word = @($same | ForEach-Object { $words[$_] } | Sort-Object Length -Descending)[0] }
+    # 理由には、ほかの行に無い言葉を書く
+    $times = @{}
+    $all = @(foreach ($d in $Definitions) { $pairs = Get-WordPairs $d.Main; foreach ($p in $pairs.Keys) { $times[$p] = 1 + $times[$p] }; [pscustomobject]@{ Definition = $d; Pairs = $pairs } })
+    foreach ($x in $all) {
+        $d = $x.Definition
+        $same = @($words.Keys | Where-Object { $x.Pairs.ContainsKey($_) } | Sort-Object @{ e = { $times[$_] } }, @{ e = { -$words[$_].Length } })
+        if ($same.Count -gt $bestScore) { $second = $bestScore; $bestScore = $same.Count; $best = $d; $word = $words[$same[0]] }
         elseif ($same.Count -gt $second) { $second = $same.Count }
     }
     if (-not $best -or $bestScore -eq $second) { return $null }
@@ -412,12 +450,25 @@ function Set-StrayHint {
     $bases = @()
     if ($base -ne $Stray.Key) { $bases = @($Targets.Items | Where-Object { $_.Key -eq $base }) }
     if ($bases.Count -eq 1) { $Stray.Hint = $bases[0]; $Stray.Candidates = $bases; $Stray.Why = '後ろの x を除いた {0} は、一覧にあります' -f $base; return }
-    $filter = { param($t) $t.Head -and $Stray.Key.StartsWith($t.Head, [System.StringComparison]::Ordinal) }
+    # 同じ種類の ID（番号の前が同じ。DTO-xx-xx の x は、どの番号でもよい）の行だけから
+    $filter = {
+        param($t)
+        if (-not $t.Head -or $Stray.Key.Length -lt $t.Head.Length) { return $false }
+        for ($i = 0; $i -lt $t.Head.Length; $i++) { if ($Stray.Key[$i] -cne $t.Head[$i] -and -not ($Stray.Key[$i] -ceq [char]'X' -and [char]::IsDigit($t.Head[$i]))) { return $false } }
+        return $true
+    }
     if ($bases.Count -gt 1) { $filter = { param($t) $t.Key -eq $base } }
+    $starts = @(Select-SameStart $free @(@($text) + @($RowTexts | Where-Object { $_ })) | Where-Object { & $filter $_ })
+    if ($starts.Count -ge 1 -and $starts.Count -le 3) {
+        $Stray.Candidates = $starts
+        if ($starts.Count -eq 1) { $Stray.Hint = $starts[0]; $Stray.Why = '名前の始めが「{0}」と同じなので、{1} かもしれません' -f (Get-ShortText $starts[0].Main 40), $starts[0].Id }
+        else { $Stray.Why = '名前の始めが同じなので、{0} のどれかかもしれません。▼ から選べます' -f (& $show $starts) }
+        return
+    }
     $near = '近くに'
     $similar = @(Get-SimilarTarget $Targets $Stray.Near $filter)
     # 同じ行の離れた所の言葉は、一覧の全部から探すと外れやすいので、後ろの x を除いた ID の行から選ぶときだけ
-    if ($similar.Count -eq 0 -and $RowTexts -and $bases.Count -gt 0) { $near = '同じ行に'; $similar = @(Get-SimilarTarget $Targets ($RowTexts -join ' ') $filter) }
+    if ($similar.Count -eq 0 -and $RowTexts -and $bases.Count -gt 0) { $near = '同じ行に'; $similar = @(Get-SimilarTarget $Targets $rxShape.Replace(($RowTexts -join ' '), ' ') $filter) }
     if ($similar.Count -gt 0) {
         $top = @($similar | Where-Object { $_.Score -eq $similar[0].Score })
         if ($top.Count -eq 1) {
@@ -587,7 +638,9 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
         if (-not $part -or -not ($part.Head + $part.Tail)) { continue }
         $digit = '[\dxｘ]'
         if ($part.Width -eq 1) { $digit = '\d' }
-        $shapes[(Get-IdPattern ('{0}{1}{{{2}}}{3}[xｘ]*' -f (Get-IdBody $part.Head), $digit, $part.Width, (Get-IdBody $part.Tail)) (Test-WholeId $r.Id))] = $true
+        # 番号がいくつもある ID（DTO-01-01 など）は、前の番号も x にしたもの（DTO-xx-xx）を見る
+        $head = @([regex]::Matches($part.Head, '\d{2,}|\d|\D+') | ForEach-Object { if ($_.Value -match '^\d{2,}$') { '(?:{0}|[xｘ]{{{1}}})' -f (Get-IdBody $_.Value), $_.Length } else { Get-IdBody $_.Value } }) -join ''
+        $shapes[(Get-IdPattern ('{0}{1}{{{2}}}{3}[xｘ]*' -f $head, $digit, $part.Width, (Get-IdBody $part.Tail)) (Test-WholeId $r.Id))] = $true
     }
     $usages = New-Object System.Collections.Generic.List[object]
     $strays = New-Object System.Collections.Generic.List[object]
@@ -740,9 +793,17 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
         if (-not $u.Choice -and $u.Count -eq 1 -and $inRow -and -not $listRow.ContainsKey($k)) { $u.Choice = Select-Definition $list $rowTexts[$k]; $where = '同じ行' }
         if ($inRow) { & $showRow $u }
         if ($u.Choice) { $u.Why = '{0}に「{1}」がある' -f $where, (Get-ShortText $u.Choice.Main 30); continue }
+        if ($u.Count -eq 1 -and $inRow -and -not $listRow.ContainsKey($k)) { $texts += $rowTexts[$k].ToArray() }
+        $starts = @(Select-SameStart $list $texts)
+        if ($starts.Count -eq 1) {
+            $u.Hint = $starts[0]
+            $u.Why = '名前の始めが「{0}」と同じなので、{1} かもしれません' -f (Get-ShortText $starts[0].Main 40), $(if ($starts[0].NewId) { $starts[0].NewId } else { $starts[0].Id })
+            continue
+        }
+        if ($starts.Count -gt 1) { $u.Why = '名前の始めが同じ行がいくつもあるので、決められません。一覧の名前が途中で切れていないかも確かめてください'; continue }
         $hint = Get-Hint $list $u.Segment
         $near = ''
-        if (-not $hint -and $u.Count -eq 1 -and $inRow -and -not $listRow.ContainsKey($k)) { $hint = Get-Hint $list ($rowTexts[$k] -join ' '); $near = '同じ行に' }
+        if (-not $hint -and $u.Count -eq 1 -and $inRow -and -not $listRow.ContainsKey($k)) { $hint = Get-Hint $list $rxShape.Replace(($rowTexts[$k] -join ' '), ' '); $near = '同じ行に' }
         if ($hint) { $u.Hint = $hint.Definition; $u.Why = '{0}「{1}」とあるので、{2} かもしれません' -f $near, $hint.Word, $(if ($hint.Definition.NewId) { $hint.Definition.NewId } else { $hint.Definition.Id }) }
     }
     # 選んでほしい所のある文を上に出す（1 つの文の中の所は、続けて並べる）
