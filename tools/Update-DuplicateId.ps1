@@ -309,7 +309,8 @@ function Select-SameStart {
     $words = @(Get-NameWords $Texts | Where-Object { $_.Length -ge 8 } | Select-Object -Unique)
     if ($words.Count -eq 0) { return }
     foreach ($d in $Definitions) {
-        $name = Get-NameKey $d.Main
+        $name = $nameOf[$d.Main]
+        if ($null -eq $name) { $name = Get-NameKey $d.Main }
         if ($name.Length -lt 8) { continue }
         foreach ($w in $words) { if ($w.StartsWith($name, [System.StringComparison]::Ordinal) -or $name.StartsWith($w, [System.StringComparison]::Ordinal)) { $d; break } }
     }
@@ -328,7 +329,9 @@ function Select-Definition {
             # 短い内容（「受注」など）は、ほかの文の一部として出てくるので、セル全体が同じときだけ
             $hit = $all -ccontains $m
             # OrderSearch は、OrderSearchDto の中にあっても、別の名前
-            $name = Get-NameKey $d.Main
+            # （行の数だけくり返すので、調べたものは関数を呼ばずに使う）
+            $name = $nameOf[$d.Main]
+            if ($null -eq $name) { $name = Get-NameKey $d.Main }
             if (-not $hit -and $name) { if ($null -eq $words) { $words = @(Get-NameWords $Texts) }; $hit = $words -ccontains $name }
             elseif (-not $hit -and $m.Length -ge 4) { foreach ($t in $all) { if ($t.Contains($m)) { $hit = $true; break } } }
             if ($hit) { [pscustomobject]@{ Definition = $d; Text = $m } }
@@ -341,8 +344,9 @@ function Select-Definition {
 
 function Get-WordPairs {
     #     漢字・カタカナの続きの 2 文字ずつと、英字の 1 語ずつ（OrderSearchDto は Order・Search・Dto）。言葉が似ているかを見る
+    #     文に出てくる順に並べる（同じくらい似ている言葉があるとき、どの PC でも、先に出てくる言葉を理由に書く）
     param([string] $Text)
-    $result = @{}
+    $result = [ordered]@{}
     foreach ($m in [regex]::Matches((ConvertTo-Label $Text), '[\p{IsCJKUnifiedIdeographs}々]{2,}|[\p{IsKatakana}]{2,}|[A-Z]?[a-z]{2,}|[A-Z]{3,}(?![a-z])')) {
         if ($m.Value -match '^[A-Za-z]') { if ($m.Length -ge 3) { $result[$m.Value.ToUpperInvariant()] = $m.Value }; continue }
         for ($i = 0; $i -lt $m.Length - 1; $i++) { $result[$m.Value.Substring($i, 2)] = $m.Value }
@@ -384,11 +388,12 @@ function Get-Hint {
     $words = Get-WordPairs $Segment
     $best = $null; $bestScore = 0; $second = 0; $word = ''
     # 理由には、ほかの行に無い言葉を書く
-    $times = @{}
+    $times = @{}; $order = @{}
+    foreach ($k in $words.Keys) { $order[$k] = $order.Count }
     $all = @(foreach ($d in $Definitions) { $pairs = Get-WordPairs $d.Main; foreach ($p in $pairs.Keys) { $times[$p] = 1 + $times[$p] }; [pscustomobject]@{ Definition = $d; Pairs = $pairs } })
     foreach ($x in $all) {
         $d = $x.Definition
-        $same = @($words.Keys | Where-Object { $x.Pairs.ContainsKey($_) } | Sort-Object @{ e = { $times[$_] } }, @{ e = { -$words[$_].Length } })
+        $same = @($words.Keys | Where-Object { $x.Pairs.Contains($_) } | Sort-Object @{ e = { $times[$_] } }, @{ e = { -$words[$_].Length } }, @{ e = { $order[$_] } })
         if ($same.Count -gt $bestScore) { $second = $bestScore; $bestScore = $same.Count; $best = $d; $word = $words[$same[0]] }
         elseif ($same.Count -gt $second) { $second = $same.Count }
     }
@@ -591,7 +596,9 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
         })
     $scoped = @($tables | ForEach-Object { $_.Column.Name } | Where-Object { Test-SheetScope $_ } | Select-Object -Unique)
     if ($scoped.Count -gt 0) { Write-Host ('{0} は、画面（シート）ごとに重複を調べました。ほかの画面の同じ ID は、重複とみなしません' -f ($scoped -join '・')) }
-    if ($groups.Count -eq 0) { Write-Host '重複した ID はありません。一覧に無い ID を使っていないかは、「設計書の整合性チェック」（PowerShell では Test-DesignConsistency.ps1）で確かめられます'; return }
+    # 一覧に無い ID を調べる列。重複が無ければ、画面ごとに付ける ID を除く全部の列（番号の無い ID と、数だけの ID は、形で見分けられない）
+    $headers = @($groups | Select-Object -First 1 | ForEach-Object { $_.Group[0].Header })
+    if ($groups.Count -eq 0) { $headers = @($rows | Where-Object { -not $_.Scope } | ForEach-Object { $_.Header } | Select-Object -Unique) }
     # いくつもの種類の ID を一度に振り直すと、選ぶ量が多く、間違えやすい
     $kinds = @($groups | Group-InOrder { $_.Group[0].Header })
     if ($kinds.Count -gt 1) { throw ('重複のある ID の列がいくつもあります（{0}）。-Header（画面では「ID の列の見出し」）に、振り直す列の見出しを 1 つ入れてください。' -f (@($kinds | ForEach-Object { '{0}: {1} 種類' -f $_.Name, $_.Count }) -join '、')) }
@@ -601,7 +608,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
     $known = @{}
     foreach ($r in $rows) { $known[$r.Key] = $true }
     # 画面ごとに付ける ID の番号は、その画面で使っているものの次から付ける（ほかの画面の番号は、同じでもよい）
-    if ($duplicates[0].Scope) {
+    $isScoped = $duplicates.Count -gt 0 -and [bool]$duplicates[0].Scope
+    if ($isScoped) {
         $scopes = @{}
         foreach ($d in $duplicates) { $scopes[$d.Scope] = $true }
         $rows = @($rows | Where-Object { $scopes.ContainsKey($_.Scope) })
@@ -632,26 +640,33 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
     }
     # 一覧に無い ID を見つけるための、同じ列の ID の形。番号の代わりに x を書いたもの（E0xx）と、後ろに xx を付けたもの（E001xx）も見つける
     $shapes = [ordered]@{}
+    $shapeOf = [ordered]@{}   # ID の列の見出し → 形
     foreach ($r in $rows) {
-        if ($r.Header -ne $duplicates[0].Header) { continue }
+        if ($headers -notcontains $r.Header) { continue }
         $part = Split-IdNumber $r.Id
         if (-not $part -or -not ($part.Head + $part.Tail)) { continue }
         $digit = '[\dxｘ]'
         if ($part.Width -eq 1) { $digit = '\d' }
         # 番号がいくつもある ID（DTO-01-01 など）は、前の番号も x にしたもの（DTO-xx-xx）を見る
         $head = @([regex]::Matches($part.Head, '\d{2,}|\d|\D+') | ForEach-Object { if ($_.Value -match '^\d{2,}$') { '(?:{0}|[xｘ]{{{1}}})' -f (Get-IdBody $_.Value), $_.Length } else { Get-IdBody $_.Value } }) -join ''
-        $shapes[(Get-IdPattern ('{0}{1}{{{2}}}{3}[xｘ]*' -f $head, $digit, $part.Width, (Get-IdBody $part.Tail)) (Test-WholeId $r.Id))] = $true
+        $shape = Get-IdPattern ('{0}{1}{{{2}}}{3}[xｘ]*' -f $head, $digit, $part.Width, (Get-IdBody $part.Tail)) (Test-WholeId $r.Id)
+        $shapes[$shape] = $true
+        if (-not $shapeOf.Contains($r.Header)) { $shapeOf[$r.Header] = [ordered]@{} }
+        $shapeOf[$r.Header][$shape] = $true
     }
+    if ($groups.Count -eq 0 -and $shapes.Count -eq 0) { Write-Host '重複した ID はありません'; return }
     $usages = New-Object System.Collections.Generic.List[object]
     $strays = New-Object System.Collections.Generic.List[object]
     $listed = @{}
     foreach ($r in $rows) { $listed[$r.Key] = $true }
     $onlyDocs = New-Object System.Collections.Generic.List[object]
-    if ($bodies.Count -gt 0) {
-        $rx = [regex]::new(($bodies.Keys -join '|'), [System.Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
+    if ($bodies.Count + $shapes.Count -gt 0) {
+        $body = '(?!)'
+        if ($bodies.Count -gt 0) { $body = $bodies.Keys -join '|' }
+        $rx = [regex]::new($body, [System.Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
         # 画面ごとに付ける ID は、ほかの設計書の同じ文字が別の画面のもののことが多いので、同じファイルの中だけを探す
         $paths = $files.Paths
-        if ($duplicates[0].Scope) {
+        if ($isScoped) {
             $paths = @($duplicates | ForEach-Object { $_.Path } | Select-Object -Unique)
             Write-Host ('{0} を使っている所は、重複のあるファイルの中だけを探しました: {1}' -f $duplicates[0].Header, (Join-FileName @($paths | ForEach-Object { $files.RelativeOf[$_] })))
         }
@@ -695,7 +710,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
         }
     }
     if ($numeric.Count -gt 0) { Write-Warning ('数だけの ID（{0}）は、ほかの数と見分けられないので、使っている所を探していません。使っている所は Excel や Word で直してください' -f (@($numeric | Select-Object -First 5) -join '・')) }
-    if (-not $DesignPath -and -not $duplicates[0].Scope -and @($Path | Where-Object { Test-Path -LiteralPath $_ -PathType Container }).Count -eq 0) { Write-Warning '設計書を指定していないので、ID を使っている所は、一覧のファイルの中だけを探しました。設計書も直すときは、-DesignPath（画面では「この ID を使っている設計書」）に入れてください' }
+    $onlyList = -not $DesignPath -and -not $isScoped -and @($Path | Where-Object { Test-Path -LiteralPath $_ -PathType Container }).Count -eq 0
+    if ($onlyList -and $groups.Count -gt 0) { Write-Warning '設計書を指定していないので、ID を使っている所は、一覧のファイルの中だけを探しました。設計書も直すときは、-DesignPath（画面では「この ID を使っている設計書」）に入れてください' }
     $nameHits = @($files.Files | Where-Object { $n = [System.IO.Path]::GetFileNameWithoutExtension($_.Name); $bodies.Count -gt 0 -and @($rx.Matches($n) | Where-Object { $keys.ContainsKey((ConvertTo-IdKey $_.Value)) }).Count -gt 0 } | ForEach-Object { $_.Relative })
     if ($nameHits.Count -gt 0) { Write-Warning ('ファイルの名前にも、重複した ID があります（{0} 件）: {1}。名前は変えないので、要るなら手で変えてください' -f $nameHits.Count, (Join-FileName $nameHits)) }
 
@@ -705,7 +721,9 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
     $rowOf = { param($h) '{0}|{1}|{2}' -f $h.Path, $h.Sheet, ($h.Cell -replace '^[A-Z]+|:.*$', '') }
     $need = @{}
     foreach ($u in $usages.ToArray() + $strays.ToArray()) { if ($u.Hit.Cell) { $need[(& $rowOf $u.Hit)] = $true } }
-    foreach ($h in @(& $searchScript -Pattern '\S' -Path $cellPaths -Target Value, Formula 3>$null 6>$null)) {
+    $cells = @()
+    if ($cellPaths.Count -gt 0) { $cells = @(& $searchScript -Pattern '\S' -Path $cellPaths -Target Value, Formula 3>$null 6>$null) }
+    foreach ($h in $cells) {
         if ($h.Kind -eq '数式') { $formulas[('{0}|{1}|{2}' -f $h.Path, $h.Sheet, $h.Cell)] = $true; continue }
         $k = & $rowOf $h
         if (-not $need.ContainsKey($k)) { continue }
@@ -716,10 +734,18 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
     $isShown = { param($h) $h.Kind -eq '値' -and $formulas[('{0}|{1}|{2}' -f $h.Path, $h.Sheet, $h.Cell)] }
     $usages = @($usages | Where-Object { -not (& $isShown $_.Hit) })
     $strays = @($strays | Where-Object { -not (& $isShown $_.Hit) } | Sort-Object Key, No, Nth)
+    if ($groups.Count -eq 0) {
+        $text = '重複した ID はありません'
+        if ($strays.Count -eq 0) { $text += '。一覧と同じ形の、一覧に無い ID を使っている所もありません' }
+        if ($onlyList) { $text += '。設計書を指定していないので、一覧に無い ID は、一覧のファイルの中だけを探しました。設計書も調べるときは、-DesignPath（画面では「この ID を使っている設計書」）に入れてください' }
+        Write-Host $text
+        if ($strays.Count -eq 0) { return }
+    }
 
     # ---- 新しい番号の案（最初の行はそのまま。2 つ目からに付ける）
     $strikes = @{}; $hidden = @{}
     foreach ($p in @($duplicates | ForEach-Object { $_.Path } | Select-Object -Unique)) { $strikes[$p] = Get-StrikeCells $p; $hidden[$p] = Get-HiddenSheets $p }
+    if ($strays.Count -gt 0) { foreach ($p in @($rows | Where-Object { $headers -contains $_.Header } | ForEach-Object { $_.Path } | Select-Object -Unique)) { if (-not $strikes.ContainsKey($p)) { $strikes[$p] = Get-StrikeCells $p } } }
     $isFirst = @{}; $firstOf = @{}
     foreach ($g in $groups) { $isFirst[$g.Group[0].Place] = $true; foreach ($d in $g.Group) { $firstOf[$d.Place] = $g.Group } }
     $before = $null
@@ -748,10 +774,20 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
             $d.Label = $label
         }
     }
-    $targets = $null
+    $targets = @{}   # ID の列の見出し → 手がかりに出す行
     if ($strays.Count -gt 0) {
         foreach ($r in $rows) { if (-not $isDuplicate[$r.Place]) { $r.Label = '{0}: {1}' -f $r.Id, (Get-ShortText $(if ($r.Main) { $r.Main } else { '{0}（{1}）' -f $r.Location, $r.File }) 60) } }
-        $targets = New-StrayTarget @($rows | Where-Object { $_.Header -eq $duplicates[0].Header -and -not ($strikes[$_.Path] -and $strikes[$_.Path][$_.Sheet] -and $strikes[$_.Path][$_.Sheet].ContainsKey($_.Cell)) })
+        foreach ($x in $headers) {
+            $targets[$x] = New-StrayTarget @($rows | Where-Object { $_.Header -eq $x -and -not ($strikes[$_.Path] -and $strikes[$_.Path][$_.Sheet] -and $strikes[$_.Path][$_.Sheet].ContainsKey($_.Cell)) })
+        }
+        # いくつもの種類の ID を調べたときは、同じ形の ID の列の行だけを手がかりにする
+        $kindOf = @{}
+        foreach ($u in $strays) {
+            if ($kindOf.ContainsKey($u.Key)) { continue }
+            $kindOf[$u.Key] = $headers[0]
+            if ($headers.Count -eq 1) { continue }
+            foreach ($x in $shapeOf.Keys) { if ([regex]::IsMatch($u.Key, ($shapeOf[$x].Keys -join '|'), $rxShape.Options)) { $kindOf[$u.Key] = $x; break } }
+        }
     }
 
     # ---- 使っている所が、どの行のことか（一覧の、重複した行に書いてあるものは、その行の内容では決めない）
@@ -777,7 +813,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
             }
         }
         $u.Why = '書き間違いなら、黄色の欄に正しい ID を書くと直せます。登録漏れなら、一覧に行を足してください'
-        Set-StrayHint $u $targets $around $rowIds
+        Set-StrayHint $u $targets[$kindOf[$u.Key]] $around $rowIds
     }
     foreach ($u in $usages) {
         $list = $keys[$u.Key]
@@ -813,12 +849,13 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
     foreach ($u in $usages) { if (-not $u.Choice) { $open[$u.No] = $true } }
     $usages = @($usages | Sort-Object @{ e = { -not $open.ContainsKey($_.No) } }, No, Index)
 
-    Write-Host ('重複した ID: {0} 種類・{1} 行（新しい番号を付ける行 {2}）' -f $groups.Count, $duplicates.Count, @($duplicates | Where-Object { $_.NewId }).Count)
-    Write-Host ('使っている所: {0} か所（どの ID のことか、自動で選んだ所 {1}・選んでほしい所 {2}{3}）' -f $usages.Count, ($usages.Count - $left), $left, $(if ($hints -gt 0) { '。そのうち {0} か所には手がかりがあります' -f $hints }))
-
+    if ($groups.Count -gt 0) {
+        Write-Host ('重複した ID: {0} 種類・{1} 行（新しい番号を付ける行 {2}）' -f $groups.Count, $duplicates.Count, @($duplicates | Where-Object { $_.NewId }).Count)
+        Write-Host ('使っている所: {0} か所（どの ID のことか、自動で選んだ所 {1}・選んでほしい所 {2}{3}）' -f $usages.Count, ($usages.Count - $left), $left, $(if ($hints -gt 0) { '。そのうち {0} か所には手がかりがあります' -f $hints }))
+    }
     if ($strays.Count -gt 0) {
         $where = ''
-        if ($OutXlsx) { $where = '。「{0}」のシートの下のほうに、全部の場所を出しています' -f $UseSheet }
+        if ($OutXlsx) { $where = '。「{0}」のシート{1}に、全部の場所を出しています' -f $UseSheet, $(if ($groups.Count -gt 0) { 'の下のほう' }) }
         $guessed = @($strays | Where-Object { $_.Candidates.Count -gt 0 }).Count
         if ($guessed -gt 0) { $where += '。そのうち {0} か所には、どの ID のことかの手がかりがあります' -f $guessed }
         Write-Warning ('一覧に無い ID を使っている所があります（{0} 種類・{1} か所）: {2}。書き間違いか、一覧への登録漏れかを確かめてください{3}' -f @($strays | Group-InOrder { $_.Key }).Count, $strays.Count,
@@ -888,17 +925,20 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
     $directory = [System.IO.Path]::GetDirectoryName($OutXlsx)
     if ($directory) { New-Item -ItemType Directory -Force -Path $directory -WhatIf:$false -Confirm:$false | Out-Null }
     try {
-        Export-Workbook -FilePath $OutXlsx -Sheets @(
+        $sheets = @(
             @{ Name = $NewSheet; Rows = $newRows; Columns = @(@{ Header = 'いまの ID'; Width = 14 }, @{ Header = '新しい ID（空欄なら変えない）'; Width = 18; Input = $true }, @{ Header = '内容'; Width = 45 }, @{ Header = 'ファイル'; Width = 30 },
                     @{ Header = '場所'; Width = 22 }, @{ Header = '備考'; Width = 45 }, @{ Header = 'ID の列'; Width = 14 }, @{ Header = '選ぶときの名前'; Width = 45 }, @{ Header = 'フルパス'; Width = 50 }) },
             @{ Name = $UseSheet; Rows = $useRows; Columns = @(@{ Header = 'いまの ID'; Width = 14 }, @{ Header = 'どの ID のことか（▼ から選ぶ。空欄なら変えない）'; Width = 42; Input = $true }, @{ Header = 'この ID の前後'; Width = 50 }, @{ Header = '手がかり（かもしれないもの）'; Width = 30 }, @{ Header = '理由'; Width = 34 }, @{ Header = 'ファイル'; Width = 30 },
                     @{ Header = '場所'; Width = 22 }, @{ Header = '文'; Width = 50 }, @{ Header = '種類'; Width = 10 }, @{ Header = '名前'; Width = 14 }, @{ Header = '整理番号'; Width = 9 }, @{ Header = '何番目'; Width = 8 }, @{ Header = 'フルパス'; Width = 50 }) + $more },
             @{ Name = $UsedSheet; Rows = $usedRows; Columns = @(@{ Header = 'ID'; Width = 14 }, @{ Header = '内容'; Width = 60 }, @{ Header = 'ファイル'; Width = 34 }, @{ Header = '場所'; Width = 22 }) })
+        if ($groups.Count -eq 0) { $sheets = @($sheets | Where-Object { $_.Name -ne $NewSheet }) }
+        Export-Workbook -FilePath $OutXlsx -Sheets $sheets
     }
     catch { throw "保存できませんでした。同名のファイルを Excel で開いていませんか: $OutXlsx（$($_.Exception.Message)）" }
     Write-Host "結果を保存しました: $OutXlsx"
     $todo = '「{0}」のシートの新しい ID を確かめて保存し' -f $NewSheet
     if ($left -gt 0) { $todo = '「{0}」のシートの空欄を ▼ から選んで保存し' -f $UseSheet }
+    if ($groups.Count -eq 0) { $todo = '「{0}」のシートの黄色の欄で、直したい所だけ、▼ から選ぶか正しい ID を書いて保存し' -f $UseSheet }
     Write-Host ('次にすること: この Excel の{0}、閉じてから「選んだとおりに ID を振り直す」（PowerShell では -Plan）を実行してください' -f $todo)
     return
 }
@@ -933,7 +973,9 @@ $readSheet = {
         if ($o[$Headers[0]].Trim()) { $o }
     }
 }
-$definitions = @(& $readSheet $NewSheet @('いまの ID', '新しい ID', '内容', 'ファイル', '場所', '選ぶときの名前', 'フルパス'))
+# 重複が無く、一覧に無い ID だけを出したときは、「新しい番号」のシートが無い
+$definitions = @()
+if ($sheets.ContainsKey($NewSheet) -or -not $sheets.ContainsKey($UseSheet) -or -not $sheets.ContainsKey($UsedSheet)) { $definitions = @(& $readSheet $NewSheet @('いまの ID', '新しい ID', '内容', 'ファイル', '場所', '選ぶときの名前', 'フルパス')) }
 $places = @()
 if ($sheets.ContainsKey($UseSheet) -and $sheets[$UseSheet].Count -gt 1) { $places = @(& $readSheet $UseSheet @('いまの ID', 'どの ID のことか', '手がかり', '文', 'ファイル', '場所', '種類', '名前', '整理番号', '何番目', 'フルパス')) }
 $taken = @{}; $onList = @{}
@@ -963,7 +1005,6 @@ foreach ($d in $definitions) {
     else { $new[$k] = $d }
 }
 if ($errors.Count -gt 0) { throw ("「{0}」のシートを直して保存してから、もう一度実行してください（まだ何も書き換えていません）。`n  {1}" -f $NewSheet, ($errors -join "`n  ")) }
-if ($new.Count -eq 0) { throw "「$NewSheet」のシートの「新しい ID」が、どの行も空欄か、いまの ID のままです。変えたい行に新しい ID を書いて保存してください: $Plan" }
 foreach ($u in $places) {
     $u['Choice'] = $null
     $label = $u['どの ID のことか'].Trim()
@@ -985,6 +1026,10 @@ foreach ($u in $places) {
     if (-not $u['Choice']) { $errors.Add(('{0} 行目: 「{1}」は、{2} の選ぶ名前にありません' -f $u.Row, $label, $u['いまの ID'])) }
 }
 if ($errors.Count -gt 0) { throw ("「{0}」のシートで、▼ から選び直して保存してから、もう一度実行してください（まだ何も書き換えていません）。`n  {1}" -f $UseSheet, ((@($errors | Select-Object -First 20)) -join "`n  ")) }
+if ($new.Count -eq 0 -and @($places | Where-Object { $_['Choice'] -and $_['Choice']['New'] }).Count -eq 0) {
+    if ($definitions.Count -gt 0) { throw "「$NewSheet」のシートの「新しい ID」が、どの行も空欄か、いまの ID のままです。変えたい行に新しい ID を書いて保存してください: $Plan" }
+    throw "「$UseSheet」のシートの黄色の欄が、どの行も空欄か、「$NotListed」のままです。直したい所に、▼ から選ぶか正しい ID を書いて保存してください: $Plan"
+}
 
 # ---- 検索の結果の形（「置換後」に、変えた後の文を書いたもの）にして、Replace-Excel.ps1 で書き換える
 $listRows = New-Object System.Collections.Generic.List[object]
@@ -1049,7 +1094,8 @@ if ($done.Count -gt 0) {
     $inList = @($done | Where-Object { $isList[('{0}|{1}' -f $_.Path, $_.Location)] }).Count
     $verb = '振り直しました'
     if ($done[0].Result -eq '置換予定') { $verb = '振り直す予定です（まだ書き換えていません）' }
-    Write-Host ('ID を{0}: 一覧 {1} 行・使っている所 {2} か所' -f $verb, $inList, ($done.Count - $inList))
+    if ($definitions.Count -eq 0) { $verb = $verb.Replace('振り直', '直') }
+    Write-Host ('ID を{0}: {1}使っている所 {2} か所' -f $verb, $(if ($definitions.Count -gt 0) { '一覧 {0} 行・' -f $inList }), ($done.Count - $inList))
 }
 
 # .SYNOPSIS
@@ -1065,6 +1111,8 @@ if ($done.Count -gt 0) {
 #     最初に出てくる行の ID は変えず、2 つ目からの行に、使っていない番号（いちばん大きい番号の次）を付けます。
 #     使っている所が、重複したどの行のことかは、同じ行や文に、その行の内容（メッセージの文など）が書いてあれば自動で選びます。
 #     無ければ空欄にするので、Excel の ▼ から選んでください。近くの言葉から見当の付く所は、「手がかり」の列に出します。
+#
+#     一覧に無い ID（番号の代わりに x を書いた E0xx など）を使っている所も、どの ID のことかの手がかりと一緒に出します。重複が無いときも調べます。
 #
 #     項目ID・イベントID など、画面ごとに付ける ID は、画面（シート）ごとに重複を調べます。
 #
