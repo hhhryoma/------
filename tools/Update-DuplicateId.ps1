@@ -283,13 +283,16 @@ function Set-NewId {
     $Used[(ConvertTo-IdKey $Definition.NewId)] = $true
 }
 
+$plainOf = @{}   # 内容 → 比べる形
+
 function Select-Definition {
     #     使っている所が、重複した行のどれのことかを、同じ行（セル以外は、その文）に書いてある内容から決める。決められなければ $null
     param($Definitions, [string[]] $Texts)
     $plain = { param([string] $t) (ConvertTo-Label $t).Replace('↵', '').ToUpperInvariant() }
     $all = @($Texts | ForEach-Object { & $plain $_ })
     $found = @(foreach ($d in $Definitions) {
-            $m = & $plain $d.Main
+            $m = $plainOf[[string]$d.Main]
+            if ($null -eq $m) { $m = & $plain $d.Main; $plainOf[[string]$d.Main] = $m }
             if (-not $m) { continue }
             # 短い内容（「受注」など）は、ほかの文の一部として出てくるので、セル全体が同じときだけ
             $hit = $all -ccontains $m
@@ -313,13 +316,18 @@ function Get-WordPairs {
 }
 
 function Get-Segment {
-    #     文の中の、ID のある所のまわり（読点・改行などで区切った 1 つ分）
-    param([string] $Text, $Match)
+    #     文の中の、ID のある所のまわり（読点・改行などで区切った 1 つ分）。Others を渡すと、ほかの ID の所でも区切る
+    param([string] $Text, $Match, $Others = @())
     $marks = [char[]]'、。,，;；/／↵'
     $from = 0
     if ($Match.Index -gt 0) { $from = $Text.LastIndexOfAny($marks, $Match.Index - 1) + 1 }
     $to = $Text.IndexOfAny($marks, $Match.Index + $Match.Length)
     if ($to -lt 0) { $to = $Text.Length }
+    foreach ($o in $Others) {
+        $end = $o.Index + $o.Length
+        if ($end -le $Match.Index) { $from = [math]::Max($from, $end) }
+        if ($o.Index -ge $Match.Index + $Match.Length) { $to = [math]::Min($to, $o.Index) }
+    }
     return $Text.Substring($from, $to - $from).Trim()
 }
 
@@ -348,6 +356,85 @@ function Get-Hint {
     }
     if (-not $best -or $bestScore -eq $second) { return $null }
     return [pscustomobject]@{ Definition = $best; Word = $word }
+}
+
+function New-StrayTarget {
+    #     一覧に無い ID の手がかりを探すための、一覧の行。言葉から行を引けるようにしておく
+    param($Rows)
+    $list = New-Object System.Collections.Generic.List[object]
+    $index = @{}; $seen = @{}
+    foreach ($r in $Rows) {
+        $id = $r.Id
+        if ($r.NewId) { $id = $r.NewId }
+        $newKey = ConvertTo-IdKey $id
+        if ($seen[$newKey]) { continue }
+        $seen[$newKey] = $true
+        $head = $null
+        $part = Split-IdNumber $r.Key
+        if ($part) { $head = $part.Head }
+        $t = [pscustomobject]@{ No = $list.Count; Key = $r.Key; NewKey = $newKey; Id = $id; Head = $head; Main = $r.Main; Label = $r.Label }
+        $list.Add($t)
+        foreach ($pair in (Get-WordPairs $r.Main).Keys) { if (-not $index.ContainsKey($pair)) { $index[$pair] = New-Object System.Collections.Generic.List[object] }; $index[$pair].Add($t) }
+    }
+    return [pscustomobject]@{ Items = $list.ToArray(); Index = $index }
+}
+
+function Get-SimilarTarget {
+    #     文の言葉が多く入っている一覧の行（多い順）。どの文にも出てくる言葉は見ない
+    param($Targets, [string] $Text, [scriptblock] $Filter)
+    $words = Get-WordPairs ($Text -replace 'メッセージ|エラー|警告|表示|出力|場合|参照|画面|処理', ' ')
+    $score = @{}; $word = @{}
+    foreach ($pair in $words.Keys) {
+        foreach ($t in $Targets.Index[$pair]) {
+            $score[$t.No] = 1 + $score[$t.No]
+            if (([string]$word[$t.No]).Length -lt $words[$pair].Length) { $word[$t.No] = $words[$pair] }
+        }
+    }
+    return @($score.Keys | ForEach-Object { [pscustomobject]@{ Target = $Targets.Items[$_]; Score = $score[$_]; Word = $word[$_] } } | Where-Object { & $Filter $_.Target } | Sort-Object @{ e = { -$_.Score } }, @{ e = { $_.Target.No } })
+}
+
+function Set-StrayHint {
+    #     一覧に無い ID が、一覧のどの行のことかの手がかり（新しく付ける番号も含む）。自動では選ばず、「かもしれない」とだけ伝える
+    #       内容がそのまま書いてある行 → 後ろの x を除いた ID の行 → 近くの言葉が似ている行 の順に見る
+    param($Stray, $Targets, [string[]] $RowTexts, $RowIds)
+    $show = { param($Items) (@($Items | ForEach-Object { $_.Id }) -join '・') }
+    # 同じ行に書いてある ID は、その ID のことなので、候補にしない
+    $free = $Targets.Items
+    if (@($RowIds.Keys | Where-Object { $_ -ne $Stray.Key }).Count -gt 0) { $free = @(foreach ($t in $Targets.Items) { if (-not $RowIds.ContainsKey($t.Key) -and -not $RowIds.ContainsKey($t.NewKey)) { $t } }) }
+    $text = $Stray.Near
+    if ($Stray.Alone) { $text = $Stray.Hit.Text }
+    $hit = Select-Definition $Targets.Items @($text)
+    $where = '文の中'
+    if (-not $hit -and $RowTexts) { $hit = Select-Definition $free $RowTexts; $where = '同じ行' }
+    if ($hit) { $Stray.Hint = $hit; $Stray.Candidates = @($hit); $Stray.Why = '{0}に「{1}」があるので、{2} と思われます' -f $where, (Get-ShortText $hit.Main 30), $hit.Id; return }
+
+    $base = $Stray.Key -replace 'X+$', ''
+    $bases = @()
+    if ($base -ne $Stray.Key) { $bases = @($Targets.Items | Where-Object { $_.Key -eq $base }) }
+    if ($bases.Count -eq 1) { $Stray.Hint = $bases[0]; $Stray.Candidates = $bases; $Stray.Why = '後ろの x を除いた {0} は、一覧にあります' -f $base; return }
+    $filter = { param($t) $t.Head -and $Stray.Key.StartsWith($t.Head, [System.StringComparison]::Ordinal) }
+    if ($bases.Count -gt 1) { $filter = { param($t) $t.Key -eq $base } }
+    $near = '近くに'
+    $similar = @(Get-SimilarTarget $Targets $Stray.Near $filter)
+    # 同じ行の離れた所の言葉は、一覧の全部から探すと外れやすいので、後ろの x を除いた ID の行から選ぶときだけ
+    if ($similar.Count -eq 0 -and $RowTexts -and $bases.Count -gt 0) { $near = '同じ行に'; $similar = @(Get-SimilarTarget $Targets ($RowTexts -join ' ') $filter) }
+    if ($similar.Count -gt 0) {
+        $top = @($similar | Where-Object { $_.Score -eq $similar[0].Score })
+        if ($top.Count -eq 1) {
+            $Stray.Hint = $top[0].Target
+            $first = @($similar | Select-Object -First 3 | ForEach-Object { $_.Target })
+            $Stray.Candidates = @($first + @($bases | Where-Object { $first -notcontains $_ }))
+            $Stray.Why = '{0}「{1}」とあるので、{2} かもしれません' -f $near, $top[0].Word, $top[0].Target.Id
+            return
+        }
+        # 同じくらい似ているものが多いときは、手がかりにならない
+        if ($top.Count -le 3 -and $bases.Count -eq 0) {
+            $Stray.Candidates = @($top | ForEach-Object { $_.Target })
+            $Stray.Why = '{0}「{1}」とあるので、{2} のどれかかもしれません。▼ から選べます' -f $near, $top[0].Word, (& $show $Stray.Candidates)
+            return
+        }
+    }
+    if ($bases.Count -gt 1) { $Stray.Candidates = $bases; $Stray.Why = '後ろの x を除いた {0} は、一覧に {1} つあります（{2}）。▼ から選べます' -f $base, $bases.Count, (& $show $bases) }
 }
 
 function Get-ShortText {
@@ -532,14 +619,17 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
             }
             # 一覧に無い ID（消した ID を書いてあることの多い、改訂履歴は除く）
             $odd = [ordered]@{}
-            foreach ($m in $rxShape.Matches($text)) {
+            $ids = @($rxShape.Matches($text))
+            foreach ($m in $ids) {
                 $key = ConvertTo-IdKey $m.Value
                 if ($known.ContainsKey($key) -or $odd.Contains($key) -or $h.Sheet -match '履歴|目次') { continue }
                 $odd[$key] = $m.Value
             }
             foreach ($key in $odd.Keys) {
                 $all = @(Get-IdMatches $text $key $h.Kind)
-                for ($i = 0; $i -lt $all.Count; $i++) { $strays.Add([pscustomobject]@{ No = $no; Key = $key; Id = $odd[$key]; Hit = $h; Nth = $i + 1; Count = $all.Count; Around = (Get-Around $text $all[$i]); Why = '' }) }
+                for ($i = 0; $i -lt $all.Count; $i++) {
+                    $strays.Add([pscustomobject]@{ No = $no; Key = $key; Id = $odd[$key]; Hit = $h; Nth = $i + 1; Count = $all.Count; Around = (Get-Around $text $all[$i]); Near = (Get-Segment $text $all[$i] $ids); Alone = $ids.Count -eq 1; Hint = $null; Candidates = @(); Why = '' })
+                }
                 if ($all.Count -eq 0) { continue }
                 & $addUsed $key
                 if (-not $listed.ContainsKey($key)) { $listed[$key] = $true; $onlyDocs.Add([pscustomobject]@{ Id = $key; Main = '（一覧に無い）'; File = $h.File; Location = $h.Location }) }
@@ -605,6 +695,11 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
             $d.Label = $label
         }
     }
+    $targets = $null
+    if ($strays.Count -gt 0) {
+        foreach ($r in $rows) { if (-not $isDuplicate[$r.Place]) { $r.Label = '{0}: {1}' -f $r.Id, (Get-ShortText $(if ($r.Main) { $r.Main } else { '{0}（{1}）' -f $r.Location, $r.File }) 60) } }
+        $targets = New-StrayTarget @($rows | Where-Object { $_.Header -eq $duplicates[0].Header -and -not ($strikes[$_.Path] -and $strikes[$_.Path][$_.Sheet] -and $strikes[$_.Path][$_.Sheet].ContainsKey($_.Cell)) })
+    }
 
     # ---- 使っている所が、どの行のことか（一覧の、重複した行に書いてあるものは、その行の内容では決めない）
     $listRow = @{}
@@ -615,11 +710,21 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
         if ((ConvertTo-IdKey $u.Hit.Text) -ne $u.Key) { return }
         $u.Around = '【{0}】 同じ行: {1}' -f $u.Hit.Text.Trim(), (Get-ShortText (@($rowTexts[(& $rowOf $u.Hit)] | Where-Object { $_ -cne $u.Hit.Text }) -join ' | ') 80)
     }
+    $ownRow = @{}
+    foreach ($r in $rows) { $ownRow[('{0}|{1}|{2}' -f $r.Path, $r.Sheet, $r.Row)] = $true }
     foreach ($u in $strays) {
-        if (@('値', '数式') -contains $u.Hit.Kind -and $u.Hit.Cell -and $rowTexts.ContainsKey((& $rowOf $u.Hit))) { & $showRow $u }
+        $k = & $rowOf $u.Hit
+        $around = @(); $rowIds = @{}
+        if (@('値', '数式') -contains $u.Hit.Kind -and $u.Hit.Cell -and $rowTexts.ContainsKey($k)) {
+            & $showRow $u
+            # 一覧の行に書いてある内容は、その行の ID のこと
+            if ($u.Alone -and -not $ownRow.ContainsKey($k)) {
+                $around = $rowTexts[$k].ToArray()
+                foreach ($t in $around) { foreach ($m in $rxShape.Matches($t)) { $rowIds[(ConvertTo-IdKey $m.Value)] = $true } }
+            }
+        }
         $u.Why = '書き間違いなら、黄色の欄に正しい ID を書くと直せます。登録漏れなら、一覧に行を足してください'
-        $base = $u.Key -replace 'X+$', ''
-        if ($base -ne $u.Key -and $known.ContainsKey($base)) { $u.Why = '後ろの x を除いた {0} は、一覧にあります' -f $base }
+        Set-StrayHint $u $targets $around $rowIds
     }
     foreach ($u in $usages) {
         $list = $keys[$u.Key]
@@ -653,6 +758,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
     if ($strays.Count -gt 0) {
         $where = ''
         if ($OutXlsx) { $where = '。「{0}」のシートの下のほうに、全部の場所を出しています' -f $UseSheet }
+        $guessed = @($strays | Where-Object { $_.Candidates.Count -gt 0 }).Count
+        if ($guessed -gt 0) { $where += '。そのうち {0} か所には、どの ID のことかの手がかりがあります' -f $guessed }
         Write-Warning ('一覧に無い ID を使っている所があります（{0} 種類・{1} か所）: {2}。書き間違いか、一覧への登録漏れかを確かめてください{3}' -f @($strays | Group-InOrder { $_.Key }).Count, $strays.Count,
             (Join-FileName @($strays | Group-InOrder { $_.Key } | ForEach-Object { '{0}（{1} {2}）' -f $_.Group[0].Id, $_.Group[0].Hit.File, $_.Group[0].Hit.Location })), $where)
     }
@@ -699,9 +806,22 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
                 Link = (& $link 6 $u.Hit.Path $u.Hit.Sheet $u.Hit.Cell); Choices = @{ 1 = $ranges[$u.Key] } })
     }
     # 一覧に無い ID は、選ぶ所の邪魔にならないように、下にまとめる
+    $most = 0
     foreach ($u in $strays) {
-        $useRows.Add(@{ Values = @($u.Id, $NotListed, $u.Around, '', $u.Why, $u.Hit.File, $u.Hit.Location, $u.Hit.Text, $u.Hit.Kind, $u.Hit.Name, [double]$u.No, [double]$u.Nth, $u.Hit.Path); Link = (& $link 6 $u.Hit.Path $u.Hit.Sheet $u.Hit.Cell) })
+        $hint = ''
+        if ($u.Hint) { $hint = $u.Hint.Label }
+        $row = @{ Values = @($u.Id, $NotListed, $u.Around, $hint, $u.Why, $u.Hit.File, $u.Hit.Location, $u.Hit.Text, $u.Hit.Kind, $u.Hit.Name, [double]$u.No, [double]$u.Nth, $u.Hit.Path); Link = (& $link 6 $u.Hit.Path $u.Hit.Sheet $u.Hit.Cell) }
+        if ($u.Candidates.Count -gt 0) {
+            # 候補は右端の列に書き、▼ から選べるようにする（候補に無い ID も書ける）
+            $options = @(@($u.Candidates | ForEach-Object { $_.Label }) + $NotListed)
+            $n = $useRows.Count + 2
+            $row.Values += $options
+            $row['Suggestions'] = @{ 1 = ("'{0}'!`$N`${1}:`${2}`${1}" -f $UseSheet, $n, [char]([int][char]'M' + $options.Count)) }
+            $most = [math]::Max($most, $options.Count)
+        }
+        $useRows.Add($row)
     }
+    $more = @(for ($i = 1; $i -le $most; $i++) { @{ Header = "候補 $i"; Width = 20 } })
     $usedRows = New-Object System.Collections.Generic.List[object]
     foreach ($x in @($rows + $onlyDocs.ToArray() | Sort-Object @{ e = { [regex]::Replace((ConvertTo-IdKey $_.Id), '\d+', { param($m) $m.Value.PadLeft(12, '0') }) } })) { $usedRows.Add(@{ Values = @($x.Id, $x.Main, $x.File, $x.Location) }) }
     $directory = [System.IO.Path]::GetDirectoryName($OutXlsx)
@@ -711,7 +831,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
             @{ Name = $NewSheet; Rows = $newRows; Columns = @(@{ Header = 'いまの ID'; Width = 14 }, @{ Header = '新しい ID（空欄なら変えない）'; Width = 18; Input = $true }, @{ Header = '内容'; Width = 45 }, @{ Header = 'ファイル'; Width = 30 },
                     @{ Header = '場所'; Width = 22 }, @{ Header = '備考'; Width = 45 }, @{ Header = 'ID の列'; Width = 14 }, @{ Header = '選ぶときの名前'; Width = 45 }, @{ Header = 'フルパス'; Width = 50 }) },
             @{ Name = $UseSheet; Rows = $useRows; Columns = @(@{ Header = 'いまの ID'; Width = 14 }, @{ Header = 'どの ID のことか（▼ から選ぶ。空欄なら変えない）'; Width = 42; Input = $true }, @{ Header = 'この ID の前後'; Width = 50 }, @{ Header = '手がかり（かもしれないもの）'; Width = 30 }, @{ Header = '理由'; Width = 34 }, @{ Header = 'ファイル'; Width = 30 },
-                    @{ Header = '場所'; Width = 22 }, @{ Header = '文'; Width = 50 }, @{ Header = '種類'; Width = 10 }, @{ Header = '名前'; Width = 14 }, @{ Header = '整理番号'; Width = 9 }, @{ Header = '何番目'; Width = 8 }, @{ Header = 'フルパス'; Width = 50 }) },
+                    @{ Header = '場所'; Width = 22 }, @{ Header = '文'; Width = 50 }, @{ Header = '種類'; Width = 10 }, @{ Header = '名前'; Width = 14 }, @{ Header = '整理番号'; Width = 9 }, @{ Header = '何番目'; Width = 8 }, @{ Header = 'フルパス'; Width = 50 }) + $more },
             @{ Name = $UsedSheet; Rows = $usedRows; Columns = @(@{ Header = 'ID'; Width = 14 }, @{ Header = '内容'; Width = 60 }, @{ Header = 'ファイル'; Width = 34 }, @{ Header = '場所'; Width = 22 }) })
     }
     catch { throw "保存できませんでした。同名のファイルを Excel で開いていませんか: $OutXlsx（$($_.Exception.Message)）" }
@@ -761,6 +881,7 @@ foreach ($u in @(& $readSheet $UsedSheet @('ID', '内容', 'ファイル', '場�
 # ---- 新しい ID を確かめる（まだ何も書き換えない）
 $errors = New-Object System.Collections.Generic.List[string]
 $labels = @{}   # いまの ID → 選ぶときの名前 → 行
+$byLabel = @{}
 $new = @{}
 foreach ($d in $definitions) {
     $key = ConvertTo-IdKey $d['いまの ID']
@@ -769,6 +890,7 @@ foreach ($d in $definitions) {
     $d['New'] = $id
     if (-not $labels.ContainsKey($key)) { $labels[$key] = @{} }
     $labels[$key][$d['選ぶときの名前'].Trim()] = $d
+    $byLabel[$d['選ぶときの名前'].Trim()] = $d
     if (-not $id) { continue }
     $k = ConvertTo-IdKey $id
     if ($id -match '\s|↵') { $errors.Add(('{0} 行目: 新しい ID「{1}」に空白か改行があります' -f $d.Row, $id)) }
@@ -788,9 +910,13 @@ foreach ($u in $places) {
     if (-not $label) { continue }
     $key = ConvertTo-IdKey $u['いまの ID']
     if (-not $labels.ContainsKey($key)) {
-        # 一覧に無い ID の所。正しい ID を書いてあれば、それに変える
+        # 一覧に無い ID の所。候補を選ぶか、正しい ID を書いてあれば、それに変える
+        if ($label -eq $NotListed) { continue }
+        $chosen = $byLabel[$label]
+        if ($chosen) { $label = $chosen['New']; if (-not $label) { $label = $chosen['いまの ID'].Trim() } }
+        elseif ($label -match '^(\S+): ') { $label = $Matches[1] }
         $k = ConvertTo-IdKey $label
-        if ($label -eq $NotListed -or $k -eq $key) { continue }
+        if ($k -eq $key) { continue }
         if ($onList.ContainsKey($k) -or $new.ContainsKey($k)) { $u['Choice'] = @{ New = $label } } else { $errors.Add(('{0} 行目: 「{1}」は、ID の一覧にありません。{2} の正しい ID を書くか、「{3}」に戻してください' -f $u.Row, $label, $u['いまの ID'], $NotListed)) }
         continue
     }
@@ -819,7 +945,9 @@ foreach ($g in @($places | Sort-Object { [int]$_['整理番号'] } | Group-InOrd
     if ($text -cne $first['文']) { $written = $text }
     $listRows.Add(@{ Values = @($first['ファイル'], $first['場所'], $first['種類'], $first['文'], $written, $first['名前'], $first['フルパス']) })
 }
-$hinted = @($places | Where-Object { -not $_['Choice'] -and $_['手がかり'].Trim() }).Count
+$hinted = @($places | Where-Object { -not $_['Choice'] -and $_['手がかり'].Trim() -and $labels.ContainsKey((ConvertTo-IdKey $_['いまの ID'])) }).Count
+$guessed = @($places | Where-Object { -not $_['Choice'] -and $_['手がかり'].Trim() -and -not $labels.ContainsKey((ConvertTo-IdKey $_['いまの ID'])) }).Count
+if ($guessed -gt 0) { Write-Host ('一覧に無い ID のうち {0} か所には、手がかりがあります。いまの ID のままにするので、合っているものは ▼ から選んでください' -f $guessed) }
 if ($hinted -gt 0 -and -not $UseHint) { Write-Host ('選んでいない所のうち {0} か所には、手がかりがあります。手がかりのとおりでよければ、-UseHint（画面では「空欄の所は、手がかりのとおりにする」）を付けてください' -f $hinted) }
 if ($undecided.Count -gt 0) { Write-Warning ('どの ID のことか選んでいない所があります（{0} か所）。いまの ID のままにします: {1}。直すときは、一覧で選んで保存し、もう一度実行してください（済んだ所は、そのままです）' -f $undecided.Count, (Join-FileName @($undecided | Select-Object -Unique))) }
 foreach ($key in $labels.Keys) {

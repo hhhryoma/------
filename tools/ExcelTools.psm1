@@ -1460,7 +1460,8 @@ function Export-Workbook {
     #       Values に @{ Runs = @(@{ Text; Style }) } を渡すと、部分ごとに書式を付けた文字列にする（Style: Deleted / Inserted / なし）
     #       Values に @{ Marked = Add-HitMark の文字 } を渡すと、印の付いた部分（見つかった文字など）を赤い太字にする
     #       Columns に Choices（文字の並び）を渡すと、その列に、選んで入れられるリスト（入力規則）を付ける
-    #       Columns の Input = $true は、使う人が書き込む列。セルに色を付ける。行に Choices = @{ 列（0 始まり） = "'シート'!$H$2:$H$4" } を渡すと、その範囲から選ぶリストを付ける
+    #       Columns の Input = $true は、使う人が書き込む列。セルに色を付ける。行に Choices = @{ 列（0 始まり） = "'シート'!$H$2:$H$4" } を渡すと、その範囲から選ぶリストを付ける。
+    #       行の Suggestions は、Choices と同じ形で、範囲に無い文字も書ける（候補を見せるだけの）リスト
     #       Link は Values の Column 番目（0 始まり）のセルに付ける外部リンク。Path のファイルの Location（'シート'!セル）を開く
     #       Charts: そのシートの表から作るグラフ（ConvertTo-ChartXml）。表の右に縦に並べて置く
     #       Shapes: 図形（四角・文字・矢印。ConvertTo-ShapeAnchorXml）。Grid: @{ ColumnWidth; RowHeight } で、列と行を同じ大きさのます目にし、
@@ -1530,6 +1531,7 @@ function Export-Workbook {
         $inputs = @(for ($i = 0; $i -lt $colCount; $i++) { [bool]$s.Columns[$i].Input })
         $linkTargets = [System.Collections.Hashtable]::new([System.StringComparer]::Ordinal)   # リンク先のパス → file:/// 形式
         $rowChoices = [ordered]@{}   # 選ぶ範囲 → 選ぶリストを付けるセル
+        $rowSuggestions = [ordered]@{}   # セル → 候補の範囲
         $r = 1; $linkCount = 0
         foreach ($row in $s.Rows) {
             $r++
@@ -1542,6 +1544,7 @@ function Export-Workbook {
                     $rowChoices[$row.Choices[$i]].Add($colNames[$i] + $r)
                 }
             }
+            if ($row.Suggestions) { foreach ($i in $row.Suggestions.Keys) { $rowSuggestions[$colNames[$i] + $r] = $row.Suggestions[$i] } }
             for ($i = 0; $i -lt $colCount; $i++) {
                 $raw = $row.Values[$i]
                 if ($inputs[$i]) {
@@ -1625,6 +1628,7 @@ function Export-Workbook {
         $choices += @(foreach ($range in $rowChoices.Keys) {
                 '<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="{0}"><formula1>{1}</formula1></dataValidation>' -f ($rowChoices[$range] -join ' '), (ConvertTo-XmlText $range)
             })
+        $choices += @(foreach ($cell in $rowSuggestions.Keys) { '<dataValidation type="list" allowBlank="1" sqref="{0}"><formula1>{1}</formula1></dataValidation>' -f $cell, (ConvertTo-XmlText $rowSuggestions[$cell]) })
         if ($choices.Count -gt 0) { [void]$xml.Append(('<dataValidations count="{0}">{1}</dataValidations>' -f $choices.Count, ($choices -join ''))) }
         if ($linkCount -gt 0) { [void]$xml.Append('<hyperlinks>').Append($links.ToString()).Append('</hyperlinks>') }
         [void]$xml.Append('<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape"/>')
