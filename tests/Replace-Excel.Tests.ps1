@@ -1508,6 +1508,91 @@ Test-Case 'Replace-Excel: -Selection で、シート名・ファイル名を × 
     Assert-Equal @('受注 概要|そのまま', '受注一覧.xlsx|そのまま') @($output | Where-Object { $_.Result -eq 'そのまま' } | ForEach-Object { '{0}|{1}' -f $_.Before, $_.Result } | Sort-Object)
 }
 
+Test-Case 'Replace-Excel: -Selection は、一覧に ○ の箇所があるファイルだけを開く（× だけのファイルは、一覧の内容で「そのまま」と出す）' {
+    $dir = New-TestDir
+    foreach ($name in 'a', 'b', 'c') { New-SheetsBook (Join-Path $dir "$name.xlsx") ([ordered]@{ 'S' = @(@("受注$name"), @('受注の画面'), @('受注の画面')) }) }
+    New-WordDoc (Join-Path $dir 'd.docx') @('受注の説明')
+    $options = @{ Pattern = '受注'; Replacement = '販売'; SimpleMatch = $true; Path = $dir; IncludeWord = $true }
+    $list = New-PlaceList $options
+    $before = @((Read-XlsxSheet $list).Rows.GetEnumerator() | Where-Object { $_.Key -gt 1 } | Sort-Object Key | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Value['B'], $_.Value['C'], $_.Value['F'], $_.Value['G'] })
+    Assert-Equal 10 $before.Count
+    # a の A2 だけを ○ にする。ほかのファイルは、開くと「失敗」になるようにしておく
+    Edit-ZipText $list 'xl/worksheets/sheet1.xml' { param($t) $t -replace '(<c r="A(?!3")\d+"[^>]*><is><t[^>]*>)○', '${1}×' }
+    foreach ($name in 'b.xlsx', 'c.xlsx', 'd.docx') { [System.IO.File]::WriteAllText((Join-Path $dir $name), 'PK 壊れたファイル') }
+    $text = Get-HostText { $script:openedOnly = @(& $ReplaceExcel @options -Force -Selection $list 3>$null) }
+    Assert-Match $text '一覧に ○ の箇所が無いファイルは、開いていません（3 件）'
+    Assert-Equal $before @($script:openedOnly | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.File, $_.Location, $_.Before, $_.After }) '一覧の順に、全部の行を出す'
+    Assert-Equal @('a.xlsx S!A2') @($script:openedOnly | Where-Object { $_.Result -eq '置換' } | ForEach-Object { $_.File + ' ' + $_.Location })
+    Assert-Equal @('一覧で ○ にしていない箇所です') @($script:openedOnly | Where-Object { $_.Result -eq 'そのまま' } | ForEach-Object { $_.Detail } | Sort-Object -Unique)
+    Assert-Equal 'S' $script:openedOnly[-2].Sheet
+    Assert-Equal 'A3' $script:openedOnly[-2].Cell
+    Assert-Equal @('S!A1=受注a', 'S!A2=販売の画面', 'S!A3=受注の画面') (Get-Texts (Join-Path $dir 'a.xlsx'))
+
+    # 全部 × なら、どのファイルも開かない（見つからないという知らせも出さない）
+    Set-PlaceMark $list
+    $w = $null
+    $r = @(& $ReplaceExcel @options -Force -Selection $list -WarningVariable w -WarningAction SilentlyContinue 6>$null)
+    Assert-Equal 10 @($r | Where-Object { $_.Result -eq 'そのまま' }).Count
+    Assert-Equal @() @($w | ForEach-Object { $_.Message })
+}
+
+Test-Case 'Replace-Excel: -Selection で、名前だけを ○ にしても、ほかのファイルを開いてリンクを直す' {
+    $dir = New-FileLinkSet
+    $options = @{ Pattern = '受注一覧'; Replacement = '販売一覧'; SimpleMatch = $true; Path = $dir; IncludeWord = $true; IncludeFileName = $true }
+    $list = New-PlaceList $options
+    Set-PlaceMark $list
+    Set-PlaceMark $list @('|ファイル名|受注一覧.xlsx') '○'
+    $r = Invoke-Replace ($options + @{ Force = $true; Selection = $list })
+    Assert-True (Test-Path -LiteralPath (Join-Path $dir '販売一覧.xlsx')) '名前が変わる'
+    Assert-Match (Read-PartText (Join-Path $dir '参照.xlsx') 'xl/worksheets/_rels/sheet1.xml.rels') 'Target="販売一覧\.xlsx"'
+    Assert-Match (Read-PartText (Join-Path $dir '受注説明.docx') 'word/_rels/document.xml.rels') 'Target="販売一覧\.xlsx"'
+    Assert-Equal @() @($r | Where-Object { @('置換', 'そのまま') -notcontains $_.Result })
+}
+
+Test-Case 'Replace-Excel: Excel で保存し直した一覧（共有文字列・ふりがな・書式の分かれた文字・数のセル）も、-Selection・-SearchResult で同じように読める' {
+    # 一覧の文字を、Excel と同じように共有文字列にする。More: 1 行目の後に足すセル
+    $save = {
+        param([string] $List, [string] $More)
+        $strings = New-Object System.Collections.Generic.List[string]
+        Edit-ZipText $List 'xl/worksheets/sheet1.xml' {
+            param($t)
+            $t = [regex]::Replace($t, ' t="inlineStr"><is>(.*?)</is></c>', {
+                    param($m)
+                    $text = $m.Groups[1].Value
+                    if (-not $text.Contains('<r>')) { $text += '<rPh sb="0" eb="1"><t>フリガナ</t></rPh><phoneticPr fontId="1"/>' }
+                    $strings.Add($text)
+                    ' t="s"><v>{0}</v></c>' -f ($strings.Count - 1)
+                })
+            $t.Replace('<row r="2"', '<row r="2" customFormat="0"') -replace '(<row r="2".*?)(</row>)', ('${1}' + $More + '${2}')
+        }
+        Set-TestZipParts $List @{ 'xl/sharedStrings.xml' = '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' + (-join @($strings | ForEach-Object { '<si>' + $_ + '</si>' })) + '</sst>' }
+        Edit-ZipText $List 'xl/_rels/workbook.xml.rels' { param($t) $t -replace '</Relationships>', '<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>' }
+        Edit-ZipText $List '[Content_Types].xml' { param($t) $t -replace '</Types>', '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>' }
+    }
+    $cells = [ordered]@{ 'S' = @(@("受注`nの一覧"), @('発注と受注の差'), @('受注 <A> & "B"')) }
+    foreach ($more in '', '<c r="Z2"><v>12.5</v></c>') {
+        $dir = New-TestDir
+        $file = Join-Path $dir 'a.xlsx'
+        New-SheetsBook $file $cells
+        $options = @{ Pattern = '受注'; Replacement = '販売'; SimpleMatch = $true; Path = $dir }
+        $list = New-PlaceList $options @('S!A2|値|発注と受注の差')
+        & $save $list $more
+        $w = $null
+        $r = @(& $ReplaceExcel @options -Force -Selection $list -WarningVariable w -WarningAction SilentlyContinue 6>$null)
+        Assert-Equal @() @($w | ForEach-Object { $_.Message })
+        Assert-Equal @('置換', 'そのまま', '置換') @($r | ForEach-Object { $_.Result })
+        Assert-Equal @('S!A1=販売↵の一覧', 'S!A2=発注と受注の差', 'S!A3=販売 <A> & "B"') (Get-Texts $file)
+
+        $list = Join-Path (New-TestDir) '検索結果.xlsx'
+        $null = & $SearchExcel '発注' -Path $dir -OutXlsx $list 6>$null 3>$null
+        Edit-ZipText $list 'xl/worksheets/sheet1.xml' { param($t) $t -replace '<c r="G2" s="5"\s*/>', '<c r="G2" s="5" t="inlineStr"><is><t>発注と販売の差</t></is></c>' }
+        & $save $list $more
+        $r = Invoke-Replace @{ SearchResult = $list; Force = $true }
+        Assert-Equal @('置換') @($r | ForEach-Object { $_.Result })
+        Assert-Equal @('S!A1=販売↵の一覧', 'S!A2=発注と販売の差', 'S!A3=販売 <A> & "B"') (Get-Texts $file)
+    }
+}
+
 Test-Case 'Replace-Excel: -Selection は、一覧に無い箇所・置換後の文字が違う箇所を置換せずに知らせ、見つからない ○ も知らせる' {
     $dir = New-TestDir
     $file = Join-Path $dir 'a.xlsx'
