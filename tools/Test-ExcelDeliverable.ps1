@@ -100,6 +100,30 @@ function Add-Issue {
     $script:Issues.Add($issue)
 }
 
+function Get-WordExcerpt {
+    #     残っている文言（Match）のある文を、指摘に出す長さ（40 文字）にする。後ろのほうにある文言は、その前後を出す
+    param([string] $Text, $Match)
+    $max = 40
+    if ($Text.Length -le $max) { return $Text }
+    if ($Match.Index + $Match.Length -le $max) { return $Text.Substring(0, $max) + '…' }
+    $from = [math]::Max(0, [math]::Min($Match.Index - 15, $Text.Length - $max))
+    if ([char]::IsLowSurrogate($Text[$from])) { $from-- }
+    $length = [math]::Min([math]::Max($max, $Match.Index + $Match.Length - $from), $Text.Length - $from)
+    $excerpt = '…' + $Text.Substring($from, $length)
+    if ($from + $length -lt $Text.Length) { $excerpt += '…' }
+    return $excerpt
+}
+
+function Add-WordMark {
+    #     「残っている文言」の指摘の、文の中の消し忘れの言葉に、強調の印を付ける（結果の Excel で赤い太字になる）
+    param([string] $Detail)
+    $label = 'が残っています: '
+    $from = $Detail.IndexOf($label, [System.StringComparison]::Ordinal)
+    if ($from -lt 0) { return $Detail }
+    $from += $label.Length
+    return Add-HitMark $Detail @([regex]::Matches($Detail.Substring($from), $Words, 'IgnoreCase') | ForEach-Object { , @(($from + $_.Index), $_.Length) })
+}
+
 # ファイルのプロパティのうち、個人名・会社名が残りやすいもの（要素名 → 表示の名前）
 $propertyLabels = [ordered]@{ 'creator' = '作成者'; 'lastModifiedBy' = '最終更新者'; 'Company' = '会社名'; 'Manager' = '管理者' }
 
@@ -931,8 +955,7 @@ function Test-WordDocument {
                     if (-not $m.Success) { continue }
                     $n++
                     if ($n -gt $maxPerSheet) { continue }
-                    if ($text.Length -gt 40) { $text = $text.Substring(0, 40) + '…' }
-                    Add-Issue '警告' '消し忘れ' '残っている文言' ("「{0}」が残っています: {1}" -f $m.Value, $text) -Sheet $p.Name -Cell $b.Cell
+                    Add-Issue '警告' '消し忘れ' '残っている文言' ("「{0}」が残っています: {1}" -f $m.Value, (Get-WordExcerpt $text $m)) -Sheet $p.Name -Cell $b.Cell
                 }
                 if ($n -gt $maxPerSheet) { Add-Issue '警告' '消し忘れ' '残っている文言' ("ほかにも消し忘れの文言のある段落・表の行が {0} 個あります" -f ($n - $maxPerSheet)) -Sheet $p.Name }
             }
@@ -1411,9 +1434,7 @@ function Invoke-FileChecks {
             $hits = @(& $searchScript -Pattern $Words -Path ([System.Management.Automation.WildcardPattern]::Escape($Entry.Info.FullName)) -Target Value, Shape -NoExcel -WarningAction SilentlyContinue 6>$null)
             foreach ($h in $hits) {
                 $m = [regex]::Match($h.Text, $Words, 'IgnoreCase')
-                $text = $h.Text
-                if ($text.Length -gt 40) { $text = $text.Substring(0, 40) + '…' }
-                Add-Issue '警告' '消し忘れ' '残っている文言' ("「{0}」が残っています: {1}" -f $m.Value, $text) -Sheet $h.Sheet -Cell $h.Cell
+                Add-Issue '警告' '消し忘れ' '残っている文言' ("「{0}」が残っています: {1}" -f $m.Value, (Get-WordExcerpt $h.Text $m)) -Sheet $h.Sheet -Cell $h.Cell
             }
         }
     }
@@ -1638,7 +1659,9 @@ $ngFiles = @($byFile.Keys | Where-Object { $byFile[$_]['エラー'] + $byFile[$_
 if ($OutXlsx) {
     $issueRows = New-Object System.Collections.Generic.List[object]
     foreach ($i in $sorted) {
-        $row = @{ Values = @($i.File, $i.Level, $i.Category, $i.Item, $i.Location, $i.Detail, $i.Path) }
+        $detail = $i.Detail
+        if ($Words -and $i.Item -eq '残っている文言') { $detail = @{ Marked = (Add-WordMark $detail) } }
+        $row = @{ Values = @($i.File, $i.Level, $i.Category, $i.Item, $i.Location, $detail, $i.Path) }
         # 場所が無い指摘（ブック全体）もファイルが開けるよう、先頭シートの A1 にリンクする
         $sheet = $i.Sheet
         $cell = $i.Cell

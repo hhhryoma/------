@@ -350,6 +350,20 @@ Test-Case 'Test-ExcelDeliverable: Word の変更履歴・コメント・隠し�
     Assert-True (@($fixed | Where-Object Item -eq '変更履歴').Count -gt 0) '変更履歴は残る'
 }
 
+Test-Case 'Test-ExcelDeliverable: 残っている文言は、長い文の後ろのほうにあっても指摘に出し、結果の Excel では赤い太字にする' {
+    $dir = New-TestDir
+    $long = 'この画面では受注の内容を確かめて登録する。登録した受注は一覧の画面に出る。単価の決め方は未定なので、決まったら直すこと。そのほかの項目は、画面項目定義のとおりに入力する。'
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ 'S' = @(@('TBD と 未定'), @($long), @('仕様は変わらない')) })
+    New-ReplaceDocx (Join-Path $dir 'b.docx') ('@P{' + $long + '}')
+    $out = Join-Path (New-TestDir) '結果.xlsx'
+    $issues = Invoke-Check @{ Path = $dir; Check = @('Word'); OutXlsx = $out }
+    Assert-Equal @('「TBD」が残っています: TBD と 未定', '「未定」が残っています: …覧の画面に出る。単価の決め方は未定なので、決まったら直すこと。そのほかの項目は、…',
+        '「未定」が残っています: …覧の画面に出る。単価の決め方は未定なので、決まったら直すこと。そのほかの項目は、…') @($issues | ForEach-Object { $_.Detail })
+    $marked = Read-MarkedColumn $out 'F' 1
+    Assert-Equal @('「TBD」が残っています: 【TBD】 と 【未定】', '「未定」が残っています: …覧の画面に出る。単価の決め方は【未定】なので、決まったら直すこと。そのほかの項目は、…',
+        '「未定」が残っています: …覧の画面に出る。単価の決め方は【未定】なので、決まったら直すこと。そのほかの項目は、…') @($marked | Select-Object -Last 3)
+}
+
 Test-Case 'Test-ExcelDeliverable: Word の残っている文言の場所（表の行・テキストボックス）は、検索（Search-Excel -IncludeWord）と同じ' {
     $dir = New-TestDir
     $path = Join-Path $dir '仕様書.docx'
