@@ -220,6 +220,9 @@ function Get-GuiFields {
 
 # ---------------------------------------------------------------- 引数を組み立てる
 
+# パスの一覧にチェックを外した行があるとき、値の表には、チェックの付いたパスを「引数の名前」に、一覧の全部を「引数の名前 + この文字」に入れる
+$script:ListKey = '#一覧'
+
 
 function Test-GuiEmpty {
     param($Value)
@@ -261,7 +264,8 @@ function ConvertTo-GuiArguments {
         if ($Entry.Verbatim -contains $f.Name -and $v -is [string] -and $v.Length -gt 0) { $arguments[$f.Name] = $v; continue }
         if (Test-GuiEmpty $v) {
             if ($Entry.AllowEmpty -contains $f.Name) { $arguments[$f.Name] = ''; continue }
-            if ($f.Required) { $errors.Add(('「{0}」を入れてください' -f $f.Label)) }
+            if ($f.Required -and $Values.ContainsKey($f.Name + $script:ListKey)) { $errors.Add(('「{0}」は、1 つ以上にチェックを付けてください' -f $f.Label)) }
+            elseif ($f.Required) { $errors.Add(('「{0}」を入れてください' -f $f.Label)) }
             continue
         }
         switch ($f.Kind) {
@@ -824,6 +828,7 @@ function Get-GuiValuesToSave {
         $v = $Values[$f.Name]
         if ($null -eq $v) { continue }
         $keep[$f.Name] = $v
+        if ($Values.ContainsKey($f.Name + $script:ListKey)) { $keep[$f.Name + $script:ListKey] = $Values[$f.Name + $script:ListKey] }
     }
     return $keep
 }
@@ -950,11 +955,13 @@ function Format-GuiInputLines {
             elseif (-not $v -and $f.Default) { '・{0}: チェックなし' -f $f.Label }
             continue
         }
-        if (Test-GuiEmpty $v) { continue }
+        $all = @($Values[$f.Name + $script:ListKey] | Where-Object { $_ })
+        if ((Test-GuiEmpty $v) -and $all.Count -eq 0) { continue }
         $items = @($v | Where-Object { -not (Test-GuiEmpty $_) } | ForEach-Object { if ($_ -is [datetime]) { $_.ToString('yyyy/MM/dd', [System.Globalization.CultureInfo]::InvariantCulture) } else { ([string]$_).Trim() } })
         $text = @($items | Select-Object -First 5) -join '、'
         if ($text.Length -gt 500) { $text = $text.Substring(0, 500) + '…' }
         if ($items.Count -gt 5) { $text += '、ほか {0} 件' -f ($items.Count - 5) }
+        if ($all.Count -gt $items.Count) { $text = '{0}（ほかに、チェックを外したもの {1} 件）' -f $(if ($text) { $text } else { 'なし' }), ($all.Count - $items.Count) }
         '・{0}: {1}' -f $f.Label, $text
     }
 }
@@ -1435,6 +1442,8 @@ function Select-GuiTool {
             if ($latest) { $v = $latest }
         }
         if ($null -ne $v) { Set-GuiControlValue $b $v }
+        # チェックを外した行も、前の並びのまま出す
+        if ($saved -and $b.Input -is [System.Windows.Forms.ListView] -and $saved.ContainsKey($b.Field.Name + $script:ListKey)) { Set-GuiListPaths $b.Input $saved[$b.Field.Name + $script:ListKey] $v }
     }
     # 選んだときの入力を覚える（見ただけの処理は、ほかの画面が保存した入力を上書きしない）
     $s.ShownText = Get-GuiValuesText (Get-GuiValuesToSave $entry $s.CurrentFields (Get-GuiValues))
@@ -1536,14 +1545,20 @@ function New-GuiFieldControl {
             elseif ($Field.Kind -eq 'SaveFolder') { $buttons = @('フォルダを選ぶ…') }
             $multiPath = $Field.Multiple -and @('File', 'Folder', 'Path') -contains $Field.Kind
             if ($multiPath) {
-                $ctl = New-Object System.Windows.Forms.ListBox
-                $ctl.Height = 68
-                $ctl.IntegralHeight = $false
-                $ctl.HorizontalScrollbar = $true
-                $ctl.SelectionMode = [System.Windows.Forms.SelectionMode]::MultiExtended
+                # 使うものにチェックを付けた一覧。チェックを外した行は、一覧に残したまま使わない。
+                # CheckedListBox は 1 行ずつしか選べない（まとめて消せない）ので、ListView にする
+                $ctl = New-Object System.Windows.Forms.ListView
+                $ctl.View = [System.Windows.Forms.View]::Details
+                $ctl.HeaderStyle = [System.Windows.Forms.ColumnHeaderStyle]::None
+                [void]$ctl.Columns.Add('')
+                $ctl.CheckBoxes = $true
+                $ctl.FullRowSelect = $true
+                $ctl.HideSelection = $false
+                $ctl.Height = 78
                 $ctl.Dock = [System.Windows.Forms.DockStyle]::Fill
-                $buttons += '外す'
+                $buttons += '一覧から消す'
                 $ctl.Add_KeyDown({ Invoke-GuiListKey $this $_ })
+                $ctl.Add_Resize({ Update-GuiListWidth $this })
             }
             else {
                 $ctl = New-Object System.Windows.Forms.TextBox
@@ -1585,7 +1600,8 @@ function New-GuiFieldControl {
     $table.Controls.Add($panel, 1, $row)
     $rows.Add($panel)
     # 短い説明のある欄では、入力するたびに長いヘルプが重ならないようにする（ヘルプは欄の名前と「ツールの説明」で見られる）
-    if ($Field.Note -eq $Field.Help) { $s.ToolTip.SetToolTip($ctl, $Field.Help) }
+    if ($ctl -is [System.Windows.Forms.ListView]) { $s.ToolTip.SetToolTip($ctl, 'チェックを外すと、一覧に残したまま、使わないようにできます') }
+    elseif ($Field.Note -eq $Field.Help) { $s.ToolTip.SetToolTip($ctl, $Field.Help) }
 
     # 説明（短い説明か、ヘルプ）。結果の欄は、空欄のときの保存先も書く
     $helpText = $Field.Note -replace '\s*\r?\n\s*', ' '
@@ -1615,7 +1631,7 @@ function Get-GuiControlValue {
             return [string]$c.SelectedItem
         }
         default {
-            if ($c -is [System.Windows.Forms.ListBox]) { return [string[]]@($c.Items | ForEach-Object { [string]$_ }) }
+            if ($c -is [System.Windows.Forms.ListView]) { return [string[]]@(Get-GuiListPaths $c -Checked) }
             return $c.Text
         }
     }
@@ -1645,14 +1661,50 @@ function Set-GuiControlValue {
             }
         }
         default {
-            if ($c -is [System.Windows.Forms.ListBox]) {
-                $c.Items.Clear()
-                foreach ($v in @($Value)) { if ($v -and -not $c.Items.Contains([string]$v)) { [void]$c.Items.Add([string]$v) } }
-            }
+            if ($c -is [System.Windows.Forms.ListView]) { Set-GuiListPaths $c $Value $Value }
             elseif ($Value -is [array]) { $c.Text = (@($Value | ForEach-Object { [string]$_ })) -join ', ' }
             else { $c.Text = [string]$Value }
         }
     }
+}
+
+function Get-GuiListPaths {
+    #     パスの一覧に入っているもの（Checked: チェックの付いたものだけ）
+    param($List, [switch] $Checked)
+    foreach ($item in $List.Items) { if (-not $Checked -or $item.Checked) { $item.Text } }
+}
+
+function Add-GuiListPaths {
+    #     パスの一覧に足して、チェックを付ける（同じものがあれば、チェックだけ付ける）
+    param($List, $Paths, [switch] $Unchecked)
+    $items = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($item in $List.Items) { $items[$item.Text] = $item }
+    $List.BeginUpdate()
+    try {
+        foreach ($p in @($Paths | ForEach-Object { [string]$_ } | Where-Object { $_ })) {
+            if (-not $items.ContainsKey($p)) { $items[$p] = $List.Items.Add($p) }
+            $items[$p].Checked = -not $Unchecked
+        }
+    }
+    finally { $List.EndUpdate() }
+    Update-GuiListWidth $List
+}
+
+function Set-GuiListPaths {
+    #     パスの一覧を入れ直す。All の並びで出し、Checked のものだけにチェックを付ける（All に無いものは後ろに足す）
+    param($List, $All, $Checked)
+    $List.Items.Clear()
+    Add-GuiListPaths $List $All -Unchecked
+    Add-GuiListPaths $List $Checked
+}
+
+function Update-GuiListWidth {
+    #     パスの一覧の列の幅を、いちばん長いパスに合わせる（短くても、行のどこを押しても選べるように、一覧の幅まで広げる）
+    param($List)
+    $w = $List.Width - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth - 6
+    foreach ($item in $List.Items) { $w = [Math]::Max($w, [System.Windows.Forms.TextRenderer]::MeasureText($item.Text, $List.Font).Width + 32) }
+    $w = [Math]::Max($w, 40)
+    if ($List.Columns[0].Width -ne $w) { $List.Columns[0].Width = $w }
 }
 
 function Set-GuiValue {
@@ -1665,7 +1717,13 @@ function Set-GuiValue {
 
 function Get-GuiValues {
     $values = @{}
-    foreach ($b in $script:Gui.Bindings) { $values[$b.Field.Name] = Get-GuiControlValue $b }
+    foreach ($b in $script:Gui.Bindings) {
+        $values[$b.Field.Name] = Get-GuiControlValue $b
+        if ($b.Input -isnot [System.Windows.Forms.ListView]) { continue }
+        $all = @(Get-GuiListPaths $b.Input)
+        $checked = @(Get-GuiListPaths $b.Input -Checked)
+        if ($all.Count -gt $checked.Count) { $values[$b.Field.Name] = [string[]]$checked; $values[$b.Field.Name + $script:ListKey] = [string[]]$all }
+    }
     return $values
 }
 
@@ -1719,9 +1777,7 @@ function Add-GuiPaths {
     $Paths = @($Paths | Where-Object { $_ })
     if ($Paths.Count -eq 0) { return }
     if ($Binding) {
-        if ($Binding.Input -is [System.Windows.Forms.ListBox]) {
-            foreach ($p in $Paths) { if (-not $Binding.Input.Items.Contains($p)) { [void]$Binding.Input.Items.Add($p) } }
-        }
+        if ($Binding.Input -is [System.Windows.Forms.ListView]) { Add-GuiListPaths $Binding.Input $Paths }
         else { Set-GuiControlValue $Binding $Paths[0] }
         return
     }
@@ -1731,14 +1787,14 @@ function Add-GuiPaths {
         if ($empty.Count -gt 0) { $candidates = @($candidates | Where-Object { $empty -contains $_ }) }
     }
     if ($candidates.Count -eq 0) { return }
-    if ($candidates[0].Input -is [System.Windows.Forms.ListBox]) {
+    if ($candidates[0].Input -is [System.Windows.Forms.ListView]) {
         if ($Replace) { $candidates[0].Input.Items.Clear() }
         Add-GuiPaths $Paths $candidates[0]
         return
     }
     # 1 つしか入らない欄が続くところへ、順に入れる
     $singles = New-Object System.Collections.Generic.List[object]
-    foreach ($c in $candidates) { if ($c.Input -is [System.Windows.Forms.ListBox]) { break }; $singles.Add($c) }
+    foreach ($c in $candidates) { if ($c.Input -is [System.Windows.Forms.ListView]) { break }; $singles.Add($c) }
     if ($Paths.Count -eq 2 -and $singles.Count -ge 2 -and $singles[0].Field.Name -eq 'Old' -and $singles[1].Field.Name -eq 'New') {
         $order = Get-GuiOldNewOrder $Paths -Detail
         $Paths = $order.Paths
@@ -1752,10 +1808,24 @@ function Add-GuiPaths {
 }
 
 function Invoke-GuiListKey {
-    #     パスの一覧で Delete キーは外す、Ctrl+V はエクスプローラーでコピーしたファイル（または 1 行 1 つのパスの文字）を入れる
+    #     パスの一覧で、Delete は一覧から消す、Space は選んだ行のチェックをまとめて付ける・外す、Ctrl+A は全部選ぶ、
+    #     Ctrl+V はエクスプローラーでコピーしたファイル（または 1 行 1 つのパスの文字）を入れる
     param($List, $KeyArgs)
     if ($KeyArgs.KeyCode -eq [System.Windows.Forms.Keys]::Delete) {
         foreach ($item in @($List.SelectedItems)) { $List.Items.Remove($item) }
+        Update-GuiListWidth $List
+    }
+    elseif ($KeyArgs.KeyCode -eq [System.Windows.Forms.Keys]::Space) {
+        $items = @($List.SelectedItems)
+        if ($items.Count -eq 0) { return }
+        # 1 つでも外れていれば全部に付け、全部に付いていれば全部外す（一覧の既定の動きは、1 行だけを切り替えるので止める）
+        $on = @($items | Where-Object { -not $_.Checked }).Count -gt 0
+        foreach ($item in $items) { $item.Checked = $on }
+        $KeyArgs.SuppressKeyPress = $true
+    }
+    elseif ($KeyArgs.Control -and $KeyArgs.KeyCode -eq [System.Windows.Forms.Keys]::A) {
+        foreach ($item in $List.Items) { $item.Selected = $true }
+        $KeyArgs.SuppressKeyPress = $true
     }
     elseif ($KeyArgs.Control -and $KeyArgs.KeyCode -eq [System.Windows.Forms.Keys]::V) {
         $paths = @()
@@ -1787,13 +1857,18 @@ function Get-GuiFileFilter {
 }
 
 function Invoke-GuiBrowse {
-    #     「ファイルを選ぶ」「フォルダを選ぶ」「保存先」「外す」のボタン
+    #     「ファイルを選ぶ」「フォルダを選ぶ」「保存先」「一覧から消す」のボタン
     param($Binding, [string] $Action)
     $s = $script:Gui
     $f = $Binding.Field
     $c = $Binding.Input
-    if ($Action -eq '外す') { foreach ($item in @($c.SelectedItems)) { $c.Items.Remove($item) }; return }
-    $start = Get-GuiBrowseStart @(Get-GuiControlValue $Binding | Where-Object { $_ })[0]
+    if ($Action -eq '一覧から消す') {
+        foreach ($item in @($c.SelectedItems)) { $c.Items.Remove($item) }
+        Update-GuiListWidth $c
+        return
+    }
+    if ($c -is [System.Windows.Forms.ListView]) { $current = @(Get-GuiListPaths $c)[0] } else { $current = [string](Get-GuiControlValue $Binding) }
+    $start = Get-GuiBrowseStart $current
     $startDir = $start.Dir
     $picked = @()
     if ($Action -match 'フォルダ') {
@@ -2152,8 +2227,7 @@ function Copy-GuiCommand {
 function Copy-GuiSupport {
     #     問い合わせに要ること（選んだ処理・入れた内容・ツールの版・記録）をまとめて、クリップボードに写す
     $s = $script:Gui
-    $values = @{}
-    foreach ($b in $s.Bindings) { $values[$b.Field.Name] = Get-GuiControlValue $b }
+    $values = Get-GuiValues
     $last = 'まだ実行していません'
     $header = ''
     if ($s.LastRun) { $header = $s.LastRun.Header; $last = '{0} → {1}' -f $header.Substring(2), $s.LastRun.State }
