@@ -270,6 +270,22 @@ Test-Case 'Test-ExcelTerms: -Plan は、同じセルに同じ語がいくつも�
     Assert-Equal 'a.xlsx=ユーザ 2・ユーザ 3' (Get-DocTexts $dir)[0]
 }
 
+Test-Case 'Test-ExcelTerms: -Plan で、元の表記を含む長い表記にそろえても、もうその表記の所は変えない（申込みみ にならない）' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '画面' = @(@('申込の一覧'), @('申込みの一覧'), @('お申し込み'), @('申込と申込みと申し込み')) })
+    $glossary = Join-Path (New-TestDir) '用語集.csv'
+    Set-Content -LiteralPath $glossary -Value @('正しい表記,揺れ', '申込,申し込み') -Encoding UTF8
+    $plan = Join-Path (New-TestDir) '表記ゆれ.xlsx'
+    $null = & $TermsTool $dir -Glossary $glossary -NoAuto -OutXlsx $plan 6>$null
+    Assert-Equal @('○', '申し込み', '申込') @('A', 'B', 'C' | ForEach-Object { (Read-XlsxSheet $plan).Rows[2][$_] })
+    Set-CellValues $plan '表記ゆれ' @{ C2 = '申込み' }
+    $null = & $TermsTool -Plan $plan -Force 6>$null
+    $expected = @('a.xlsx=申込みの一覧', 'a.xlsx=申込みの一覧', 'a.xlsx=お申込み', 'a.xlsx=申込みと申込みと申込み')
+    Assert-Equal $expected (Get-DocTexts $dir)
+    Assert-Match (Get-HostText { $null = & $TermsTool -Plan $plan -Force }) '直す所がありませんでした'
+    Assert-Equal $expected (Get-DocTexts $dir) 'もう一度実行しても変わらない'
+}
+
 Test-Case 'Test-ExcelTerms: Get-Help でヘルプが表示される' {
     $h = Get-Help $TermsTool
     Assert-Match $h.Synopsis '表記ゆれ'

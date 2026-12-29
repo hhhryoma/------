@@ -151,7 +151,10 @@ if ($PSCmdlet.ParameterSetName -eq 'Apply') {
         $forms = @(@($g.Forms.Keys) + $pf | Sort-Object @{ e = { $_.Length }; Descending = $true }, @{ e = { $_ } } -CaseSensitive)
         $changing = @($forms | Where-Object { ($_ -ceq $pf -and $g.Swap) -or ($g.Forms[$_] -and $g.Forms[$_] -cne $_) })
         if ($changing.Count -eq 0) { continue }
-        $g.Rx = New-Object System.Text.RegularExpressions.Regex((@($forms | ForEach-Object { Get-WordPattern $_ $g.Whole[$_] }) -join '|'))
+        # 一覧に無い表記にそろえるときは、もうその表記になっている所（「申込」→「申込み」のときの、いまの「申込み」）の中を変えない
+        $patterns = @($forms | ForEach-Object { @{ Text = $_; Pattern = (Get-WordPattern $_ $g.Whole[$_]) } })
+        if ($forms -cnotcontains $g.To) { $patterns = @(@($patterns) + @{ Text = $g.To; Pattern = [regex]::Escape($g.To) } | Sort-Object @{ e = { $_.Text.Length }; Descending = $true }) }
+        $g.Rx = New-Object System.Text.RegularExpressions.Regex((@($patterns | ForEach-Object { $_.Pattern }) -join '|'))
         $g.Any = @($changing | ForEach-Object { Get-WordPattern $_ $g.Whole[$_] }) -join '|'
         if ($g.Swap) { Write-Host ('「{0}」にそろえるので、いま「{1}」と書いてある所（{2} か所）も変えます' -f $g.To, $pf, $g.Count) }
         $active.Add($g)
@@ -178,6 +181,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Apply') {
             if (-not $anyRx.IsMatch($h.Text)) { continue }
             $words = @(foreach ($g in $active) {
                     foreach ($m in $g.Rx.Matches($h.Text)) {
+                        if (-not $g.Forms.ContainsKey($m.Value) -and $m.Value -cne $g.Preferred) { continue }
                         if ($m.Value -ceq $g.Preferred) {
                             if ($g.Swap) { [pscustomobject]@{ Index = $m.Index; Length = $m.Length; New = $g.To; Key = $null; Nth = 0 } }
                             continue
