@@ -3753,6 +3753,55 @@ function Add-SkippedFile {
     if ($kind -and $Except -notcontains $kind) { $Files[$File.FullName] = @{ Kind = $kind; Name = $Name } }
 }
 
+function Read-FilledBook {
+    #     使う人が書き込んだ結果の Excel を読む。開いたままなら、保存していない内容を読めないので止める
+    #     戻り値: シート → 行番号 → 列の文字 → 文字
+    param([string] $FilePath, [string] $What)
+    if (-not (New-Object System.IO.FileInfo($FilePath)).IsReadOnly -and (Test-FileLocked $FilePath)) { throw "${What}を開いているようです。保存して閉じてから、もう一度実行してください: $FilePath" }
+    $sheets = @{}
+    foreach ($h in @(& (Join-Path $PSScriptRoot 'Search-Excel.ps1') -Pattern '(?s).' -Path ([System.Management.Automation.WildcardPattern]::Escape($FilePath)) -Target Value 6>$null 3>$null)) {
+        if ($h.Cell -notmatch '^([A-Z]+)(\d+)$') { continue }
+        $c = $Matches[1]; $n = [int]$Matches[2]
+        if (-not $sheets.ContainsKey($h.Sheet)) { $sheets[$h.Sheet] = New-Object 'System.Collections.Generic.SortedDictionary[int,hashtable]' }
+        if (-not $sheets[$h.Sheet].ContainsKey($n)) { $sheets[$h.Sheet][$n] = @{} }
+        $sheets[$h.Sheet][$n][$c] = [string]$h.Text
+    }
+    return $sheets
+}
+
+function Invoke-WrittenReplace {
+    #     変えた後の文を書いた一覧（検索の結果の形）を作り、Replace-Excel.ps1 -SearchResult で書き換える。戻り値は、書き換えた箇所
+    #     Rows: @(ファイル, 場所, 種類, 内容, 置換後, 名前, フルパス) の並び（置換後が空なら変えない）
+    #     Options: Replace-Excel.ps1 の引数（WhatIf・Force・BackupDir・OutXlsx）
+    #     Wording: 知らせの文の言いかえ（検索の話ではなく、呼んだツールの話として読めるように）
+    #     Run: Replace-Excel.ps1 を、受け取った引数で実行する処理。モジュールの中から直接呼ぶと、ツールがモジュールを読み直したときに
+    #          ツールの関数まで消えるので、呼んだツールの側で実行する
+    param($Rows, [hashtable] $Options, [System.Collections.IDictionary] $Wording, [scriptblock] $Run)
+    $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('書き換える一覧_{0}.xlsx' -f [guid]::NewGuid().ToString('N'))
+    try {
+        $listRows = @(foreach ($r in $Rows) { @{ Values = $r } })
+        Export-Workbook -FilePath $temp -Sheets @(@{ Name = '検索結果'; Rows = $listRows; Columns = @(@('ファイル', '場所', '種類', '内容', '置換後', '名前', 'フルパス') | ForEach-Object { @{ Header = $_; Width = 20 } }) })
+        $Options['SearchResult'] = $temp
+        & $Run $Options 3>&1 6>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.WarningRecord]) {
+                $text = [regex]::Replace($_.Message, '(?<=: |、)\d+ 行目 ', '')
+                foreach ($k in $Wording.Keys) { $text = $text.Replace($k, $Wording[$k]) }
+                Write-Warning $text
+            }
+            elseif ($_ -is [System.Management.Automation.InformationRecord]) {
+                $m = $_.MessageData
+                if ([string]$m -like '検索の結果: *') { return }
+                # 画面から実行したときは、色が無い（$null）。Linux では -1 のことがある
+                $color = @{}
+                if ($m -is [System.Management.Automation.HostInformationMessage] -and $null -ne $m.ForegroundColor -and [int]$m.ForegroundColor -ge 0) { $color['ForegroundColor'] = $m.ForegroundColor }
+                Write-Host ([regex]::Replace([string]$m, '(?<=: |、)\d+ 行目 ', '')) @color
+            }
+            else { $_ }
+        }
+    }
+    finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -WhatIf:$false -Confirm:$false } }
+}
+
 function Write-SkippedNotice {
     #     扱わなかった文書（Add-SkippedFile）を、1 行で知らせる（黙って飛ばすと、フォルダの中を全部見たと思ってしまう）
     #     $Undone: 「チェックしていない」のように、していないこと、$Hint: 続けて書く、どうすればよいか

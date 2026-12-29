@@ -343,7 +343,7 @@ Test-Case 'Start-ExcelTools: 検索の結果から置き換える処理には、
     Assert-Equal (Join-Path $dir '検索_20261228_090000(2).xlsx') (Get-GuiLatestResult (Join-Path $dir '消した.xlsx') '検索' $dir) '最後の結果を消したとき'
     $catalog = Get-GuiCatalog
     $entry = @($catalog.Tools | Where-Object { $_.LatestResult.Count -gt 0 })
-    Assert-Equal @('ReplaceFound|SearchResult=Search', 'DupApply|Plan=DupFind') @($entry | ForEach-Object { $e = $_; $e.LatestResult.Keys | ForEach-Object { '{0}|{1}={2}' -f $e.Id, $_, $e.LatestResult[$_] } })
+    Assert-Equal @('ReplaceFound|SearchResult=Search', 'DupApply|Plan=DupFind', 'TermsApply|Plan=Terms') @($entry | ForEach-Object { $e = $_; $e.LatestResult.Keys | ForEach-Object { '{0}|{1}={2}' -f $e.Id, $_, $e.LatestResult[$_] } })
     Assert-Equal @('SearchResult', 'BackupDir', 'OutXlsx') @(Get-GuiFields $entry[0] | ForEach-Object { $_.Name }) 'ほかの欄は出さない'
     Assert-Equal '検索' @($catalog.Tools | Where-Object Id -eq $entry[0].LatestResult['SearchResult'])[0].OutputName
     Assert-True (@(Get-GuiFields (Get-TestEntry 'Replace') | ForEach-Object { $_.Name }) -notcontains 'SearchResult')
@@ -413,6 +413,41 @@ Test-Case 'Start-ExcelTools: 画面で重複した ID を見つけると、「�
         Assert-Equal 'E010' (Read-XlsxSheet $s1.List).Rows[4]['B']
         Assert-True ((Get-Texts $s1.Screen) -contains 'チェック!B4=日付形式（E002）、受注日以降（E011）') '手がかりのとおり'
         Assert-Match $s.Log.Text '確かめてほしいこと 1 件[\s\S]+どの ID のことか選んでいない所があります'
+    }
+    finally { $form.Dispose() }
+}
+
+Test-Case 'Start-ExcelTools: 画面で表記ゆれを見つけると、「選んだとおりに表記をそろえる」にその結果が最初から入り、選んだとおりに書き換える' -WindowsOnly {
+    $dir = New-TestDir
+    $book = Join-Path $dir '仕様書.xlsx'
+    New-SheetsBook $book ([ordered]@{ 'S' = @(@('サーバー'), @('サーバー'), @('サーバの設定'), @('ID'), @('ID'), @('ＩＤを入力')) })
+    $plan = Join-Path $dir '表記ゆれ.xlsx'
+    $form = New-GuiWindow -SettingsPath (Join-Path $dir '画面の設定.json') -Tool 'Terms' -Quiet
+    try {
+        $s = Get-GuiState
+        Assert-True (-not $s.WhatIfShown) '1 回目は何も書き換えない'
+        Set-GuiValue 'Path' @($book); Set-GuiValue 'OutXlsx' $plan
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.Log.Text '変えない語の「直す」を × にして保存し、閉じてから「選んだとおりに表記をそろえる」を選んでください'
+        Set-CellValues $plan '表記ゆれ' @{ A3 = '×' }
+        $kept = (Read-XlsxSheet $plan).Rows[3]['B']
+        Select-GuiTool 'TermsApply'
+        Assert-Equal $plan ([string](Get-GuiValues)['Plan']) '最初から入っている 1 回目の結果'
+        Assert-True $s.WhatIf.Checked '最初は「試しに実行」'
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.Log.Text '表記をそろえる予定です（まだ書き換えていません）: 1 か所'
+        Assert-Equal @('サーバの設定', 'ＩＤを入力') @(3, 6 | ForEach-Object { (Read-XlsxSheet $book).Rows[$_]['A'] })
+        $s.WhatIf.Checked = $false
+        $s.QuietAnswer = $true
+        Set-GuiValue 'BackupDir' (Join-Path $dir '控え')
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.Log.Text '表記をそろえました: 1 か所'
+        $expected = @('サーバーの設定', 'ＩＤを入力')
+        if ($kept -eq 'サーバ') { $expected = @('サーバの設定', 'IDを入力') }
+        Assert-Equal $expected @(3, 6 | ForEach-Object { (Read-XlsxSheet $book).Rows[$_]['A'] })
     }
     finally { $form.Dispose() }
 }
