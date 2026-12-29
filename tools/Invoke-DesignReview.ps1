@@ -739,11 +739,12 @@ function Get-ConsistencyKinds {
 }
 
 function Get-MessagePattern {
-    #     メッセージIDの書き方（参照のルールの、メッセージの参照の書き方。無ければ E0001 の形）
+    #     メッセージIDの書き方（参照のルールの、メッセージの参照の書き方。無ければ E0001 の形）。{ID} は、設計書のメッセージ一覧の ID の形にする
+    param($Books)
     $rule = @((Get-ConsistencyRules) | Where-Object { ([string]$_.'区分').Trim() -eq '参照' -and ([string]$_.'種類').Trim() -eq 'メッセージ' -and ([string]$_.'書き方').Trim() })[0]
-    $pattern = '(?<![A-Za-z0-9])(?<id>[EWIQ]\d{4})(?![0-9])'
+    $pattern = '(?<![A-Za-z0-9])(?<id>{ID}|[EWIQ]\d{4})(?![0-9])'
     if ($rule) { $pattern = ([string]$rule.'書き方').Trim() }
-    return New-Object System.Text.RegularExpressions.Regex($pattern)
+    return New-Object System.Text.RegularExpressions.Regex((Expand-IdPattern $pattern @(Get-ColumnIds $Books 'メッセージID')))
 }
 
 function Get-MessageIds {
@@ -785,7 +786,7 @@ function Add-ScreenRuleFindings {
     #     Books は ConvertTo-DesignBooks の結果、Names は行う確認、Add は指摘を足すスクリプトブロック
     param($Books, [string[]] $Names, [scriptblock] $Add)
     $design = Read-ScreenDesign $Books
-    $msgRx = Get-MessagePattern
+    $msgRx = Get-MessagePattern $Books
     $cellOf = { param($o, [string] $Label) '{0}{1}' -f (ConvertTo-ColumnName $o.Columns[$Label]), $o.Row }
     # 確かめる列が表に無ければ、表ごとに 1 回だけ知らせる
     $missingColumn = @{}

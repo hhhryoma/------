@@ -168,6 +168,24 @@ Test-Case 'Invoke-DesignReview: 3 形式の回答を取り込んでレビュー�
     Assert-Equal 33 @($verdicts | Where-Object { $_ -eq '未回答' }).Count '未回答（両方の観点は、AI の回答が無ければ未回答）'
 }
 
+Test-Case 'Invoke-DesignReview: ツールの確認のメッセージ ID は、メッセージ一覧の ID の形（MSG-E-001 など）で読む' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir 'DD05_メッセージ一覧.xlsx') ([ordered]@{ '一覧' = @(@('メッセージID', 'メッセージ'), @('MSG-E-001', '必須'), @('MSG-E-002', '桁数')) })
+    New-SheetsBook (Join-Path $dir 'DD02_画面設計書_SCR001_受注一覧.xlsx') ([ordered]@{
+            '画面項目定義' = @(@('画面ID', 'SCR001', '画面名', '受注一覧', '', '', '', '', '', ''), @('No', '項目名', '項目ID', '区分', '入出力', '型', '桁数', '必須', '初期値', '入力チェック')
+                , @('1', '受注番号', 'orderNo', 'テキスト', 'IO', '半角英数', '10', '○', '', '必須（MSG-E-001）、桁数'))
+            'イベント定義' = @(@('画面ID', 'SCR001', '', '', '', '', ''), @('イベントID', 'イベント名', 'トリガー', '処理概要', '使用テーブル', 'メッセージ', '遷移先')
+                , @('EV01', '検索', '検索ボタン', '空なら MSG-E-001、超えたら MSG-E-002', '', 'MSG-E-001', '')) })
+    $out = Join-Path $dir 'review'
+    $null = & $Review -Path $dir -OutDir $out -PromptOnly 6>$null 3>$null
+    $null = Get-HostText { & $Review -OutDir $out -ImportOnly }
+    $f = Read-XlsxSheet -Path (Join-Path $out 'レビュー結果.xlsx') -Index 1
+    $found = @($f.Rows.Keys | Where-Object { $_ -gt 1 } | Sort-Object | ForEach-Object { $f.Rows[$_].Values -join '|' } | Where-Object { $_ -match 'メッセージ' })
+    Assert-Equal 2 $found.Count ($found -join "`n")
+    Assert-Match ($found -join "`n") '処理概要にあるメッセージ MSG-E-002 が、メッセージ欄にありません'
+    Assert-Match ($found -join "`n") '「桁数」'
+}
+
 Test-Case 'Invoke-DesignReview: 確かめ方がツールの観点は AI に依頼せず、ツールで見つけた指摘を判定元「ツール（確認の名前）」で入れる' {
     $dir = Copy-Fixture $designDir
     $scr1 = Join-Path $dir 'DD02_画面設計書_SCR001_受注一覧.xlsx'

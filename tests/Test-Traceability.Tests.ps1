@@ -261,6 +261,20 @@ Test-Case 'Test-Traceability: テスト仕様書のフォルダの障害管理�
     Assert-True ($gaps -notcontains 'イベント|SCR001|EV02') 'テスト仕様書の検索はテスト'
 }
 
+Test-Case 'Test-Traceability: メッセージ ID は、メッセージ一覧の ID の形（E001・MSG-E-0001 など）で集める。イベントID の E001 はメッセージとみなさない' {
+    foreach ($ids in @(@('E001', 'E002'), @('MSG-E-0001', 'MSG-E-0002'))) {
+        $dir = New-TestDir
+        New-SheetsBook (Join-Path $dir 'メッセージ一覧.xlsx') ([ordered]@{ '一覧' = @(@('メッセージID', 'メッセージ'), @($ids[0], '必須'), @($ids[1], '桁数')) })
+        New-SheetsBook (Join-Path $dir '画面設計書_SCR001.xlsx') ([ordered]@{
+                '画面項目定義' = @(@('画面ID', 'SCR001', '画面名', '受注一覧'), @('入力チェック', '', '', ''), @("必須（$($ids[0])）、桁数（$($ids[1])）", '', '', ''))
+                'イベント定義' = @(@('画面ID', 'SCR001', '', ''), @('イベントID', 'イベント名', '処理概要', ''), @('E001', '検索', '検索する', ''), @('E009', '戻る', 'E009 のとき閉じる', '')) })
+        $test = Join-Path $dir 'テスト仕様書.xlsx'
+        New-SheetsBook $test ([ordered]@{ 'ケース' = @(@('テストID', '画面ID', '確認内容', '期待結果', '結果'), @('UT-001', 'SCR001', '必須', "$($ids[0]) が出る", 'OK')) })
+        $gaps = @(& $TraceTool -DesignPath $dir -TestPath $test -NoExcel 6>$null 3>$null)
+        Assert-Equal @("SCR001|$($ids[1])") @($gaps | Where-Object Kind -eq 'メッセージ' | ForEach-Object { '{0}|{1}' -f $_.Scope, $_.Id }) $ids[0]
+    }
+}
+
 Test-Case 'Test-Traceability: Get-Help でヘルプが表示される' {
     $h = Get-Help $TraceTool
     Assert-Match $h.Synopsis 'テスト'
