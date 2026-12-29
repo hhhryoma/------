@@ -220,6 +220,51 @@ Test-Case 'Install-ExcelTools: 「送る」→「ツールの画面で開く」�
     Assert-NotMatch ([System.IO.File]::ReadAllText((Join-Path $dir 'tools/README.md'))) '更新した版'
 }
 
+Test-Case 'Install-ExcelTools: ほかの画面や「送る」が動いている間は入れ替えず、すべて閉じたあとに更新する。更新の途中で開いた画面は、終わるまで待つ' {
+    $share = New-ToolsShare
+    $dir = Join-Path (New-TestDir) 'ExcelTools'
+    $install = Join-Path $dir 'tools/Install-ExcelTools.ps1'
+    $null = & (Join-Path $share 'Install-ExcelTools.ps1') -InstallDir $dir -NoSendTo 6>$null
+    Add-Content -LiteralPath (Join-Path $share 'README.md') -Value '更新した版' -Encoding UTF8
+    Set-LastCheck $dir
+    $data = New-TestDir
+    Copy-Item -LiteralPath (Join-Path $script:Fixtures 'deliverable/bad.xlsx') -Destination (Join-Path $data 'a.xlsx')
+    $send = { Get-HostText { & (Join-Path $dir 'tools/Invoke-SendTo.ps1') -Action Search -Text 'x' -OutDir (Join-Path $data 'out') -NoOpen -NoPause (Join-Path $data 'a.xlsx') | Out-Null } }
+    Import-Module (Join-Path $script:ToolsDir 'ToolsInUse.psm1') -Force -DisableNameChecking
+
+    # 画面が 2 つ開いている
+    $a = Enter-ToolsUse (Join-Path $dir 'tools'); $b = Enter-ToolsUse (Join-Path $dir 'tools')
+    try {
+        Assert-True ($a -and $b) '画面はいくつでも開ける'
+        Assert-Match (& $send) '新しい版があります。開いているツールの画面をすべて閉じると、新しい版になります'
+        Exit-ToolsLock $a; $a = $null
+        Assert-Equal '使用中|0' ('{0}|{1}' -f ($r = & $install -InstallDir $dir -CheckOnly 6>$null).Result, $r.Copied) '1 つ閉じても、まだ使っている'
+        Assert-NotMatch ([System.IO.File]::ReadAllText((Join-Path $dir 'tools/README.md'))) '更新した版'
+        # 自分で入れ直した・消したときは、入れ替えずに知らせて止まる
+        Assert-Throws { & $install -InstallDir $dir -Update 6>$null } '新しい版にしていません。すべて閉じてから'
+        Assert-Throws { & (Join-Path $share 'Install-ExcelTools.ps1') -InstallDir $dir 6>$null } '入れ直していません。すべて閉じてから'
+        Assert-Throws { & $install -InstallDir $dir -Uninstall 6>$null } '削除していません。すべて閉じてから'
+        Assert-True (Test-Path -LiteralPath $install) '消していない'
+    }
+    finally { Exit-ToolsLock $a; Exit-ToolsLock $b }
+    # 使っていて更新しなかったときは確かめた日時を覚えないので、閉じたらすぐに更新する
+    Assert-Match (& $send) '新しい版に更新しました（次の実行から使います）: 1 ファイル'
+    Assert-Match ([System.IO.File]::ReadAllText((Join-Path $dir 'tools/README.md'))) '更新した版'
+
+    # 更新の途中は、画面を開いても待つ。終われば開ける
+    $update = Enter-ToolsUpdate $dir
+    Assert-Equal $false $update.InUse
+    try { Assert-Equal $null (Enter-ToolsUse (Join-Path $dir 'tools') -WaitSeconds 0) } finally { Exit-ToolsLock $update.Handle }
+    $a = Enter-ToolsUse (Join-Path $dir 'tools') -WaitSeconds 0
+    Assert-True ($null -ne $a); Exit-ToolsLock $a
+    # 入れたツールではない tools フォルダ（共有フォルダから直接使うなど）には、何も作らない
+    Assert-Equal $null (Enter-ToolsUse $share)
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath (Split-Path -Parent $share) -File).Count
+
+    $null = & $install -InstallDir $dir -Uninstall 6>$null
+    Assert-True (-not (Test-Path -LiteralPath $dir)) '使用中の印も消す'
+}
+
 Test-Case 'Install-ExcelTools: Get-Help でヘルプが表示される' {
     $h = Get-Help $InstallTools
     Assert-Match $h.Synopsis 'この PC に入れて'

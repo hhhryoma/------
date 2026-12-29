@@ -24,6 +24,10 @@ if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Thr
     return
 }
 
+# 開いている間は、ほかの画面を閉じたときの更新でツールを入れ替えないようにする（更新の途中なら、終わるまで待ってから読み込む）
+Import-Module (Join-Path $PSScriptRoot 'ToolsInUse.psm1') -Force -DisableNameChecking
+$inUse = Enter-ToolsUse $PSScriptRoot
+
 $failure = $null
 try {
     Import-Module (Join-Path $PSScriptRoot 'ExcelToolsGui.psm1') -Force -DisableNameChecking
@@ -55,7 +59,8 @@ catch {
 }
 
 # Install-ExcelTools.ps1 で入れたツールなら、閉じたあとに配布元が更新されていないかを確かめる（12 時間に 1 回まで。次に開いたときから新しい版になる）。
-# 開けなかったときも確かめる（新しい版で直っていることがある）
+# 開けなかったときも確かめる（新しい版で直っていることがある）。ほかの画面が開いていれば更新せず、最後の画面を閉じたときに更新する
+Exit-ToolsLock $inUse
 $installDir = Split-Path -Parent $PSScriptRoot
 if (Test-Path -LiteralPath (Join-Path $installDir 'install.json')) {
     try { $null = & (Join-Path $PSScriptRoot 'Install-ExcelTools.ps1') -InstallDir $installDir -CheckOnly 6>$null } catch { }
@@ -75,6 +80,7 @@ if ($failure) { throw $failure }
 #       ・「詳細な設定も表示する」で、各ツールのすべての引数を入力できます（説明は各欄の下とマウスを重ねたときに出ます）
 #       ・実行中の様子（ツールの出力）は下の記録の欄に出ます。「中止」で止められます
 #       ・入力は保存され、次に開いたときに出ます（%APPDATA%\ExcelTools\画面の設定.json）
+#       ・画面はいくつ開いてもかまいません。入力は、それぞれの画面で変えた処理の分が残ります（同じ処理なら、後から変えたほう）
 #       ・「コマンドをコピー」で、同じことをする PowerShell のコマンドを写せます
 #       ・「問い合わせ用にコピー」で、入れた内容・ツールの版・記録をまとめて写せます（困ったときに、Teams やメールに貼り付けて送れます）
 #
