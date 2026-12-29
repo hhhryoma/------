@@ -147,7 +147,7 @@
             Labels = @{ Path = 'ID の一覧'; DesignPath = 'この ID を使っている設計書'; Header = 'ID の列の見出し'; OutXlsx = '結果の保存先' }
             Notes = @{
                 Path = 'メッセージ一覧・画面一覧など、ID を付けた一覧のファイルを入れます。'
-                DesignPath = '設計書のフォルダを入れます。Excel と Word の中の、その ID を使っている所を探します。'
+                DesignPath = '設計書のフォルダを入れます。Excel と Word の中の、その ID を使っている所と、一覧に無い ID を探します。'
                 Header = 'ふだんは空欄のままにします。ID の列がいくつもあるときに、振り直す列の見出しを入れます（例: メッセージID）。'; OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = '重複ID'

@@ -9,7 +9,7 @@ function Find-Duplicate {
     foreach ($k in @('DesignPath', 'Header', 'OutXlsx')) { $v = Get-Variable -Name $k -ValueOnly; if ($v) { $more[$k] = $v } }
     $w = $null; $i = $null
     $r = @(& $UpdateDuplicateId -Path $Path @more -WarningVariable w -WarningAction SilentlyContinue -InformationVariable i 6>$null)
-    return [pscustomobject]@{ List = @($r | Where-Object Usage -eq '一覧'); Uses = @($r | Where-Object Usage -eq '使っている所'); Notice = (@($w | ForEach-Object { $_.Message }) -join "`n"); Text = (@($i | ForEach-Object { [string]$_.MessageData }) -join "`n") }
+    return [pscustomobject]@{ List = @($r | Where-Object Usage -eq '一覧'); Uses = @($r | Where-Object Usage -eq '使っている所'); Strays = @($r | Where-Object Usage -eq '一覧に無い ID'); Notice = (@($w | ForEach-Object { $_.Message }) -join "`n"); Text = (@($i | ForEach-Object { [string]$_.MessageData }) -join "`n") }
 }
 
 function Use-Plan {
@@ -57,7 +57,8 @@ Test-Case 'Update-DuplicateId: 重複した 2 つ目からの行に、設計書�
     Assert-Equal '|「受注日以降」とあるので、E011 かもしれません' ('{0}|{1}' -f $b.NewId, $b.Note)
     Assert-Equal @('', '') @($r.Uses | Where-Object { $_.Location -eq 'チェック!B5' } | ForEach-Object { $_.NewId + $_.Note })
     Assert-Equal 0 @($r.Uses | Where-Object { $_.Location -eq 'チェック!B6' }).Count 'E0010・SE001 は別の ID'
-    Assert-Equal '' $r.Notice '欠番の行は知らせない'
+    Assert-Equal @('チェック!B6|E009') @($r.Strays | ForEach-Object { '{0}|{1}' -f $_.Location, $_.Id }) '設計書にだけある ID'
+    Assert-Match $r.Notice '^一覧に無い ID を使っている所があります（1 種類・1 か所）: E009（[^\n]+$' '欠番の行は知らせない'
     Assert-Match $r.Text '重複した ID: 2 種類・4 行（新しい番号を付ける行 2）'
 }
 
@@ -104,6 +105,41 @@ Test-Case 'Update-DuplicateId: 1 回目の Excel で選んだとおりに、一�
     # 残したファイルで、2 回とも元に戻せる
     $null = & (Join-Path $script:ToolsDir 'Restore-ExcelBackup.ps1') -Path $backup -Force 6>$null 3>$null
     Assert-Equal @('E001', 'E002', 'E001', 'E003', 'E002', '欠番') @(2..7 | ForEach-Object { (Read-XlsxSheet $s.List).Rows[$_]['B'] })
+}
+
+Test-Case 'Update-DuplicateId: 一覧に無い ID を使っている所も、使っている所のシートの下に全部出す。正しい ID を書けば、2 回目に一緒に直る' {
+    $dir = New-TestDir
+    $list = Join-Path $dir 'メッセージ一覧.xlsx'; $screen = Join-Path $dir '画面設計書.xlsx'; $word = Join-Path $dir '手順書.docx'; $plan = Join-Path $dir '重複ID.xlsx'
+    New-SheetsBook $list ([ordered]@{ 'メッセージ一覧' = @(@('メッセージID', 'メッセージ'), @('E001', '受注番号を入力してください'), @('E001', '権限がありません'), @('E002', '登録しました'), @('W001', '取り消しますか')) })
+    New-SheetsBook $screen ([ordered]@{
+            '改訂履歴' = @(@('版', '内容'), @('1.1', 'E050 を削除した'))
+            'チェック' = @(@('処理', '内容'), @('検索', 'E099'), @('登録', '「権限がありません」（E001）か E098'), @('仮', 'E0xx と E001xx'), @('警告', 'W099'), @('ほか', 'E1000・SE099・E09・E002'))
+        })
+    New-ReplaceDocx $word '@P{検索では E099 を出す。}'
+    $r = Find-Duplicate $list $dir -OutXlsx $plan
+    Assert-Equal @('E001XX|チェック!B4|後ろの x を除いた E001 は、一覧にあります', 'E098|チェック!B3|', 'E099|チェック!B2|', 'E099|本文!段落 1|', 'E0XX|チェック!B4|', 'W099|チェック!B5|') `
+        @($r.Strays | ForEach-Object { '{0}|{1}|{2}' -f $_.Id.ToUpperInvariant(), $_.Location, ($_.Note -replace '^書き間違いなら、黄色の欄に.*', '') } | Sort-Object -Culture '') '番号が x の仮の ID も。改訂履歴・形の違うものは出さない'
+    Assert-Match $r.Notice '一覧に無い ID を使っている所があります（5 種類・6 か所）'
+    Assert-Match $r.Text '使っている所: 1 か所（どの ID のことか、自動で選んだ所 1・選んでほしい所 0' '選んでほしい所には数えない'
+    $rows = @(Get-PlanUse $plan)
+    Assert-Equal 7 $rows.Count
+    Assert-True ($rows[0] -like '2|チェック!B3|E100: 権限がありません|*') "選ぶ所が先: $($rows[0])"
+    Assert-Equal 6 @($rows | Select-Object -Skip 1 | Where-Object { $_ -like '*|（一覧に無い ID）||*' }).Count
+    $row = { param($Like) 'B' + @($rows | Where-Object { $_ -like $Like })[0].Split('|')[0] }
+
+    # 一覧に無い ID を書くと、何も変えずに止まる
+    $before = Get-Texts $screen
+    Set-PlanCell $plan 2 @{ (& $row '*|チェック!B2|*') = 'E777' }
+    Assert-Throws { Use-Plan $plan } '「E777」は、ID の一覧にありません。E099 の正しい ID を書くか'
+    Assert-Equal $before (Get-Texts $screen)
+
+    # 正しい ID と、新しく付けた ID を書いた所だけが変わる。書いていない所があっても、同じ文の選んだ ID は変わる
+    Set-PlanCell $plan 2 @{ (& $row '*|チェック!B2|*') = 'E002'; (& $row '*|本文!段落 1|*') = 'e100' }
+    $r = Use-Plan $plan
+    Assert-Equal '' $r.Notice
+    $texts = Get-Texts $screen
+    foreach ($x in @('チェック!B2=E002', 'チェック!B3=「権限がありません」（E100）か E098', 'チェック!B4=E0xx と E001xx', 'チェック!B5=W099', '改訂履歴!B2=E050 を削除した')) { Assert-True ($texts -contains $x) $x }
+    Assert-Match (Read-PartText $word 'word/document.xml') '検索では e100 を出す'
 }
 
 Test-Case 'Update-DuplicateId: Word の表は、その行に書いてある内容から選ぶ。数式は " " の中だけを見て、数式で入れた ID は変えない' {
