@@ -141,7 +141,7 @@
         }
         @{
             Id = 'DupFind'; Label = '重複した ID を見つける'; Group = '設計書を作る・直す'; Tool = 'Update-DuplicateId.ps1'; Set = 'Find'
-            Summary = '同じ ID を 2 回付けた行を見つけ、新しい番号の案と、その ID を使っている所を Excel に出します。ここでは、設計書は変わりません。'
+            Summary = '同じ ID を 2 回付けた行と、一覧に無い ID（E0xx など）を見つけ、使っている所と直す案を Excel に出します。ここでは、設計書は変わりません。'
             Image = 'update-duplicateid.png'
             Main = @('Path', 'DesignPath', 'Header', 'OutXlsx')
             Labels = @{ Path = 'ID の一覧'; DesignPath = 'この ID を使っている設計書'; Header = 'ID の列の見出し'; OutXlsx = '結果の保存先' }
@@ -151,7 +151,7 @@
                 Header = 'ふだんは空欄のままにします。ID の列がいくつもあるときに、振り直す列の見出しを入れます（例: メッセージID）。'; OutXlsx = ''
             }
             Required = @('Path'); Output = @('OutXlsx'); OutputName = '重複ID'
-            Keywords = '重複 ダブり かぶり 採番 番号 振り直し 振り直す 付け直し 連番 メッセージID 画面ID 項目ID'
+            Keywords = '重複 ダブり かぶり 採番 番号 振り直し 振り直す 付け直し 連番 仮 未定 xx 一覧に無い 登録漏れ メッセージID 画面ID 項目ID'
         }
         @{
             Id = 'DupApply'; Label = '選んだとおりに ID を振り直す'; Group = '設計書を作る・直す'; Tool = 'Update-DuplicateId.ps1'; Set = 'Apply'
@@ -165,7 +165,7 @@
                 BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'; OutXlsx = ''
             }
             Required = @('Plan'); Once = @('Plan', 'UseHint'); LatestResult = @{ Plan = 'DupFind' }
-            NextHint = '次は、できた Excel の「使っている所」のシートの空欄を ▼ から選んで保存し、閉じてから「{0}」を選んでください。'
+            NextHint = '次は、できた Excel の「使っている所」のシートの黄色の欄を ▼ から選んで保存し、閉じてから「{0}」を選んでください。'
             Hide = @('Force'); Output = @('OutXlsx'); OutputName = 'ID の振り直し'
             WhatIf = $true; Confirm = '選んだとおりに ID を振り直し、ファイルを書き換えます。よろしいですか？'; ConfirmArguments = @{ Force = $true }
             Keywords = '重複 採番 番号 振り直し 付け直し 書き換え 直す メッセージID 画面ID 項目ID'

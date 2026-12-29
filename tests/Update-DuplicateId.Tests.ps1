@@ -193,6 +193,44 @@ Test-Case 'Update-DuplicateId: 内容がクラス名のような英字の名前�
     Assert-Equal @('B6|DTO-01-xx|同じ行に「CustomerEntryDto」があるので、DTO-01-04 と思われます', 'B7|DTO-xx-xx|名前の始めが「ShipmentPlanShous」と同じなので、DTO-02-01 かもしれません', 'D8|DTO-02-xx|近くに「Invoice」とあるので、DTO-02-02 かもしれません', 'D9|DTO-02-xx|') $stray '番号の前が違う ID（DTO-01）は候補にしない'
 }
 
+Test-Case 'Update-DuplicateId: 重複が無いときも、一覧に無い ID に手がかりを出し、選んだ所だけを直す。ID の列がいくつもあれば、同じ種類の ID だけを手がかりにする' {
+    $dir = New-TestDir
+    $list = Join-Path $dir 'ID の一覧.xlsx'; $design = Join-Path $dir '画面設計書.xlsx'; $plan = Join-Path $dir '重複ID.xlsx'
+    New-SheetsBook $list ([ordered]@{ '画面一覧' = @(@('画面ID', '画面名'), @('SCR001', '受注一覧'), @('SCR002', '在庫照会')); 'メッセージ一覧' = @(@('メッセージID', 'メッセージ'), @('E001', '受注一覧を表示できません'), @('E002', '在庫が不足しています'))
+            '画面項目' = @(@('項目ID', '項目名'), @('I01', '受注番号'), @('I02', '得意先')); 'コード' = @(@('区分コード', '区分名'), @('1', '新規'), @('2', '変更')) })
+    New-SheetsBook $design ([ordered]@{ '処理' = @(@('No', '画面', '説明'), @([double]1, 'SCRxxx', '受注一覧'), @([double]2, '', '在庫が不足しているとき E0xx を出す'), @([double]3, 'SCR001', 'E001 と I99 を見る'), @([double]4, '', 'E099 を出す')) })
+    $r = Find-Duplicate $list $design -OutXlsx $plan
+    Assert-Equal 0 ($r.List.Count + $r.Uses.Count)
+    Assert-Equal @('B2|SCRxxx|同じ行に「受注一覧」があるので、SCR001 と思われます', 'C3|E0xx|近くに「不足」とあるので、E002 かもしれません', 'C5|E099|') @($r.Strays | ForEach-Object { '{0}|{1}|{2}' -f ($_.Location -replace '^.*!'), $_.Id, ($_.Note -replace '^書き間違いなら、.*', '') } | Sort-Object -Culture '') '項目ID（I99）と、数だけの ID は調べない'
+    Assert-Match $r.Text '(?m)^重複した ID はありません$'
+    Assert-Match $r.Text '次にすること: この Excel の「使っている所」のシートの黄色の欄で、直したい所だけ'
+    Assert-Match $r.Notice '^一覧に無い ID を使っている所があります（3 種類・3 か所）: [^\n]+「使っている所」のシートに、全部の場所を出しています。そのうち 2 か所には、[^\n]+$'
+    Assert-Equal @('使っている所', '使用中の番号') (Read-XlsxSheet $plan).Sheets
+
+    # 選ばなければ、何も変えない
+    $before = Get-Texts $design
+    Assert-Throws { Use-Plan $plan @{ UseHint = $true } } '「使っている所」のシートの黄色の欄が、どの行も空欄か、「（一覧に無い ID）」のまま'
+    Assert-Equal $before (Get-Texts $design)
+    # 並びは E099・E0xx・SCRxxx。1 つは正しい ID を書き、1 つは空欄にして手がかりのとおりにする
+    $rows = (Read-XlsxSheet $plan 1).Rows
+    Assert-Equal @('E099', 'E0xx', 'SCRxxx') @(2..4 | ForEach-Object { $rows[$_]['A'] })
+    Set-PlanCell $plan 1 @{ B3 = 'E002: 在庫が不足しています'; B4 = '' }
+    $r = Use-Plan $plan @{ UseHint = $true }
+    Assert-Match $r.Text 'ID を直しました: 使っている所 2 か所'
+    $texts = Get-Texts $design
+    Assert-True ($texts -contains '処理!B2=SCR001') ($texts -join "`n")
+    Assert-True ($texts -contains '処理!C3=在庫が不足しているとき E002 を出す')
+    Assert-True ($texts -contains '処理!C5=E099 を出す') '選んでいない所は、そのまま'
+
+    # 一覧に無い ID も無ければ、Excel は作らない。Word だけを調べても、関係の無い知らせは出さない
+    $word = New-ReplaceDocx (Join-Path $dir '手順書.docx') '@P{E001 を出す}'
+    $none = Join-Path $dir '無し.xlsx'
+    $r = Find-Duplicate $list $word -OutXlsx $none
+    Assert-Match $r.Text '重複した ID はありません。一覧と同じ形の、一覧に無い ID を使っている所もありません'
+    Assert-Equal 'False||0' ('{0}|{1}|{2}' -f (Test-Path -LiteralPath $none), $r.Notice, $r.Strays.Count)
+    Assert-Match (Find-Duplicate $list).Text '設計書を指定していないので、一覧に無い ID は、一覧のファイルの中だけを探しました'
+}
+
 Test-Case 'Update-DuplicateId: Word の表は、その行に書いてある内容から選ぶ。数式は " " の中だけを見て、数式で入れた ID は変えない' {
     $dir = New-TestDir
     $list = Join-Path $dir 'メッセージ一覧.xlsx'; $word = Join-Path $dir '手順書.docx'; $plan = Join-Path $dir '重複.xlsx'
