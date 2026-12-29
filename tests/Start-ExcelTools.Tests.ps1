@@ -395,8 +395,8 @@ Test-Case 'Start-ExcelTools: 画面で重複した ID を見つけると、「�
         Set-GuiValue 'Path' @($s1.List); Set-GuiValue 'DesignPath' @($s1.Design); Set-GuiValue 'OutXlsx' $s1.Plan
         Invoke-GuiRun
         Wait-GuiRun -TimeoutSeconds 120
-        Assert-Equal '終わりました' $s.Status.Text
-        Assert-Match $s.Log.Text '次は、できた Excel の「使っている所」のシートの空欄を ▼ から選んで保存し、閉じてから「選んだとおりに ID を振り直す」を選んでください。\s+終わりました' '表の後にもう一度出す'
+        Assert-Equal '終わりました。確かめてほしいこと 1 件' $s.Status.Text
+        Assert-Match $s.Log.Text '次は、できた Excel の「使っている所」のシートの空欄を ▼ から選んで保存し、閉じてから「選んだとおりに ID を振り直す」を選んでください。\s+確かめてほしいこと 1 件:\s+[^\r\n]*一覧に無い ID を使っている所があります（1 種類・1 か所）: E009（' '表の後にもう一度出す'
         Select-GuiTool 'DupApply'
         Assert-Equal $s1.Plan ([string](Get-GuiValues)['Plan']) '最初から入っている 1 回目の結果'
         Assert-True $s.WhatIf.Checked '最初は「試しに実行」'
