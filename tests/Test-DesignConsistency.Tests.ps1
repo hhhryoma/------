@@ -14,6 +14,14 @@ function Get-ConsistencyKeys {
     return @($Issues | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Level, $_.Item, $_.File, $_.Location } | Sort-Object)
 }
 
+function Get-OrdinalSorted {
+    #     PowerShell の版や OS によらない順に並べる
+    param([string[]] $Items)
+    $list = [string[]]$Items
+    [Array]::Sort($list, [StringComparer]::Ordinal)
+    return $list
+}
+
 Test-Case 'Test-DesignConsistency: 参照が整合している詳細設計サンプルでは指摘しない' {
     $issues = Invoke-Consistency @{ Path = $sampleDir }
     Assert-Equal 0 $issues.Count ((Get-ConsistencyKeys $issues) -join ', ')
@@ -36,6 +44,7 @@ Test-Case 'Test-DesignConsistency: 参照先なし・重複定義・一覧との
         '警告|一覧との違い|DD01_画面一覧.xlsx|画面一覧!C8',
         '警告|一覧との違い|DD01_画面一覧.xlsx|画面一覧!C9',
         '警告|一覧との違い|DD03_テーブル定義書.xlsx|T_ORDER_DETAIL!S2',
+        '警告|名前の違い|DD01_画面一覧.xlsx|画面遷移!AF7',
         "警告|ヘッダの違い|$scr3|画面項目定義!S2",
         "警告|ヘッダの違い|$scr4|画面概要!S2",
         "警告|組み合わせの違い|$scr1|イベント定義!BB10",
@@ -55,6 +64,7 @@ Test-Case 'Test-DesignConsistency: 参照先なし・重複定義・一覧との
             'メッセージ「E0001」は、ほかの場所でも定義されています（メッセージ一覧!A6）',
             "画面「SCR003」の名前が違います（一覧: 受注照会 / ${scr3}: 受注詳細）",
             '一覧にある画面「SCR004 出荷状況照会」の定義が見つかりません（設計書が無いか、ID が違います）',
+            '画面の番号と名前が合いません。SCR002 は「受注登録」、「受注詳細」は SCR003 です（DD01_画面一覧.xlsx（画面一覧））',
             'テーブル「T_ORDER_DETAIL 受注明細」が一覧（DD03_テーブル定義書.xlsx（テーブル一覧））にありません',
             '画面IDが「SCR002」です（このファイルのほかのシートは「SCR003」）',
             'ファイル名は「SCR004」ですが、画面IDは「SCR001」です',
@@ -223,6 +233,39 @@ Test-Case 'Test-DesignConsistency: メッセージ・画面・IF・コードの 
     Assert-Match (@($issues | ForEach-Object { $_.Detail }) -join "`n") 'メッセージの ID の形（E001 など）が、参照のルールの「書き方」と合わない.*\{ID\}'
 }
 
+Test-Case 'Test-DesignConsistency: ルールに無い種類の一覧（クラス一覧など）も読み、一覧に無い ID と、番号・名前の食い違いを見つける。画面の見本の表は一覧とみなさない' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir 'クラス一覧.xlsx') ([ordered]@{ 'Sheet1' = @(@('クラスID', 'クラス名'), @('DTO-01-01', 'OrderSearchDto'), @('DTO-01-02', 'OrderEntryDto'), @('DTO-01-03', 'OrderDetailDto'), @('DTO-01-04', 'ShipmentDto'), @('DTO-01-05', '受注の結果')) })
+    New-SheetsBook (Join-Path $dir 'クラス設計書.xlsx') ([ordered]@{
+            '処理' = @(@('呼出クラスID', '呼出クラス名'), @('DTO-01-01', 'OrderSearchDto'), @('DTO-01-02', 'OrderDetailDto'), @('DTO-01-99', 'OrderDetailDto'), @('DTO-01-04', 'ShipmentDt'))
+            'メモ' = @(@('内容', '名前'), @('DTO-01-01（OrderSearchDto）に入れ、OrderEntryDto(DTO-01-03) を返す', ''), @('DTO-01-04', 'OrderEntryDto'), @('DTO-01-05（受注の結果を入れる）と DTO-01-01（検索用）', '')) })
+    # 画面設計書のファイル名の「顧客一覧」と見本の表は、一覧ではない
+    New-SheetsBook (Join-Path $dir '画面設計書_SCR001_顧客一覧.xlsx') ([ordered]@{ '概要' = @(, @('画面ID', 'SCR001', '画面名', '顧客一覧')); '見本' = @(@('顧客ID', '顧客名'), @('CUS001', '山田'), @('CUS002', '佐藤')); 'メモ' = @(, @('CUS009 を選ぶ', '')) })
+    # 番号の列に、クラスと同じ形のほかの種類の ID は無い。機能一覧は、ルールで読むファイルでも一覧として読む
+    New-SheetsBook (Join-Path $dir 'BD01_機能一覧.xlsx') ([ordered]@{ '機能' = @(@('機能ID', '機能名', '画面ID', '画面名'), @('F001', '検索', 'SCR001', '顧客一覧'), @('F002', '登録', 'SCR001', '顧客の一覧')) })
+    New-SheetsBook (Join-Path $dir 'メモ.xlsx') ([ordered]@{ 'メモ' = @(, @('機能', 'F002、F007')) })
+    $issues = Invoke-Consistency @{ Path = $dir; NoExcel = $true }
+    Assert-Equal @(
+        'エラー|クラス設計書.xlsx|処理!A4|クラス「DTO-01-99」が定義されていません',
+        'エラー|メモ.xlsx|メモ!B1|機能「F007」が定義されていません',
+        '警告|BD01_機能一覧.xlsx|機能!D3|画面「SCR001」の名前が違います（ここ: 顧客の一覧 / 画面設計書_SCR001_顧客一覧.xlsx（概要）: 顧客一覧）',
+        '警告|クラス設計書.xlsx|メモ!A2|クラスの番号と名前が合いません。DTO-01-03 は「OrderDetailDto」、「OrderEntryDto」は DTO-01-02 です（クラス一覧.xlsx（Sheet1））',
+        '警告|クラス設計書.xlsx|メモ!B3|クラスの番号と名前が合いません。DTO-01-04 は「ShipmentDto」、「OrderEntryDto」は DTO-01-02 です（クラス一覧.xlsx（Sheet1））',
+        '警告|クラス設計書.xlsx|処理!B3|クラスの番号と名前が合いません。DTO-01-02 は「OrderEntryDto」、「OrderDetailDto」は DTO-01-03 です（クラス一覧.xlsx（Sheet1））',
+        '警告|クラス設計書.xlsx|処理!B5|クラス「DTO-01-04」の名前が違います（ここ: ShipmentDt / クラス一覧.xlsx（Sheet1）: ShipmentDto）') `
+        ([string[]](Get-OrdinalSorted @($issues | Where-Object { $_.Level -ne '情報' } | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Level, $_.File, $_.Location, $_.Detail })))
+
+    $rest = @($issues | Where-Object { $_.Item -eq '未確認' } | ForEach-Object { $_.Detail }) -join "`n"
+    Assert-Match $rest '（1 件）: メモ\.xlsx' 'クラスID の列のあるクラス設計書は、確かめたファイル'
+
+    # 一覧の中の重複。同じ形の ID が、ほかの種類の一覧にあれば、書き間違いとみなさない
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir '一覧.xlsx') ([ordered]@{ 'クラス一覧' = @(@('クラスID', 'クラス名'), @('C001', 'AaaDto'), @('C002', 'BbbDto'), @('C002', 'CccDto'), @('C004', 'DddDto'), @('C005', 'EeeDto')); 'API一覧' = @(@('外部接続ID', '外部接続名'), @('C101', '在庫'), @('C102', '出荷')) })
+    New-SheetsBook (Join-Path $dir '設計.xlsx') ([ordered]@{ 'メモ' = @(, @('C001 から C101 を呼ぶ', 'C102')) })
+    $issues = Invoke-Consistency @{ Path = $dir; NoExcel = $true }
+    Assert-Equal @('クラス「C002」は、ほかの場所でも定義されています（クラス一覧!A3）') @($issues | Where-Object { $_.Level -ne '情報' } | ForEach-Object { $_.Detail })
+}
+
 Test-Case 'Test-DesignConsistency: -OutXlsx で指摘一覧（該当セルへのリンク付き）と種類ごとの数を保存し、設計書は変更しない' {
     $dir = Copy-Fixture 'consistency'
     $file = Join-Path $dir 'DD05_メッセージ一覧.xlsx'
@@ -231,7 +274,7 @@ Test-Case 'Test-DesignConsistency: -OutXlsx で指摘一覧（該当セルへの
     $null = Invoke-Consistency @{ Path = $dir; OutXlsx = $out }
     Assert-Equal $hash (Get-FileHash -LiteralPath $file).Hash
     $sheet = Read-XlsxSheet -Path $out -Index 1
-    Assert-Equal 18 $sheet.Rows.Count '見出しと 17 件（保存先のファイル自体は読まない）'
+    Assert-Equal 19 $sheet.Rows.Count '見出しと 18 件（保存先のファイル自体は読まない）'
     Assert-True (@($sheet.Links | Where-Object { $_.Location -eq "'メッセージ一覧'!A22" }).Count -eq 1) '重複定義のセルへのリンク'
     $stats = Read-XlsxSheet -Path $out -Index 2
     Assert-Equal @('指摘一覧', '定義と参照', 'CRUD') $stats.Sheets
@@ -439,7 +482,8 @@ Test-Case 'Test-DesignConsistency: 一覧ごとのファイル（BD01_・DD01_�
     $guide = 'Update-DuplicateId\.ps1）で、使っている設計書も一緒に振り直せます'
     Assert-True ((Get-HostText { $null = & $ConsistencyTool -Path @($detail, $upstream) 3>$null }) -notmatch $guide) '別々のファイルの一覧どうしの重複には、振り直しを案内しない'
     Assert-Match (Get-HostText { $null = & $ConsistencyTool -Path $consistencyDir 3>$null }) $guide '1 つの表の中の重複（メッセージ ID）'
-    Assert-Equal @('重複定義', '未確認') @($issues | ForEach-Object { $_.Item } | Select-Object -Unique) '一覧.xlsx は、名前から種類が分からない'
+    # 重複をどちらのファイルの指摘にするかは、読む順（一時フォルダの名前の順）で変わるので、並びは比べない
+    Assert-Equal @('名前の違い', '未確認', '重複定義') @(Get-OrdinalSorted @($issues | ForEach-Object { $_.Item } | Select-Object -Unique)) '一覧.xlsx は、名前から種類が分からない（テーブルの名前は、使っている所として比べる）'
     Assert-Match @($issues | Where-Object Item -eq '重複定義')[0].Detail '一覧のほかの行にも書かれています.*-BasicDesign で基本設計書を指定してください'
     # -BasicDesign: 名前に「基本設計」の無いファイル（一覧.xlsx）も、基本設計書の一覧のルールで読む
     $issues = Invoke-Consistency @{ Path = $detail; BasicDesign = $upstream }

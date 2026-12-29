@@ -1844,23 +1844,24 @@ function Get-ColumnIds {
 function Get-OtherIds {
     #     設計書の中で、ほかの種類の番号を付けている列（イベントID・項目ID・機能ID など）の値。シートのすべてのセルから ID を探すとき、
     #     同じ形の番号（イベントの E001 と、メッセージの E001）を取り違えないようにする（Book は ConvertTo-DesignBooks の結果の 1 冊）
-    #     戻り値: @{ Ids = ID（大文字）→ $true; Cells = 「シート|行|列」→ $true }
+    #     戻り値: @{ Ids = ID（大文字）→ 種類（イベント など）; Cells = 「シート|行|列」→ 種類 }
     param($Book)
     $ids = @{}; $cells = @{}
     $rx = [regex]'^(イベント|画面項目|項目|機能|処理|ボタン|帳票項目|帳票|バッチ|ジョブ|テストケース|テスト|ケース|要件|課題|指摘|レコード|ファイル|テーブル|カラム|API|SQL)(ID|番号|No\.?)$'
     foreach ($sheetName in $Book.Sheets.Keys) {
         $grid = $Book.Sheets[$sheetName]
-        $open = @{}   # 列 → この列は、ほかの種類の番号の列
+        $open = @{}   # 列 → 種類
         foreach ($row in $grid.Rows) {
             $labels = $grid.Labels[$row]
             foreach ($col in $grid.Cols[$row]) {
-                if ($rx.IsMatch($labels[$col])) { $open[$col] = $true; continue }
+                $head = $rx.Match($labels[$col])
+                if ($head.Success) { $open[$col] = $head.Groups[1].Value; continue }
                 if (-not $open.ContainsKey($col)) { continue }
                 $v = ([string]$grid.Cells[$row][$col]).Normalize($script:Nfkc).Trim()
                 # 番号の並びが終わったら（次の節の文など）、その列はそこまで
                 if ($v -notmatch '^[A-Za-z][A-Za-z0-9_\-]*$') { $open.Remove($col); continue }
-                $ids[$v.ToUpperInvariant()] = $true
-                $cells['{0}|{1}|{2}' -f $sheetName, $row, $col] = $true
+                $ids[$v.ToUpperInvariant()] = $open[$col]
+                $cells['{0}|{1}|{2}' -f $sheetName, $row, $col] = $open[$col]
             }
         }
     }

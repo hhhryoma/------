@@ -96,7 +96,7 @@ foreach ($r in (Read-CsvFile $Rules @('区分', '種類', 'ファイル名', '�
         Headers = @(([string]$r.'見出し') -split '/' | ForEach-Object { ConvertTo-Label $_ } | Where-Object { $_ })
         Column = (ConvertTo-Field $r.'列'); Name = (ConvertTo-Field $r.'名前'); Parent = (ConvertTo-Field $r.'親'); From = (ConvertTo-Field $r.'元')
         Pattern = $null; PatternText = ''; AllowDuplicate = (([string]$r.'重複').Trim() -eq '可')
-        Found = $false
+        Found = $false; Generic = $false
         # 2 段階目で足した列（無い CSV も読める）
         Attributes = (ConvertTo-Attributes ([string]$r.'属性') $ruleWhere)
         CheckUnused = (@('確認', '○', '〇', '1') -contains ([string]$r.'未使用').Trim()); Crud = ([string]$r.'CRUD').Trim().ToUpperInvariant()
@@ -302,7 +302,8 @@ function Get-RefGroup {
 
 function Add-Reference {
     #     From: 参照元（ルールの「元」）の ID の一覧。1 つのセルに複数の ID が書かれていれば、ID ごとに組み合わせ・CRUD 図に入れる
-    #     OtherIds: この設計書で、ほかの種類の番号（イベントID など）として使っている ID。この種類の定義に無ければ、参照とみなさない
+    #     OtherIds: この設計書で、ほかの種類の番号（イベントID など）として使っている ID → 種類（すべてのセルから探すとき）。
+    #               この種類の定義に無い ID が、ほかの種類の番号か、ほかの種類の定義にあれば、参照とみなさない
     param($Rule, [string] $Text, [string[]] $From, $Book, [string] $Sheet, [int] $Row, [int] $Col, $Attrs, $OtherIds)
     if (-not $Text) { return }
     $matches2 = $Rule.Pattern.Matches($Text.Normalize($nfkc))
@@ -317,7 +318,7 @@ function Add-Reference {
         $key = ConvertTo-Key $id
         if ($parent) { $shown = '{0}.{1}' -f $parent, $id; $key = '{0}.{1}' -f (ConvertTo-Key $parent), $key }
         if ($excludeRx -and $excludeRx.IsMatch($shown)) { continue }
-        if ($OtherIds -and $OtherIds.ContainsKey($key) -and -not $definedKeys.ContainsKey(('{0}|{1}' -f $Rule.Kind, $key))) { continue }
+        if ($OtherIds -and -not $definedKeys.ContainsKey(('{0}|{1}' -f $Rule.Kind, $key)) -and (($OtherIds.ContainsKey($key) -and $OtherIds[$key] -ne $Rule.Kind) -or $anyKeys.ContainsKey($key))) { continue }
         # CRUD 図: 「書き方」の (?<crud>...) か、ルールの「CRUD」。カラムの参照（T_ORDER.ORDER_NO）はテーブルへの操作として数える
         $letters = $Rule.Crud
         if ($m.Groups['crud'].Success) { $letters = $m.Groups['crud'].Value }
@@ -367,7 +368,10 @@ function Read-References {
                 foreach ($col in $grid.Cols[$row]) {
                     # 一致しないセルが大半なので、先に確かめてから記録する
                     if (-not $Rule.Pattern.IsMatch($cells[$col].Normalize($nfkc))) { continue }
-                    if ($others.Cells.Count -gt 0 -and $others.Cells.ContainsKey(('{0}|{1}|{2}' -f $s, $row, $col))) { continue }
+                    $place = '{0}|{1}|{2}' -f $s, $row, $col
+                    if ($others.Cells.ContainsKey($place) -and $others.Cells[$place] -ne $Rule.Kind) { continue }
+                    # 一覧の ID のセルは、使っている所ではない
+                    if ($Rule.Generic -and $definedCells.ContainsKey(('{0}|{1}|{2}' -f $Rule.Kind, $Book.Path, $place))) { continue }
                     Add-Reference $Rule $cells[$col] $fromLabel $Book $s $row $col $null $others.Ids
                 }
             }
@@ -420,17 +424,81 @@ function Read-References {
     }
 }
 
+function Find-GenericLists {
+    #     ルールに無い種類の一覧（クラスID・クラス名 など、「〜ID」と「〜名」の列のある表）を探す。
+    #     ファイルかシートの名前に「一覧」「リスト」「台帳」があるもの。無ければ「定義」があるもの。
+    #     ルールで読むファイル（画面設計書など）は、画面の見本の表などを一覧と間違えないよう、シートの名前が「クラス一覧」のようなものと、
+    #     ファイルの名前が「機能一覧」「BD01_機能一覧」のように始まるものだけ（画面設計書_SCR001_顧客一覧 は違う）
+    #     戻り値: @{ Kind = クラス; IdLabel = クラスID; NameLabel = クラス名; Book; Sheet } の一覧
+    $found = New-Object System.Collections.Generic.List[object]
+    foreach ($bookPath in $bookPaths) {
+        $book = $books[$bookPath]
+        $fileName = [System.IO.Path]::GetFileNameWithoutExtension($book.Path)
+        $known = @($ruleList | Where-Object { $_.FileRx -and -not $_.FileRx.ToString().StartsWith('^(?!') -and $_.FileRx.IsMatch($fileName) }).Count -gt 0
+        foreach ($s in $book.Sheets.Keys) {
+            $grid = $book.Sheets[$s]
+            $names = @($s, $fileName)
+            $rank = 0
+            if (@($names | Where-Object { $_ -match '一覧|リスト|台帳' }).Count -gt 0) { $rank = 1 } elseif (@($names | Where-Object { $_ -match '定義' }).Count -gt 0) { $rank = 2 } else { continue }
+            $seen = @{}
+            foreach ($row in $grid.Rows) {
+                $labels = $grid.Labels[$row]
+                foreach ($col in $grid.Cols[$row]) {
+                    $hm = [regex]::Match($labels[$col], '^(.+?)(?:ID|番号|コード|CD)$')
+                    if (-not $hm.Success -or $seen.ContainsKey($labels[$col])) { continue }
+                    $kind = $hm.Groups[1].Value
+                    # ルールにある種類・画面やテーブルごとに付ける番号・管理表の番号
+                    if ($kinds0.ContainsKey($kind) -or $kind -match '^[\x00-\x7F]+$' -or $kind -match '(?:項目|イベント|アクション|処理|ボタン|カラム|列|手順|ステップ|テスト|ケース|課題|障害|バグ|指摘|要件|担当者?|社員|会社|部署|部門|区分)$' -or $kind -match '^(?:遷移|参照|関連|対応|呼出|呼び出し|起動|親|上位|前|次)') { continue }
+                    if ($known -and $s -notmatch ([regex]::Escape($kind) + '.*(?:一覧|リスト|台帳|定義)') -and $fileName -notmatch ('^(?:[A-Za-z0-9０-９]+[_\-. 　]+)*' + [regex]::Escape($kind) + '(?:一覧|リスト|台帳|定義)')) { continue }
+                    $nameLabel = @(@("${kind}名", "${kind}名称", "${kind}名（物理）", "${kind}名（論理）") | ForEach-Object { ConvertTo-Label $_ } | Where-Object { $labels.Values -contains $_ })[0]
+                    if (-not $nameLabel) { continue }
+                    $seen[$labels[$col]] = $true
+                    $ids = @(foreach ($t in (Find-DesignTables $grid @($labels[$col], $nameLabel) $labels[$col])) { foreach ($dr in $t.Rows) { ConvertTo-Key ([string]$dr.Cells[$t.ColumnOf[$labels[$col]]]) } })
+                    $ids = @($ids | Where-Object { $_ })
+                    # 番号のある ID が 2 つ以上並んでいて、くり返しの少ないもの（くり返すものは、使っている所の表）
+                    if ($ids.Count -lt 2 -or @($ids | Where-Object { Get-IdShape $_ }).Count * 2 -lt $ids.Count -or @($ids | Select-Object -Unique).Count * 5 -lt $ids.Count * 4) { continue }
+                    $found.Add([pscustomobject]@{ Kind = $kind; IdLabel = $labels[$col]; NameLabel = $nameLabel; Book = $book; Sheet = $s; Rank = $rank })
+                }
+            }
+        }
+    }
+    # 「一覧」があれば、同じ種類の「定義」の名前のファイル（クラス定義書など）は、使っている所とみなす
+    foreach ($x in $found) { if (@($found | Where-Object { $_.Kind -eq $x.Kind -and $_.Rank -lt $x.Rank }).Count -eq 0) { $x } }
+}
+
 # 重複の 2 つ目などが OS によって変わらないよう、パスの順に読む
 $bookPaths = [string[]]@($books.Keys)
 [Array]::Sort($bookPaths, [StringComparer]::Ordinal)
 # 先に定義と一覧をすべて読み、その ID の形（{ID}）で参照を探す
 $definedKeys = @{}   # 種類|キー（定義と一覧）
+$anyKeys = @{}       # キー（どの種類かを問わない。親のあるものを除く）
+$definedCells = @{}  # 種類|ファイル|シート|行|列（定義と一覧の ID のセル）
+$kinds0 = @{}
+foreach ($rule in $ruleList) { $kinds0[$rule.Kind] = $true }
 $otherIds = @{ Path = ''; Found = $null }
 foreach ($readRefs in @($false, $true)) {
     if ($readRefs) {
+        # ルールに無い種類の一覧（クラス一覧など）: ID の形で、すべてのセルから使っている所を探す
+        foreach ($g in @(Find-GenericLists | Group-InOrder { $_.Kind + '|' + $_.IdLabel + '|' + $_.NameLabel })) {
+            $first = $g.Group[0]
+            $new = { param([string] $Section) [pscustomobject]@{
+                    Line = 10000 + $ruleList.Count; Section = $Section; Kind = $first.Kind; FileRx = $null; SheetRx = $null; Headers = @(); Column = $null; Name = $null; Parent = $null; From = $null
+                    Pattern = $null; PatternText = ''; AllowDuplicate = $false; Found = $true; Generic = $true; Attributes = @(); CheckUnused = $false; Crud = ''
+                } }
+            $rule = & $new '定義'
+            $rule.Headers = @($first.IdLabel, $first.NameLabel); $rule.Column = ConvertTo-Field $first.IdLabel; $rule.Name = ConvertTo-Field $first.NameLabel
+            foreach ($x in $g.Group) { [void](Read-TableDefinitions $rule $x.Book @($x.Sheet)) }
+            $ruleList.Add($rule)
+            if (@($ruleList | Where-Object { $_.Generic -and $_.Section -eq '参照' -and $_.Kind -eq $first.Kind }).Count -gt 0) { continue }
+            $rule = & $new '参照'
+            $rule.PatternText = '(?<![A-Za-z0-9])(?<id>{ID})(?![A-Za-z0-9])'
+            $ruleList.Add($rule)
+        }
         $idsOf = @{}
         foreach ($d in $defs) {
             $definedKeys['{0}|{1}' -f $d.Kind, $d.Key] = $true
+            if (-not $d.ParentKey) { $anyKeys[$d.Key] = $true }
+            $definedCells['{0}|{1}|{2}|{3}|{4}' -f $d.Kind, $d.Place.Path, $d.Place.Sheet, $d.Place.Row, $d.Place.Col] = $true
             if (-not $idsOf.ContainsKey($d.Kind)) { $idsOf[$d.Kind] = New-Object System.Collections.Generic.List[string] }
             $idsOf[$d.Kind].Add($d.Id)
         }
@@ -863,6 +931,86 @@ foreach ($ref in $refs) {
     if ($ref.Attrs -and $d.Attrs) { Test-Attributes $ref $d }
 }
 
+# 名前の違い: 使っている所で、ID の横（同じ行の「画面名」などの列）や、（ ）の中に書いた名前が、定義・一覧の名前と違う
+$nameOwners = @{}   # 種類 → 名前（比べる形）→ その名前の ID のキー
+foreach ($kind in $index.Keys) {
+    if (@($index[$kind].Parents.Keys).Count -gt 0) { continue }
+    $byName = @{}
+    foreach ($d in $defs) {
+        if ($d.Kind -ne $kind -or -not $d.Name) { continue }
+        $n = (ConvertTo-Label $d.Name).ToUpperInvariant()
+        if (-not $byName.ContainsKey($n)) { $byName[$n] = @{} }
+        $byName[$n][$d.Key] = $d
+    }
+    if ($byName.Count -gt 0) { $nameOwners[$kind] = $byName }
+}
+$nameChecked = @{}
+function Test-WrittenName {
+    #     使っている所に書いた名前（Text）を、ID（Key）の名前と比べる。OtherOnly: 同じ種類のほかの ID の名前のときだけ知らせる
+    param([string] $Kind, [string] $Key, [string] $Text, $Place, [bool] $OtherOnly)
+    $n = (ConvertTo-Label $Text).ToUpperInvariant()
+    if (-not $n) { return }
+    $names = $nameOwners[$Kind]
+    $d = $index[$Kind].ById[$Key]
+    if (-not $d.Name) { return }
+    if ($names.ContainsKey($n) -and $names[$n].ContainsKey($Key)) { return }
+    $where2 = '{0}（{1}）' -f $d.Place.File, $d.Place.Sheet
+    if ($names.ContainsKey($n)) {
+        $o = @($names[$n].Values | Sort-Object Key)[0]
+        Add-Issue '警告' '名前の違い' ('{0}の番号と名前が合いません。{1} は「{2}」、「{3}」は {4} です（{5}）' -f $Kind, $d.Id, $d.Name, $o.Name, $o.Id, $where2) $Place $Kind
+    }
+    elseif (-not $OtherOnly) { Add-Issue '警告' '名前の違い' ('{0}「{1}」の名前が違います（ここ: {2} / {3}: {4}）' -f $Kind, $d.Id, $Text.Trim(), $where2, $d.Name) $Place $Kind }
+}
+if ($nameOwners.Count -gt 0) {
+    $kindNames = @($nameOwners.Keys | Sort-Object @{ e = { -$_.Length } }, @{ e = { $_ } } | ForEach-Object { [regex]::Escape($_) }) -join '|'
+    $idLabelRx = New-RuleRegex ('^(?<pre>.*?)(?<kind>{0})(?:ID|番号|コード|CD)$' -f $kindNames) '見出し'
+    foreach ($bookPath in $bookPaths) {
+        $book = $books[$bookPath]
+        foreach ($s in $book.Sheets.Keys) {
+            $grid = $book.Sheets[$s]
+            $pairs = @()   # いまの表の、ID の列と名前の列
+            foreach ($row in $grid.Rows) {
+                $labels = $grid.Labels[$row]
+                $new = @(foreach ($col in $grid.Cols[$row]) {
+                        $hm = $idLabelRx.Match($labels[$col])
+                        if (-not $hm.Success) { continue }
+                        $stem = $hm.Groups['pre'].Value + $hm.Groups['kind'].Value
+                        foreach ($c2 in $grid.Cols[$row]) { if ($c2 -ne $col -and @("${stem}名", "${stem}名称", $stem) -contains $labels[$c2]) { [pscustomobject]@{ Kind = $hm.Groups['kind'].Value; Id = $col; Name = $c2 }; break } }
+                    })
+                if ($new.Count -gt 0) { $pairs = $new; continue }
+                if ($pairs.Count -eq 0) { continue }
+                foreach ($p in $pairs) {
+                    if (-not $grid.Cells[$row].ContainsKey($p.Id) -or -not $grid.Cells[$row].ContainsKey($p.Name)) { continue }
+                    $key = ConvertTo-Key $grid.Cells[$row][$p.Id]
+                    if (-not $index[$p.Kind].ById.ContainsKey($key) -or $definedCells.ContainsKey(('{0}|{1}|{2}|{3}|{4}' -f $p.Kind, $book.Path, $s, $row, $p.Id))) { continue }
+                    $nameChecked['{0}|{1}|{2}|{3}|{4}' -f $p.Kind, $book.Path, $s, $row, $p.Id] = $true
+                    # メッセージの文は、{0} を項目の名前に置き換えて書くことがあるので、ほかのメッセージの文のときだけ
+                    Test-WrittenName $p.Kind $key $grid.Cells[$row][$p.Name] (New-Place $book $s $row $p.Name) ($p.Kind -eq 'メッセージ')
+                }
+            }
+        }
+    }
+    foreach ($ref in $refs) {
+        if (-not $nameOwners.ContainsKey($ref.Kind) -or -not $index[$ref.Kind].ById.ContainsKey($ref.Key)) { continue }
+        $pl = $ref.Place
+        $raw = $ref.Raw.Normalize($nfkc)
+        if ($ref.Rule.Generic -and $raw.Trim() -eq $ref.Shown) {
+            # 見出しの無い表などで、ID だけを書いたセルの右のセルが、ほかの ID の名前
+            if ($nameChecked.ContainsKey(('{0}|{1}|{2}|{3}|{4}' -f $ref.Kind, $pl.Path, $pl.Sheet, $pl.Row, $pl.Col))) { continue }
+            $cells = $books[$pl.Path].Sheets[$pl.Sheet].Cells[$pl.Row]
+            $next = @($cells.Keys | Where-Object { $_ -gt $pl.Col } | Sort-Object)[0]
+            if ($next) { Test-WrittenName $ref.Kind $ref.Key $cells[$next] (New-Place $books[$pl.Path] $pl.Sheet $pl.Row $next) $true }
+            continue
+        }
+        # DTO-01-02（OrderSearchDto）・受注登録（SCR002）
+        $id = [regex]::Escape($ref.Shown)
+        $am = [regex]::Match($raw, $id + '\s*[(「『:]\s*([^()「」『』、,。\s↵][^()「」『』、,。↵]*)')
+        if ($am.Success) { Test-WrittenName $ref.Kind $ref.Key $am.Groups[1].Value $pl $true; continue }
+        $bm = [regex]::Match($raw, '([^()「」『』、,。\s↵]+)\s*[(]\s*' + $id + '\s*[)]')
+        if ($bm.Success) { Test-WrittenName $ref.Kind $ref.Key $bm.Groups[1].Value $pl $true }
+    }
+}
+
 # 未使用: どこからも参照されていない定義（ルールの「未使用」が「確認」の種類だけ）。
 # 子の種類（カラムの親はテーブル）への参照があれば、親の定義も使っているとみなす
 $parentKindOf = @{}
@@ -916,10 +1064,11 @@ foreach ($k in $unchecked.Keys) {
 }
 
 # ファイルの名前か見出しがルールと合わず、表を読んでいないファイル（黙っていると、食い違いが無いように見えるため）。
-# 「E0001」のような ID だけを、どのファイルからも探すルール（見出しが無く、ファイル名も決めていないか「～でない」だけのもの）で見つけた参照は数えない
+# 「E0001」のような ID だけを、どのファイルからも探すルール（見出しが無く、ファイル名も決めていないか「～でない」だけのもの）で見つけた参照は数えない。
+# ただし、クラス一覧などの ID だけを書いたセル（表の「呼出クラスID」の列など）があれば、確かめたファイルとみなす
 $handled = @{}
 foreach ($d in $defs) { $handled[$d.Place.Path] = $true }
-foreach ($ref in $refs) { if ($ref.Rule.Headers.Count -gt 0 -or ($ref.Rule.FileRx -and -not $ref.Rule.FileRx.ToString().StartsWith('^(?!'))) { $handled[$ref.Place.Path] = $true } }
+foreach ($ref in $refs) { if ($ref.Rule.Headers.Count -gt 0 -or ($ref.Rule.Generic -and $ref.Raw.Normalize($nfkc).Trim() -eq $ref.Shown) -or ($ref.Rule.FileRx -and -not $ref.Rule.FileRx.ToString().StartsWith('^(?!'))) { $handled[$ref.Place.Path] = $true } }
 $unhandled = @($bookPaths | Where-Object { -not $handled.ContainsKey($_) } | ForEach-Object { $books[$_].File })
 if ($unhandled.Count -gt 0) {
     $detail = 'ファイルの名前と見出しから設計書の種類が分からないため、表を確かめていないファイル（{0} 件）: {1}。設計書なら、名前に「画面設計書」「テーブル定義書」などを入れるか、-Rules（画面では「詳細な設定」の「参照のルール（CSV）」）を社内の名前と見出しに合わせてください' -f $unhandled.Count, (Join-FileName $unhandled)
