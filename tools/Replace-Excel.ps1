@@ -161,14 +161,18 @@ class WrittenText {
         $newline = "`n"
         if ($text.Contains("`r`n")) { $newline = "`r`n" }
         $edits = New-Object System.Collections.Generic.List[object]
+        $end = 0   # 前の変える部分の終わり
         foreach ($p in $parts) {
             $from = $p[0]; $to = $p[1]; $from2 = $p[2]; $to2 = $p[3]
-            # 足すだけのところは、隣の文字と一緒に置き換える（隣の文字と同じ書式になる）
+            # 足すだけのところは、隣の文字と一緒に置き換える（隣の文字と同じ書式になる）。前の変える部分のすぐ後ろなら、そこに足す（「E001」→「(E001)」など）
+            $join = $false
             if ($from -eq $to) {
-                if ($from -gt 0) { $from--; $from2-- } elseif ($to -lt $a.Length) { $to++; $to2++ } else { continue }
+                if ($from -gt $end) { $from--; $from2-- } elseif ($edits.Count -gt 0) { $join = $true } elseif ($to -lt $a.Length) { $to++; $to2++ } else { continue }
             }
             $added = ''
             for ($k = $from2; $k -lt $to2; $k++) { $added += $z[$k] }
+            if ($join) { $edits[$edits.Count - 1].New += $added.Replace('↵', $newline); continue }
+            $end = $to
             $first = $start[$from]; $last = $start[$to]
             if ($null -ne $at) { $first = $at[$first]; $last = $at[$last] }
             $edits.Add([WrittenEdit]::new($first, $last - $first, $text.Substring($first, $last - $first), $added.Replace('↵', $newline)))
