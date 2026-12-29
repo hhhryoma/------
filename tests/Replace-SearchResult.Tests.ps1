@@ -132,6 +132,45 @@ Test-Case 'Replace-Excel -SearchResult: 同じ文字のセルも、場所ごと�
     Assert-WellFormed $file
 }
 
+Test-Case 'Replace-Excel -SearchResult: どんな直し方でも、書いたとおりの文になる（前後に足す・途中を変える・改行や書式の分かれた文字）' {
+    # 決まった組と、文字の並びを変えて作った組（元の文, 書く文）
+    $pairs = New-Object System.Collections.Generic.List[object]
+    foreach ($p in @(@('E001', '(E001)'), @('注', '【注】'), @("E001`nの説明", '(E001)↵の説明'), @('E001 と E002', '(E001) と (E002)'), @('受注', '新受注一覧'), @('E001', 'E001、E002'), @('受注一覧', '一覧'))) { $pairs.Add($p) }
+    $random = New-Object System.Random 7
+    $parts = @('受', '注', '一覧', 'E001', 'b', '（', '）', '、', ' ', '↵')
+    $make = { param($max) (-join @(for ($n = $random.Next(1, $max); $n -gt 0; $n--) { $parts[$random.Next($parts.Count)] })).Trim(' ', '↵') }
+    while ($pairs.Count -lt 260) {
+        $old = & $make 7; $new = & $make 8
+        if ($old -and $new -and $old -cne $new) { $pairs.Add(@($old.Replace('↵', "`n"), $new)) }
+    }
+    $dir = New-TestDir
+    $plain = Join-Path $dir '1.xlsx'; $rich = Join-Path $dir '2.xlsx'
+    foreach ($file in $plain, $rich) { New-SheetsBook $file ([ordered]@{ 'S' = @($pairs | ForEach-Object { , @($_[0]) }) }) }
+    # 2 冊目は、文字の途中で書式を分ける
+    Edit-ZipText $rich 'xl/worksheets/sheet1.xml' {
+        param($t)
+        [regex]::Replace($t, '<is><t[^>]*>([^<&]{2,})</t></is>', {
+                param($m)
+                $text = $m.Groups[1].Value; $at = [int][math]::Floor($text.Length / 2)
+                '<is><r><t xml:space="preserve">{0}</t></r><r><rPr><b/></rPr><t xml:space="preserve">{1}</t></r></is>' -f $text.Substring(0, $at), $text.Substring($at)
+            })
+    }
+    Assert-Match (Read-PartText $rich 'xl/worksheets/sheet1.xml') '<rPr><b/></rPr>'
+
+    $list = New-WrittenList $dir
+    $texts = @{}
+    foreach ($r in (Get-WrittenRow $list)) { if ($r.Kind -eq '値') { $texts[$r.No] = $pairs[[int]($r.Place -replace '^S!A') - 1][1] } }
+    Set-WrittenText $list $texts
+    $r = Invoke-Written $list
+    Assert-Equal '' $r.Notice
+    foreach ($file in $plain, $rich) {
+        $now = @(& $SearchExcel '(?s).' -Path $file -Target Value 6>$null)
+        Assert-Equal $pairs.Count $now.Count
+        $wrong = @(for ($i = 0; $i -lt $pairs.Count; $i++) { if ($now[$i].Text -cne $pairs[$i][1]) { '「{0}」→「{1}」が「{2}」になる' -f $pairs[$i][0], $pairs[$i][1], $now[$i].Text } })
+        Assert-Equal @() $wrong (Split-Path $file -Leaf)
+    }
+}
+
 Test-Case 'Replace-Excel -SearchResult: 置き換えられない行は、理由と一緒に知らせて、結果の Excel にも残す' {
     $dir = New-TestDir
     $file = Join-Path $dir '一覧.xlsx'
