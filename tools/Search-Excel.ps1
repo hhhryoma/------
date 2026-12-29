@@ -1280,13 +1280,64 @@ function Search-ComWorkbook {
 # ---------------------------------------------------------------- 検索結果を xlsx に保存
 
 
+function Get-HitSpans {
+    #     見つかった文（結果の「内容」。改行は ↵）の中で、一致した部分（先頭の位置, 長さ）。どこが一致したか分からなければ空
+    param([string] $Text, [string] $Kind)
+
+    $plain = $Text.Replace('↵', "`n")
+    $found = {
+        param([string] $Line, $At)
+        # At: Line の位置 → Text の位置（$null なら同じ）
+        $map = $null
+        if ($IgnoreWidth) {
+            # 半角・全角をそろえると長さが変わるので、文字ごと（濁点などは前の文字と一緒）にそろえて、元の位置を覚える
+            $sb = New-Object System.Text.StringBuilder
+            $map = New-Object System.Collections.Generic.List[int]
+            $ends = New-Object System.Collections.Generic.List[int]
+            foreach ($c in [regex]::Matches($Line, '(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|[\s\S])[\p{M}\uFF9E\uFF9F]*')) {
+                $n = $c.Value.Normalize($nfkc)
+                [void]$sb.Append($n)
+                for ($k = 0; $k -lt $n.Length; $k++) { $map.Add($c.Index); $ends.Add($c.Index + $c.Length) }
+            }
+            $whole = $sb.ToString()
+            if ($whole -cne $Line.Normalize($nfkc)) { return }
+            $Line = $whole
+        }
+        foreach ($m in $rx.Matches($Line)) {
+            if ($m.Length -eq 0) { continue }
+            $a = $m.Index; $b = $m.Index + $m.Length
+            if ($null -ne $map) { $a = $map[$a]; $b = $ends[$b - 1] }
+            if ($null -ne $At) { $a = $At[$a]; $b = $At[$b - 1] + 1 }
+            , @($a, ($b - $a))
+        }
+    }
+    $spans = @(& $found $plain $null)
+    if ($spans.Count -eq 0 -and $plain -cne $Text) { $spans = @(& $found $Text $null) }
+    # 図形の文字は、改行をまたいでも見つける（Test-ShapeTextMatch）
+    if ($plain.IndexOf([char]10) -ge 0 -and ($spans.Count -eq 0 -or $Kind -eq '図形')) {
+        $at = New-Object System.Collections.Generic.List[int]
+        for ($i = 0; $i -lt $plain.Length; $i++) { if ($plain[$i] -ne [char]10) { $at.Add($i) } }
+        $spans += @(& $found $plain.Replace("`n", '') $at)
+    }
+    if ($spans.Count -eq 0) {
+        # 表のセルやグラフの文字は 1 つずつ見つける（^受注番号$ など）ので、分けて見る
+        foreach ($p in [regex]::Matches($plain, '(?:(?!\n| \| )[\s\S])+')) { foreach ($s in @(& $found $p.Value $null)) { $spans += , @(($p.Index + $s[0]), $s[1]) } }
+    }
+    return , $spans
+}
+
 function Export-HitsToXlsx {
     #     検索結果を xlsx に書き出す（Excel 不要）。「置換後」に変えたい文を書いて保存すると、Replace-Excel.ps1 -SearchResult で書いた行だけを置き換えられる。
-    #     「場所」列は、クリックすると該当ファイルのそのセルが開くハイパーリンクにする。
+    #     「場所」列は、クリックすると該当ファイルのそのセルが開くハイパーリンクにする。「内容」の見つかった文字は、赤い太字にする
     param($Hits, [string] $FilePath)
 
     $rows = New-Object System.Collections.Generic.List[object]
+    $mark = "$([char]0xFDD2)`$0$([char]0xFDD3)"   # 一致した文字を、強調の印（Add-HitMark）で囲む
     foreach ($h in $Hits) {
+        # 改行が無く、全角・半角を区別するとき（ほとんどがこの形）は、見つけたときと同じ正規表現でそのまま印を付ける
+        $text = $h.Text
+        if (-not $IgnoreWidth -and $text.IndexOf([char]0x21B5) -lt 0) { $text = $rx.Replace($text, $mark) }
+        if ($text.Length -eq $h.Text.Length) { $text = Add-HitMark $h.Text (Get-HitSpans $h.Text $h.Kind) }
         # シート名のヒットや位置不明の図形は A1 にリンクする
         $cell = $h.Cell
         if (-not $cell) { $cell = 'A1' }
@@ -1294,7 +1345,7 @@ function Export-HitsToXlsx {
         $location = $null
         if ($h.Sheet -and -not (Test-WordFile $h.Path)) { $location = "'{0}'!{1}" -f $h.Sheet.Replace("'", "''"), $cell }
         $rows.Add(@{
-            Values = @($h.File, $h.Location, $h.Sheet, $h.Cell, $h.Kind, $h.Text, '', $h.Name, $h.Path)
+            Values = @($h.File, $h.Location, $h.Sheet, $h.Cell, $h.Kind, @{ Marked = $text }, '', $h.Name, $h.Path)
             Link   = @{ Column = 1; Path = $h.Path; Location = $location; Tooltip = ('{0} を開く' -f $h.File) }
         })
     }
@@ -1802,7 +1853,7 @@ if ($Open -and $allHits.Count -gt 0) { Show-HitPicker -Hits $allHits }
 # .PARAMETER OutXlsx
 #     結果を Excel ファイル（.xlsx）に保存します。Excel がなくても作成できます。
 #     「場所」列はハイパーリンクになっており、クリックすると該当ファイルのそのセルが開きます。
-#     見出し行の固定とオートフィルターを設定済みです。
+#     見つかった文字は、「内容」の列で赤い太字になります。見出し行の固定とオートフィルターを設定済みです。
 #     「置換後」の列に変えた後の文を書いて保存すると、Replace-Excel.ps1 -SearchResult で、書いた行だけを置き換えられます。
 #
 # .PARAMETER Extensions

@@ -4135,13 +4135,93 @@ if ($notMoved.Count -gt 0 -and $linksWritten) { Write-Warning ('ほかのファ�
 
 $results
 
+function Get-ChangedSpans {
+    #     置換前・置換後の文（一覧に出す形。改行は ↵）の中で、変わる部分。返り値: Old・New（先頭の位置, 長さ の並び）。
+    #     置換の規則をもう一度当てて求め、結果が置換後の文と同じときだけ使う。違うとき（一覧に書いた文への置き換え・リンク・名前の置き換えなど）は、2 つの文を比べて求める
+    param([string] $Before, [string] $After)
+
+    $old = New-Object System.Collections.Generic.List[object]
+    $new = New-Object System.Collections.Generic.List[object]
+    if ($Before -ceq $After) { return @{ Old = $old; New = $new } }
+    $text = $Before.Replace('↵', "`n")
+    # 変えた部分。O・OL: 置換前の文での位置と長さ、N・NL: いまの文での位置と長さ
+    $spans = New-Object System.Collections.Generic.List[object]
+    if ($null -eq $script:Written) {
+        foreach ($rule in $script:Rules) {
+            $found = $rule.Rx.Matches($text)
+            if ($found.Count -eq 0) { continue }
+            $protected = @()
+            if ($rule.Protect) { $protected = @($rule.Protect.Matches($text)) }
+            # 後ろから当てると、前の部分の位置が変わらない
+            for ($i = $found.Count - 1; $i -ge 0; $i--) {
+                $m = $found[$i]
+                if ($m.Length -eq 0 -or (Test-ProtectedMatch $rule $protected $m.Index $m.Length)) { continue }
+                $to = Get-RuleReplacement $rule $m
+                $text = $text.Substring(0, $m.Index) + $to + $text.Substring($m.Index + $m.Length)
+                $delta = $to.Length - $m.Length
+                # 前の規則で変えた部分と重なれば、1 つの部分にまとめる
+                $from = $m.Index; $end = $m.Index + $m.Length
+                $shiftFrom = 0; $shiftEnd = 0
+                $rest = New-Object System.Collections.Generic.List[object]
+                foreach ($s in $spans) {
+                    $gap = $s.OL - $s.NL
+                    if ($s.N + $s.NL -le $m.Index) { $shiftFrom += $gap; $shiftEnd += $gap; $rest.Add($s) }
+                    elseif ($s.N -ge $m.Index + $m.Length) { $s.N += $delta; $rest.Add($s) }
+                    else {
+                        $shiftEnd += $gap
+                        $from = [math]::Min($from, $s.N); $end = [math]::Max($end, $s.N + $s.NL)
+                    }
+                }
+                $rest.Add(@{ O = $from + $shiftFrom; OL = $end + $shiftEnd - $from - $shiftFrom; N = $from; NL = $end + $delta - $from })
+                $spans = $rest
+            }
+        }
+    }
+    if ($spans.Count -gt 0 -and $text -ceq $After.Replace('↵', "`n")) {
+        foreach ($s in $spans) { $old.Add(@($s.O, $s.OL)); $new.Add(@($s.N, $s.NL)) }
+        return @{ Old = $old; New = $new }
+    }
+    $shift = 0
+    foreach ($e in ([WrittenText]::new($Before, $After, $false)).Matches($Before)) {
+        $o = $e.Index; $ol = $e.Length; $to = $e.New.Replace("`n", '↵'); $n = $e.Index + $shift; $nl = $to.Length
+        $shift += $nl - $ol
+        # 足しただけの部分は、足した文字だけを強調する
+        if ($to.StartsWith($e.Value, [System.StringComparison]::Ordinal)) { $n += $ol; $nl -= $ol; $ol = 0 }
+        elseif ($to.EndsWith($e.Value, [System.StringComparison]::Ordinal)) { $nl -= $ol; $ol = 0 }
+        $old.Add(@($o, $ol)); $new.Add(@($n, $nl))
+    }
+    return @{ Old = $old; New = $new }
+}
+
+function Add-ChangeMark {
+    #     置換前・置換後の文の、変わる部分に強調の印（Add-HitMark）を付ける。返り値: @(置換前, 置換後)
+    param([string] $Before, [string] $After)
+
+    # 規則が 1 つなら（ほとんどがこの形）、同じ正規表現の置き換えだけで印を付けられる。置換後の文と同じになるときだけ使う
+    if ($null -eq $script:Written -and $script:Rules.Count -eq 1 -and -not $script:Rules[0].Parts -and $Before -cne $After) {
+        $rule = $script:Rules[0]
+        $text = $Before.Replace('↵', "`n")
+        if (-not ($rule.Protect -and $rule.Protect.IsMatch($text))) {
+            $from = [string][char]0xFDD2; $end = [string][char]0xFDD3
+            $to = $rule.To
+            if ($rule.Literal) { $to = $to.Replace('$', '$$') }
+            $new = $rule.Rx.Replace($text, $from + $to + $end)
+            if ($new.Replace($from, '').Replace($end, '') -ceq $After.Replace('↵', "`n")) { return @($rule.Rx.Replace($text, $from + '$0' + $end).Replace("`n", '↵'), $new.Replace("`n", '↵')) }
+        }
+    }
+    $spans = Get-ChangedSpans $Before $After
+    return @((Add-HitMark $Before $spans.Old), (Add-HitMark $After $spans.New))
+}
+
 if ($OutXlsx) {
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($r in $results) {
+        # 置換前・置換後の、変わる文字を赤い太字にする
+        $marked = Add-ChangeMark $r.Before $r.After
         # 「置換する」の列は、× にしてから -Selection に指定すると、その箇所を残せる（Read-PlaceList）
         $choice = '○'
         if (-not $r.Kind) { $choice = '' } elseif (@('リンク', 'プロパティ') -contains $r.Kind) { $choice = '自動' } elseif ($r.Result -eq 'そのまま') { $choice = '×' }
-        $row = @{ Values = @($choice, $r.File, $r.Location, $r.Kind, $r.Result, $r.Before, $r.After, $r.Detail) }
+        $row = @{ Values = @($choice, $r.File, $r.Location, $r.Kind, $r.Result, @{ Marked = $marked[0] }, @{ Marked = $marked[1] }, $r.Detail) }
         if ($r.Sheet -or $r.Kind -eq 'ファイル名') {
             $loc = ''
             $sheet = $r.Sheet
@@ -4281,7 +4361,7 @@ if ($OutXlsx) {
 #     確認せずに置換します。
 #
 # .PARAMETER OutXlsx
-#     置換した（する）箇所の一覧を、該当セルへのリンク付きで xlsx に保存します。「置換する」の列を × にすると、-Selection でその箇所を残せます。
+#     置換した（する）箇所の一覧を、該当セルへのリンク付きで xlsx に保存します。変わる文字は、「置換前」「置換後」の列で赤い太字になります。「置換する」の列を × にすると、-Selection でその箇所を残せます。
 #
 # .EXAMPLE
 #     # Word の文書も一緒に置換する

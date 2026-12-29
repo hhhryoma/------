@@ -223,13 +223,21 @@ if ($OutCsv) {
 if ($OutXlsx) {
     $summaryRows = New-Object System.Collections.Generic.List[object]
     $detailRows = New-Object System.Collections.Generic.List[object]
+    $mark = "$([char]0xFDD2)`$0$([char]0xFDD3)"   # 強調の印（Add-HitMark）
     foreach ($r in $sorted) {
+        # 「文字」の列で、揺れている語を赤い太字にする（自動の検出は、見つけたときと同じ語の単位。「モニタリング」の「モニタ」は強調しない）
+        $word = [regex]::Escape($r.Variant)
+        if ($r.Kind -ne '用語集') {
+            $chars = $kanaChars
+            if ($alnumRx.IsMatch($r.Variant)) { $chars = $alnumChars }
+            $word = '(?<!{0}){1}(?!{0})' -f $chars, $word
+        }
         $summaryRows.Add(@{ Values = @($r.Preferred, $r.Variant, $r.Kind, $r.Count, $r.PreferredCount, $r.Files, $r.Examples) })
         foreach ($o in $r.Occurrences) {
             $loc = ''
             # Word の文書は開くだけ（セルの場所が無い）
             if ($o.Sheet -and $o.Cell -and -not (Test-WordPath $o.Path)) { $loc = "'{0}'!{1}" -f $o.Sheet.Replace("'", "''"), $o.Cell }
-            $detailRows.Add(@{ Values = @($r.Variant, $r.Preferred, $o.File, $o.Location, $o.Kind, $o.Text); Link = @{ Column = 3; Path = $o.Path; Location = $loc } })
+            $detailRows.Add(@{ Values = @($r.Variant, $r.Preferred, $o.File, $o.Location, $o.Kind, @{ Marked = [regex]::Replace($o.Text, $word, $mark) }); Link = @{ Column = 3; Path = $o.Path; Location = $loc } })
         }
     }
     try {
@@ -305,7 +313,7 @@ if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 #     長い表記の行から並べ、自動で見つけた揺れは、見つけた語だけを置換する正規表現の行にします（「モニタリング」の「モニタ」は置換しない）。
 #
 # .PARAMETER OutXlsx
-#     結果を xlsx に保存します（表記ゆれの一覧と、出現箇所へのリンク付きの一覧）。
+#     結果を xlsx に保存します（表記ゆれの一覧と、出現箇所へのリンク付きの一覧。揺れている語は赤い太字）。
 #
 # .EXAMPLE
 #     .\Test-ExcelTerms.ps1 D:\設計書

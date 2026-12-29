@@ -253,6 +253,28 @@ Test-Case 'Search-Excel: -OutXlsx は該当セルへのリンク付きで、出�
     Assert-Equal $hits.Count $again.Count '再実行で出力ファイルがヒットしない'
 }
 
+Test-Case 'Search-Excel: -OutXlsx の「内容」は、見つかった文字だけを赤い太字にする（改行・全角と半角・図形・Word の表も）' {
+    $dir = New-TestDir
+    $out = Join-Path (New-TestDir) 'result.xlsx'
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '受注一覧' = @(@('受注番号と受注日'), @("受注`n一覧<&>"), @('発注と受注の差'), @('ｶﾞｲﾄﾞ と ガイド、ＡＢＣ'), @('SCR001SCR002 へ'), @('受注')) })
+    New-WordDoc (Join-Path $dir 'b.docx') @('受注の説明。もう一度、受注。', @(, @('受注', '受注日')))
+    $read = { param($o) $script:found = @(& (Join-Path $script:ToolsDir 'Search-Excel.ps1') -Path $dir -NoExcel -OutXlsx $out @o 6>$null 3>$null); @(Read-MarkedColumn $out 'F') }
+
+    $text = @(& $read @{ Pattern = '受注'; IncludeWord = $true })
+    foreach ($want in @('【受注】一覧', '【受注】番号と【受注】日', '【受注】↵一覧<&>', '発注と【受注】の差', '【受注】', '【受注】の説明。もう一度、【受注】。', '【受注】 | 【受注】日')) { Assert-True ($text -ccontains $want) "$want / $($text -join ' ; ')" }
+    # 印を除けば、画面に出す結果と同じ文字
+    Assert-Equal (@($script:found | ForEach-Object { $_.Text }) -join ';') (($text -join ';') -replace '[【】]', '')
+    Assert-Equal '【ｶﾞｲﾄﾞ】 と 【ガイド】、【ＡＢＣ】' (@(& $read @{ Pattern = 'ガイド|abc'; IgnoreWidth = $true }) -join ';')
+    Assert-Equal '【SCR001SCR002】 へ' (@(& $read @{ Pattern = 'SCR\d+' }) -join ';') '続いている一致はまとめる'
+    # 長さの無い一致だけなら強調しない。セルの全体・表の 1 つのセルだけに一致するもの
+    Assert-Equal 'SCR001SCR002 へ' (@(& $read @{ Pattern = '(?=SCR001)' }) -join ';')
+    Assert-Equal '【受注】;【受注】 | 受注日' (@(& $read @{ Pattern = '^受注$'; IncludeWord = $true }) -join ';')
+    # 図形は、改行をまたいで見つけた文字も
+    New-ChartSearchBook (Join-Path $dir 'a.xlsx')
+    $shapes = @(& $read @{ Pattern = '受注|売上|月' })
+    Assert-Equal 0 @($shapes | Where-Object { $_ -notmatch '【' }).Count ($shapes -join ' ; ')
+}
+
 Test-Case 'Search-Excel: -OutXlsx の拡張子が .xlsx 以外ならエラー' {
     Assert-Throws { & $SearchExcel -Pattern 'x' -Path $grep -OutXlsx (Join-Path (New-TestDir) 'r.csv') 6>$null } '\.xlsx'
 }

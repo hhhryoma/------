@@ -163,6 +163,29 @@ function Read-XlsxSheet {
     finally { $fs.Dispose() }
 }
 
+function Read-MarkedColumn {
+    #     書き出した xlsx の 1 列を、上の行（見出しを除く）から順に読む。赤い太字（見つかった文字の強調）は 【 】 で囲む
+    param([string] $Path, [string] $Column, [int] $Index = 1)
+    $fs = [System.IO.File]::OpenRead($Path)
+    try {
+        $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Read)
+        $doc = New-Object System.Xml.XmlDocument
+        $doc.PreserveWhitespace = $true
+        $stream = $zip.GetEntry("xl/worksheets/sheet$Index.xml").Open()
+        try { $doc.Load($stream) } finally { $stream.Dispose() }
+    }
+    finally { $fs.Dispose() }
+    foreach ($c in $doc.GetElementsByTagName('c')) {
+        if ($c.GetAttribute('r') -notmatch ('^' + $Column + '(\d+)$') -or [int]$Matches[1] -lt 2) { continue }
+        $runs = @($c.SelectNodes("*[local-name()='is']/*[local-name()='r']"))
+        if ($runs.Count -eq 0) { $c.InnerText; continue }
+        -join @($runs | ForEach-Object {
+                $red = $_.SelectSingleNode("*[local-name()='rPr'][*[local-name()='b']]/*[local-name()='color']/@rgb")
+                if ($red -and $red.Value -eq 'FFFF0000') { '【{0}】' -f $_.InnerText } else { $_.InnerText }
+            })
+    }
+}
+
 function Read-XlsxCharts {
     #     xlsx のグラフ（xl/charts/*.xml）を読む（テスト用）。返り値: @{ Title; Refs = 参照する範囲の一覧; Xml }
     param([string] $Path)
