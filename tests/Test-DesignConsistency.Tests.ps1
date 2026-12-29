@@ -266,6 +266,34 @@ Test-Case 'Test-DesignConsistency: ルールに無い種類の一覧（クラス
     Assert-Equal @('クラス「C002」は、ほかの場所でも定義されています（クラス一覧!A3）') @($issues | Where-Object { $_.Level -ne '情報' } | ForEach-Object { $_.Detail })
 }
 
+Test-Case 'Test-DesignConsistency: クラスID・クラス名の列があっても、処理一覧・外部連携一覧・対応の一覧などは、クラスの一覧ではなく、使っている所とみなす' {
+    $classes = @(@('クラスID', 'クラス名'), @('DTO-01-01', 'OrderSearchDto'), @('DTO-01-02', 'OrderEntryDto'), @('DTO-01-03', 'CustomerDto'), @('DTO-01-04', 'StockDto'), @('DTO-01-05', 'ShipmentDto'))
+    $uses = { param([string] $Head) , @(@($Head, 'クラスID', 'クラス名'), @('探す', 'DTO-01-01', 'OrderSearchDto'), @('登録', 'DTO-01-02', 'CustomerDto'), @('引当', 'DTO-01-04', 'StockDto'), @('指示', 'DTO-01-09', 'ShipmentDto')) }
+    # 一覧（ファイル・シート）と、使っている所（ファイル・シート・先頭の見出し）
+    $cases = @(
+        @('クラス一覧', 'クラス一覧', '処理設計書', '処理一覧', '処理名'),
+        @('クラス一覧', 'Sheet1', '処理一覧', 'Sheet1', '処理名'),
+        @('クラス一覧', 'クラス一覧', '外部連携一覧', '外部連携一覧', '連携先名'),
+        @('クラス一覧_受注', '受注', '処理クラス対応一覧', '対応', '処理名'),
+        @('受注管理システム_DTO一覧', 'Sheet1', '処理設計書', '一覧', '処理名'),
+        @('クラス定義書', 'クラス', '処理定義書', '処理', '処理名'))
+    foreach ($c in $cases) {
+        $dir = New-TestDir
+        New-SheetsBook (Join-Path $dir ($c[0] + '.xlsx')) ([ordered]@{ $c[1] = $classes })
+        New-SheetsBook (Join-Path $dir ($c[2] + '.xlsx')) ([ordered]@{ $c[3] = (& $uses $c[4]) })
+        $issues = Invoke-Consistency @{ Path = $dir; NoExcel = $true }
+        Assert-Equal @(('参照先なし|{0}.xlsx|{1}!B5' -f $c[2], $c[3]), ('名前の違い|{0}.xlsx|{1}!C3' -f $c[2], $c[3])) `
+            ([string[]](Get-OrdinalSorted @($issues | ForEach-Object { '{0}|{1}|{2}' -f $_.Item, $_.File, $_.Location }))) ($c -join ' / ')
+    }
+
+    # 先頭にほかの名前の列がある一覧も、「クラス一覧」の名前なら一覧とみなす。2 つのシートにある同じ番号は、重複として知らせる
+    $dir = New-TestDir
+    $more = @(@('システム名', 'クラスID', 'クラス名'), @('受注', 'DTO-01-05', 'ShipmentDto'), @('受注', 'DTO-01-07', 'ReturnDto'))
+    New-SheetsBook (Join-Path $dir '設計書.xlsx') ([ordered]@{ 'クラス一覧' = $classes; 'クラス一覧（追加）' = $more; '処理一覧' = (& $uses '処理名') })
+    $issues = Invoke-Consistency @{ Path = $dir; NoExcel = $true }
+    Assert-Equal @('参照先なし|処理一覧!B5', '名前の違い|処理一覧!C3', '重複定義|クラス一覧（追加）!B2') ([string[]](Get-OrdinalSorted @($issues | ForEach-Object { '{0}|{1}' -f $_.Item, $_.Location })))
+}
+
 Test-Case 'Test-DesignConsistency: -OutXlsx で指摘一覧（該当セルへのリンク付き）と種類ごとの数を保存し、設計書は変更しない' {
     $dir = Copy-Fixture 'consistency'
     $file = Join-Path $dir 'DD05_メッセージ一覧.xlsx'
