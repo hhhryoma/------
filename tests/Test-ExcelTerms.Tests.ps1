@@ -101,13 +101,14 @@ Test-Case 'Test-ExcelTerms: -OutXlsx で出現箇所へのリンク付きの一�
     $out = Join-Path (New-TestDir) 'terms.xlsx'
     $null = Invoke-Terms @{ Path = $dir; OutXlsx = $out }
     $summary = Read-XlsxSheet -Path $out -Index 1
-    Assert-Equal '推奨' $summary.Rows[1]['A']
+    Assert-Equal '直す（× なら変えない）|揺れ|そろえる表記（書き換えられます）|種類|件数|推奨|推奨の件数|ファイル数|例' (@('A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I' | ForEach-Object { $summary.Rows[1][$_] }) -join '|')
+    Assert-Equal @('○') @(2..6 | ForEach-Object { $summary.Rows[$_]['A'] } | Select-Object -Unique) '最初は全部 ○'
     Assert-Equal 6 $summary.Rows.Count '見出しと、用語集なしで見つかる 5 種類（ユーザ も自動で見つかる）'
     $detail = Read-XlsxSheet -Path $out -Index 2
     Assert-True (@($detail.Links | Where-Object { $_.Location -eq "'機能'!A4" }).Count -eq 1) 'ＩＤ の出現箇所へのリンク'
     # 揺れている語だけを赤い太字にする
-    $words = @($detail.Rows.Keys | Sort-Object | Where-Object { $_ -ge 2 } | ForEach-Object { $detail.Rows[$_]['A'] })
-    $marked = @(Read-MarkedColumn $out 'F' 2)
+    $words = @($detail.Rows.Keys | Sort-Object | Where-Object { $_ -ge 2 } | ForEach-Object { $detail.Rows[$_]['B'] })
+    $marked = @(Read-MarkedColumn $out 'G' 2)
     for ($i = 0; $i -lt $words.Count; $i++) { Assert-True $marked[$i].Contains('【' + $words[$i] + '】') "$($words[$i]): $($marked[$i])" }
 }
 
@@ -124,7 +125,10 @@ Test-Case 'Test-ExcelTerms: -IncludeWord で Word の文書の揺れも数え、
     $out = Join-Path (New-TestDir) 'terms.xlsx'
     $text = Get-HostText { $script:r = @(& $TermsTool -Path $dir -IncludeWord -OutXlsx $out 3>$null) }
     Assert-Equal '1|2|2' ('{0}|{1}|{2}' -f @($script:r | Where-Object Variant -eq 'サーバ')[0].Count, @($script:r | Where-Object Variant -eq 'サーバ')[0].PreferredCount, @($script:r | Where-Object Variant -ceq 'ＩＤ')[0].Count) 'Word の本文の「サーバー」と表の「ＩＤ」も数える'
-    Assert-Match $text 'Word の文書の揺れ（基本設計書\.docx）は、Replace-Excel\.ps1 に -IncludeWord を付けると一緒に直せます'
+    Assert-NotMatch $text '-IncludeWord を付けると' '置換リストを作らないときは、そのまま直せる（-Plan）'
+    Assert-Match $text '次にすること: この Excel の「表記ゆれ」のシートで'
+    $text = Get-HostText { $null = & $TermsTool -Path $dir -IncludeWord -OutCsv (Join-Path (New-TestDir) 'list.csv') 3>$null }
+    Assert-Match $text '置換リストで直すとき、Word の文書の揺れ（基本設計書\.docx）は、Replace-Excel\.ps1 に -IncludeWord を付けると一緒に直せます'
     $detail = Read-XlsxSheet -Path $out -Index 2
     $wordLinks = @($detail.Links | Where-Object { $_.Target -like '*基本設計書.docx' })
     Assert-Equal 1 $wordLinks.Count '揺れ（ＩＤ）の出現箇所'
@@ -176,8 +180,114 @@ Test-Case 'Test-ExcelTerms: 推奨の表記の件数は、揺れの中の箇所�
     Assert-Equal (@('サーバー→サーバ|1|3', 'ユーザ→ユーザー|1|1', 'ﾕｰｻﾞｰ→ユーザー|1|1') | Sort-Object) @($r | ForEach-Object { '{0}→{1}|{2}|{3}' -f $_.Variant, $_.Preferred, $_.Count, $_.PreferredCount } | Sort-Object)
 }
 
+function New-TermsPlan {
+    #     表記ゆれのある設計書と、見つけた一覧（Plan）を作る
+    $dir = New-TestDir
+    $docs = Join-Path $dir '設計書'
+    New-Item -ItemType Directory -Path $docs | Out-Null
+    New-SheetsBook (Join-Path $docs 'a.xlsx') ([ordered]@{ '画面' = @(@('ユーザ登録とユーザ一覧'), @('ユーザー管理'), @('サーバの設定'), @('ＩＤを入力'), @('モニタリング'), @('モニタ'), @('ユーザー')) })
+    New-SheetsBook (Join-Path $docs 'b.xlsx') ([ordered]@{ '画面' = @(@('サーバー'), @('サーバー'), @('サーバー'), @('ID'), @('ID'), @('ID'), @('モニター'), @('モニター'), @('ユーザ')) })
+    New-ReplaceDocx (Join-Path $docs '手順.docx') '@P{ＩＤ と サーバ}'
+    $plan = Join-Path $dir '表記ゆれ.xlsx'
+    $null = & $TermsTool $docs -IncludeWord -OutXlsx $plan 6>$null 3>$null
+    return [pscustomobject]@{ Dir = $dir; Docs = $docs; Plan = $plan; Backup = (Join-Path $dir '控え') }
+}
+
+function Find-PlanCell {
+    #     シート（番号）の中で、列の文字が Text の最初の行の、別の列のセル（A2 など）
+    param([string] $Path, [int] $Index, [string] $Column, [string] $Text, [string] $To)
+    $sheet = Read-XlsxSheet -Path $Path -Index $Index
+    return $sheet.Rows.Keys | Sort-Object | Where-Object { [string]$sheet.Rows[$_][$Column] -ceq $Text } | Select-Object -First 1 | ForEach-Object { "$To$_" }
+}
+
+function Get-DocTexts {
+    param([string] $Path)
+    return @(& (Join-Path $script:ToolsDir 'Search-Excel.ps1') -Pattern '\S' -Path $Path -IncludeWord -Target Value 6>$null | ForEach-Object { '{0}={1}' -f $_.File, $_.Text })
+}
+
+Test-Case 'Test-ExcelTerms: -Plan は、選んだとおりに直す。× にした語・場所と、別の語（モニタリング）は変えず、Word も一緒に直す' {
+    $p = New-TermsPlan
+    Set-CellValues $p.Plan '表記ゆれ' @{ (Find-PlanCell $p.Plan 1 'B' 'サーバ' 'A') = '×' }
+    Set-CellValues $p.Plan '出現箇所' @{ (Find-PlanCell $p.Plan 2 'E' '画面!A7' 'A') = '×' }
+
+    $before = Get-DocTexts $p.Docs
+    $r = @(& $TermsTool -Plan $p.Plan -WhatIf 6>$null 3>$null)
+    Assert-Equal @('置換予定') @($r | ForEach-Object { $_.Result } | Select-Object -Unique)
+    Assert-Equal $before (Get-DocTexts $p.Docs) '-WhatIf では変えない'
+
+    $out = Join-Path $p.Dir '結果.xlsx'
+    $text = Get-HostText { $script:r = @(& $TermsTool -Plan $p.Plan -Force -BackupDir $p.Backup -OutXlsx $out 3>$null) }
+    Assert-Equal @('a.xlsx=ユーザ登録とユーザ一覧', 'a.xlsx=ユーザ管理', 'a.xlsx=サーバの設定', 'a.xlsx=IDを入力', 'a.xlsx=モニタリング', 'a.xlsx=モニター', 'a.xlsx=ユーザー',
+        'b.xlsx=サーバー', 'b.xlsx=サーバー', 'b.xlsx=サーバー', 'b.xlsx=ID', 'b.xlsx=ID', 'b.xlsx=ID', 'b.xlsx=モニター', 'b.xlsx=モニター', 'b.xlsx=ユーザ', '手順.docx=ID と サーバ') (Get-DocTexts $p.Docs)
+    Assert-Match $text '「出現箇所」で × にした 1 か所は、そのままにします'
+    Assert-Match $text '表記をそろえました: 4 か所'
+    Assert-True (Test-Path -LiteralPath (Join-Path $p.Backup 'a.xlsx')) '書き換える前のファイルを残す'
+    Assert-True (Test-Path -LiteralPath $out)
+    Assert-Match (Get-HostText { $null = & $TermsTool -Plan $p.Plan -Force 3>$null }) '直す所がありませんでした' 'もう一度実行しても、何も変えない'
+}
+
+Test-Case 'Test-ExcelTerms: -Plan で「そろえる表記」を推奨から変えると、推奨で書いてある所も、調べた全部のファイルで直す' {
+    $p = New-TermsPlan
+    Set-CellValues $p.Plan '表記ゆれ' @{ (Find-PlanCell $p.Plan 1 'B' 'ユーザー' 'C') = 'ユーザー'; (Find-PlanCell $p.Plan 1 'B' 'サーバ' 'A') = '×'; (Find-PlanCell $p.Plan 1 'B' 'モニタ' 'A') = '×'; (Find-PlanCell $p.Plan 1 'B' 'ＩＤ' 'A') = '×' }
+    $text = Get-HostText { $script:r = @(& $TermsTool -Plan $p.Plan -Force 3>$null) }
+    Assert-Match $text '「ユーザー」にそろえるので、いま「ユーザ」と書いてある所（3 か所）も変えます'
+    Assert-Equal @('a.xlsx|画面!A1|ユーザ登録とユーザ一覧 → ユーザー登録とユーザー一覧', 'b.xlsx|画面!A9|ユーザ → ユーザー') @($script:r | ForEach-Object { '{0}|{1}|{2}' -f $_.File, $_.Location, $_.Change }) 'b.xlsx には、揺れ（ユーザー）が無くても直す'
+}
+
+Test-Case 'Test-ExcelTerms: -Plan は、一覧の書き間違い・調べた後に増えた所・無くなったファイルを知らせ、書き間違いがあれば何も変えない' {
+    $p = New-TermsPlan
+    $good = [System.IO.File]::ReadAllBytes($p.Plan)
+    $before = Get-DocTexts $p.Docs
+    Set-CellValues $p.Plan '表記ゆれ' @{ A2 = 'はい'; C3 = ' ' }
+    Assert-Throws { & $TermsTool -Plan $p.Plan -Force 6>$null 3>$null } '「直す」は、○ か × にしてください（いまは「はい」）[\s\S]*3 行目: .*「そろえる表記」が空欄です'
+    Assert-Equal $before (Get-DocTexts $p.Docs)
+    Assert-Throws { & $TermsTool -Plan (Join-Path $p.Docs 'a.xlsx') -Force 6>$null } '表記ゆれの一覧ではないようです'
+
+    [System.IO.File]::WriteAllBytes($p.Plan, $good)
+    Set-CellValues (Join-Path $p.Docs 'a.xlsx') '画面' @{ A5 = 'サーバを足した' }
+    Remove-Item -LiteralPath (Join-Path $p.Docs '手順.docx')
+    $warnings = @(& $TermsTool -Plan $p.Plan -Force 3>&1 6>$null | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message }) -join "`n"
+    Assert-Match $warnings 'ファイルが見つからないので、直していません（1 件）: 手順\.docx'
+    Assert-Match $warnings '一覧に無い所が 1 か所あります'
+    Assert-True ((Get-DocTexts $p.Docs) -contains 'a.xlsx=サーバを足した')
+}
+
+Test-Case 'Test-ExcelTerms: -Plan は、同じセルに同じ語がいくつもあるとき、× にした所だけを残す。数が変わっていて分からなければ、直さずに知らせる' {
+    $dir = New-TestDir
+    $book = Join-Path $dir 'a.xlsx'
+    New-SheetsBook $book ([ordered]@{ '画面' = @(@('ユーザ 1・ユーザ 2・ユーザ 3'), @('ユーザー'), @('ユーザー'), @('ユーザー'), @('ユーザー')) })
+    $plan = Join-Path (New-TestDir) '表記ゆれ.xlsx'
+    $null = & $TermsTool $book -OutXlsx $plan 6>$null
+    Set-CellValues $plan '出現箇所' @{ A3 = '×' }
+    $good = [System.IO.File]::ReadAllBytes($book)
+    $null = & $TermsTool -Plan $plan -Force 6>$null
+    Assert-Equal 'a.xlsx=ユーザー 1・ユーザ 2・ユーザー 3' (Get-DocTexts $dir)[0]
+
+    [System.IO.File]::WriteAllBytes($book, $good)
+    Set-CellValues $book '画面' @{ A1 = 'ユーザ 2・ユーザ 3' }
+    $warnings = @(& $TermsTool -Plan $plan -Force 3>&1 6>$null | ForEach-Object { "$_" }) -join "`n"
+    Assert-Match $warnings 'どれを × にしたのか分からないので、直していません（1 か所）: a\.xlsx 画面!A1'
+    Assert-Equal 'a.xlsx=ユーザ 2・ユーザ 3' (Get-DocTexts $dir)[0]
+}
+
+Test-Case 'Test-ExcelTerms: -Plan で、元の表記を含む長い表記にそろえても、もうその表記の所は変えない（申込みみ にならない）' {
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '画面' = @(@('申込の一覧'), @('申込みの一覧'), @('お申し込み'), @('申込と申込みと申し込み')) })
+    $glossary = Join-Path (New-TestDir) '用語集.csv'
+    Set-Content -LiteralPath $glossary -Value @('正しい表記,揺れ', '申込,申し込み') -Encoding UTF8
+    $plan = Join-Path (New-TestDir) '表記ゆれ.xlsx'
+    $null = & $TermsTool $dir -Glossary $glossary -NoAuto -OutXlsx $plan 6>$null
+    Assert-Equal @('○', '申し込み', '申込') @('A', 'B', 'C' | ForEach-Object { (Read-XlsxSheet $plan).Rows[2][$_] })
+    Set-CellValues $plan '表記ゆれ' @{ C2 = '申込み' }
+    $null = & $TermsTool -Plan $plan -Force 6>$null
+    $expected = @('a.xlsx=申込みの一覧', 'a.xlsx=申込みの一覧', 'a.xlsx=お申込み', 'a.xlsx=申込みと申込みと申込み')
+    Assert-Equal $expected (Get-DocTexts $dir)
+    Assert-Match (Get-HostText { $null = & $TermsTool -Plan $plan -Force }) '直す所がありませんでした'
+    Assert-Equal $expected (Get-DocTexts $dir) 'もう一度実行しても変わらない'
+}
+
 Test-Case 'Test-ExcelTerms: Get-Help でヘルプが表示される' {
     $h = Get-Help $TermsTool
     Assert-Match $h.Synopsis '表記ゆれ'
-    Assert-True (@($h.parameters.parameter | Where-Object { -not $_.description }).Count -eq 0) '説明のないパラメーター'
+    Assert-True (@($h.parameters.parameter | Where-Object { $_.name -notin @('WhatIf', 'Confirm') -and -not $_.description }).Count -eq 0) '説明のないパラメーター'
 }

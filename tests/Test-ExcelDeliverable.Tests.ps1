@@ -118,6 +118,16 @@ Test-Case 'Test-ExcelDeliverable: 雛形の消し忘れ（○○・〇〇・●�
     Assert-Equal @(1..$found.Count | ForEach-Object { "S!A$_" }) $cells
 }
 
+Test-Case 'Test-ExcelDeliverable: 仮の番号・日付（E0xx・DTO-01-xx・2026/xx/xx）と「あとで書く」を見つけ、HTTP の 4xx や画面の動きの説明は見つけない' {
+    $dir = New-TestDir
+    $found = @('クラスは DTO-01-xx を使う', 'E0xx を表示', 'E001XX', '2026/xx/xx', 'xx月xx日', '20xx年度', '約ｘｘ件', 'あとで書く', '後で記載', '後日、追記する', '記載予定', '（仮称）受注', '要検討')
+    $clean = @('4xx と 5xx は再送しない', 'HTTP4xx', 'HTTP_5xx', 'font-size: xx-large', '-XX:+UseG1GC', '後で記入できます', '後で記入する場合', '登録後で編集する', '1024x768', 'E0001', '2026/12/29', 'maxx')
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ 'S' = @($found + $clean | ForEach-Object { , @($_, '') }) })
+    $issues = Invoke-Check @{ Path = $dir; Check = 'Word' }
+    Assert-Equal @(1..$found.Count | ForEach-Object { "S!A$_" }) @($issues | ForEach-Object { $_.Location })
+    Assert-Equal '「DTO-01-xx」が残っています: クラスは DTO-01-xx を使う' $issues[0].Detail '番号の全体を出す'
+}
+
 Test-Case 'Test-ExcelDeliverable: -FileNamePattern に合わないファイル名を警告する' {
     $issues = Invoke-Check @{ Path = $delivDir; Check = 'Macro'; FileNamePattern = '^(good|bad)\.xlsx$' }
     $named = @($issues | Where-Object Item -eq 'ファイル名' | ForEach-Object { $_.File } | Sort-Object)
@@ -338,6 +348,20 @@ Test-Case 'Test-ExcelDeliverable: Word の変更履歴・コメント・隠し�
     $fixed = Invoke-Check @{ Path = (Join-Path $dir '画面仕様書.docx'); Fix = $true; Confirm = $false }
     Assert-Equal 0 @($fixed | Where-Object Item -eq 'プロパティ').Count 'プロパティを消した'
     Assert-True (@($fixed | Where-Object Item -eq '変更履歴').Count -gt 0) '変更履歴は残る'
+}
+
+Test-Case 'Test-ExcelDeliverable: 残っている文言は、長い文の後ろのほうにあっても指摘に出し、結果の Excel では赤い太字にする' {
+    $dir = New-TestDir
+    $long = 'この画面では受注の内容を確かめて登録する。登録した受注は一覧の画面に出る。単価の決め方は未定なので、決まったら直すこと。そのほかの項目は、画面項目定義のとおりに入力する。'
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ 'S' = @(@('TBD と 未定'), @($long), @('仕様は変わらない')) })
+    New-ReplaceDocx (Join-Path $dir 'b.docx') ('@P{' + $long + '}')
+    $out = Join-Path (New-TestDir) '結果.xlsx'
+    $issues = Invoke-Check @{ Path = $dir; Check = @('Word'); OutXlsx = $out }
+    Assert-Equal @('「TBD」が残っています: TBD と 未定', '「未定」が残っています: …覧の画面に出る。単価の決め方は未定なので、決まったら直すこと。そのほかの項目は、…',
+        '「未定」が残っています: …覧の画面に出る。単価の決め方は未定なので、決まったら直すこと。そのほかの項目は、…') @($issues | ForEach-Object { $_.Detail })
+    $marked = Read-MarkedColumn $out 'F' 1
+    Assert-Equal @('「TBD」が残っています: 【TBD】 と 【未定】', '「未定」が残っています: …覧の画面に出る。単価の決め方は【未定】なので、決まったら直すこと。そのほかの項目は、…',
+        '「未定」が残っています: …覧の画面に出る。単価の決め方は【未定】なので、決まったら直すこと。そのほかの項目は、…') @($marked | Select-Object -Last 3)
 }
 
 Test-Case 'Test-ExcelDeliverable: Word の残っている文言の場所（表の行・テキストボックス）は、検索（Search-Excel -IncludeWord）と同じ' {

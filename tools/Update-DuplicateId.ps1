@@ -948,17 +948,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Find') {
 
 if (-not (Test-Path -LiteralPath $Plan -PathType Leaf)) { throw "重複した ID の一覧（-Plan）が見つかりません: $Plan" }
 if ($OutXlsx -and [string]::Equals($OutXlsx, $Plan, [System.StringComparison]::OrdinalIgnoreCase)) { throw '-OutXlsx には、-Plan と違うファイルを指定してください。' }
-# 開いたままだと、保存していない内容を読めない
-if (-not (New-Object System.IO.FileInfo($Plan)).IsReadOnly -and (Test-FileLocked $Plan)) { throw "重複した ID の一覧を開いているようです。保存して閉じてから、もう一度実行してください: $Plan" }
-
-$sheets = @{}   # シート → 行番号 → 列の文字 → 文字
-foreach ($h in @(& $searchScript -Pattern '(?s).' -Path $Plan -Target Value 6>$null 3>$null)) {
-    if ($h.Cell -notmatch '^([A-Z]+)(\d+)$') { continue }
-    $c = $Matches[1]; $n = [int]$Matches[2]
-    if (-not $sheets.ContainsKey($h.Sheet)) { $sheets[$h.Sheet] = New-Object 'System.Collections.Generic.SortedDictionary[int,hashtable]' }
-    if (-not $sheets[$h.Sheet].ContainsKey($n)) { $sheets[$h.Sheet][$n] = @{} }
-    $sheets[$h.Sheet][$n][$c] = [string]$h.Text
-}
+$sheets = Read-FilledBook $Plan '重複した ID の一覧'   # シート → 行番号 → 列の文字 → 文字
 $readSheet = {
     #     シートの行を、見出し（後ろの説明を除く） → 文字 にする
     param([string] $Name, [string[]] $Headers)
@@ -1033,7 +1023,7 @@ if ($new.Count -eq 0 -and @($places | Where-Object { $_['Choice'] -and $_['Choic
 
 # ---- 検索の結果の形（「置換後」に、変えた後の文を書いたもの）にして、Replace-Excel.ps1 で書き換える
 $listRows = New-Object System.Collections.Generic.List[object]
-foreach ($d in $definitions) { $listRows.Add(@{ Values = @($d['ファイル'], $d['場所'], '値', $d['いまの ID'], $d['New'], '', $d['フルパス']) }) }
+foreach ($d in $definitions) { $listRows.Add(@($d['ファイル'], $d['場所'], '値', $d['いまの ID'], $d['New'], '', $d['フルパス'])) }
 $undecided = New-Object System.Collections.Generic.List[string]
 foreach ($g in @($places | Sort-Object { [int]$_['整理番号'] } | Group-InOrder { $_['整理番号'] })) {
     $first = $g.Group[0]
@@ -1049,7 +1039,7 @@ foreach ($g in @($places | Sort-Object { [int]$_['整理番号'] } | Group-InOrd
     foreach ($x in @($changes | Sort-Object Index -Descending)) { $text = $text.Remove($x.Index, $x.Length).Insert($x.Index, $x.New) }
     $written = ''
     if ($text -cne $first['文']) { $written = $text }
-    $listRows.Add(@{ Values = @($first['ファイル'], $first['場所'], $first['種類'], $first['文'], $written, $first['名前'], $first['フルパス']) })
+    $listRows.Add(@($first['ファイル'], $first['場所'], $first['種類'], $first['文'], $written, $first['名前'], $first['フルパス']))
 }
 $hinted = @($places | Where-Object { -not $_['Choice'] -and $_['手がかり'].Trim() -and $labels.ContainsKey((ConvertTo-IdKey $_['いまの ID'])) }).Count
 $guessed = @($places | Where-Object { -not $_['Choice'] -and $_['手がかり'].Trim() -and -not $labels.ContainsKey((ConvertTo-IdKey $_['いまの ID'])) }).Count
@@ -1061,31 +1051,11 @@ foreach ($key in $labels.Keys) {
     if ($same.Count -gt 1) { Write-Warning ('{0} は、新しい ID を書いていない行が {1} つあるので、重複したままになります: {2}' -f $same[0]['いまの ID'], $same.Count, (Join-FileName @($same | ForEach-Object { $_['場所'] }))) }
 }
 
-$temp = Join-Path ([System.IO.Path]::GetTempPath()) ('重複した ID_{0}.xlsx' -f [guid]::NewGuid().ToString('N'))
-try {
-    Export-Workbook -FilePath $temp -Sheets @(@{ Name = '検索結果'; Rows = $listRows; Columns = @(@('ファイル', '場所', '種類', '内容', '置換後', '名前', 'フルパス') | ForEach-Object { @{ Header = $_; Width = 20 } }) })
-    $replaceArgs = @{ SearchResult = $temp; WhatIf = [bool]$WhatIfPreference; Force = [bool]$Force }
-    if ($BackupDir) { $replaceArgs['BackupDir'] = $BackupDir }
-    if ($OutXlsx) { $replaceArgs['OutXlsx'] = $OutXlsx }
-    $results = New-Object System.Collections.Generic.List[object]
-    & (Join-Path $PSScriptRoot 'Replace-Excel.ps1') @replaceArgs 3>&1 6>&1 | ForEach-Object {
-        # 知らせの文は、検索の結果ではなく、重複した ID の一覧の話として読めるように直す
-        if ($_ -is [System.Management.Automation.WarningRecord]) {
-            $text = [regex]::Replace($_.Message, '(?<=: |、)\d+ 行目 ', '')
-            Write-Warning ($text -replace '検索した後に', '重複を見つけた後に' -replace 'もう一度検索してください', 'Excel や Word で直してください')
-        }
-        elseif ($_ -is [System.Management.Automation.InformationRecord]) {
-            $m = $_.MessageData
-            if ([string]$m -like '検索の結果: *') { return }
-            # 画面から実行したときは、色が無い（$null）。Linux では -1 のことがある
-            $color = @{}
-            if ($m -is [System.Management.Automation.HostInformationMessage] -and $null -ne $m.ForegroundColor -and [int]$m.ForegroundColor -ge 0) { $color['ForegroundColor'] = $m.ForegroundColor }
-            Write-Host ([regex]::Replace([string]$m, '(?<=: |、)\d+ 行目 ', '')) @color
-        }
-        else { $results.Add($_); $_ }
-    }
-}
-finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -WhatIf:$false -Confirm:$false } }
+$replaceArgs = @{ WhatIf = [bool]$WhatIfPreference; Force = [bool]$Force }
+if ($BackupDir) { $replaceArgs['BackupDir'] = $BackupDir }
+if ($OutXlsx) { $replaceArgs['OutXlsx'] = $OutXlsx }
+$results = New-Object System.Collections.Generic.List[object]
+Invoke-WrittenReplace $listRows $replaceArgs ([ordered]@{ '検索した後に' = '重複を見つけた後に'; 'もう一度検索してください' = 'Excel や Word で直してください' }) { param($a) & (Join-Path $PSScriptRoot 'Replace-Excel.ps1') @a } | ForEach-Object { $results.Add($_); $_ }
 
 $isList = @{}
 foreach ($d in $definitions) { $isList[('{0}|{1}' -f $d['フルパス'], $d['場所'])] = $true }

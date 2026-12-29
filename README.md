@@ -24,7 +24,7 @@
 | 名前や用語をまとめて書き換える | **文字を置き換える（置換）** | [図](tools/gui/images/replace-excel.png) |
 | 見つけた文を、場所ごとに違う文に書き換える | **検索の結果から置き換える** | [図](tools/gui/images/replace-excel-found.png) |
 | 重複した ID に、新しい番号を付け直す。仮の ID（`E0xx` など）を、正しい ID に直す | **重複した ID を見つける** | [図](tools/gui/images/update-duplicateid.png) |
-| 「ユーザ」と「ユーザー」などの揺れを見つける | **表記ゆれを見つける** | [図](tools/gui/images/test-excelterms.png) |
+| 「ユーザ」と「ユーザー」などの揺れを見つけて、まとめて直す | **表記ゆれを見つける** | [図](tools/gui/images/test-excelterms.png) |
 
 ### 比べる・まとめる
 

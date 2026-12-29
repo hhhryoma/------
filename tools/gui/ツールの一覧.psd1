@@ -201,22 +201,38 @@
             Keywords = 'xls xlsb doc xlsx docx 変換 旧形式 互換モード 保存し直す 一括 まとめて 97-2003 読めない 扱えない'
         }
         @{
-            Id = 'Terms'; Label = '表記ゆれを見つける'; Group = '設計書を作る・直す'; Tool = 'Test-ExcelTerms.ps1'
-            Summary = '「ユーザ」と「ユーザー」、「ＩＤ」と「ID」のような表記ゆれを見つけます。置換リストも作れば、「文字を置き換える」でまとめて直せます。'
+            Id = 'Terms'; Label = '表記ゆれを見つける'; Group = '設計書を作る・直す'; Tool = 'Test-ExcelTerms.ps1'; Set = 'Find'
+            Summary = '「ユーザ」と「ユーザー」、「ＩＤ」と「ID」のような表記ゆれを見つけます。ここでは、設計書は変わりません。'
             Image = 'test-excelterms.png'
-            Main = @('Path', 'Glossary', 'IncludeWord', 'OutXlsx', 'OutCsv')
-            Labels = @{ Path = '調べるファイル・フォルダ'; Glossary = '用語集（CSV）'; IncludeWord = 'Word の文書も調べる'; OutXlsx = '結果の保存先'; OutCsv = '置換リストの保存先（CSV）' }
+            Main = @('Path', 'Glossary', 'IncludeWord', 'OutXlsx')
+            Labels = @{ Path = '調べるファイル・フォルダ'; Glossary = '用語集（CSV）'; IncludeWord = 'Word の文書も調べる'; OutXlsx = '結果の保存先' }
             Notes = @{
                 Path = 'フォルダを入れると、中のフォルダも全部調べます。いくつでも入れられます。'; Glossary = '無くてもかまいません。「申込」と「申し込み」のような違いも調べるときに、「正しい表記」「揺れ」の列がある CSV を入れます。'
                 IncludeWord = 'チェックを外すと、Excel だけを調べます。'; OutXlsx = ''
-                OutCsv = '入れると、置換リストを作ります。「文字を置き換える」の「置換リスト」に入れて使います。'
             }
             Required = @('Path'); Defaults = @{ IncludeWord = $true }
             Output = @('OutXlsx'); OutputName = '表記ゆれ'; Keywords = '用語 表記 用語集 CSV 自動 検出'
             Details = @{
                 NoAuto = '用語集だけで確かめる', 'チェックを入れると、語の終わりの「ー」や、全角・半角の違いを自動では探しません。'
                 Target = '確かめるところ', '選ばなければ、シート名のほかを全部確かめます。Value はセルの値、Comment はコメント、Shape は図形の文字、SheetName はシート名です。'
+                OutCsv = '置換リストの保存先（CSV）', 'ふだんは空欄のままにします。入れると、「文字を置き換える」の「置換リスト」に使える CSV を作ります。'
             }
+        }
+        @{
+            Id = 'TermsApply'; Label = '選んだとおりに表記をそろえる'; Group = '設計書を作る・直す'; Tool = 'Test-ExcelTerms.ps1'; Set = 'Apply'
+            Summary = '「表記ゆれを見つける」の結果で選んだとおりに、設計書の表記をまとめて直します。最初は「試しに実行」で確かめてください。'
+            Image = 'test-excelterms.png'
+            Main = @('Plan', 'BackupDir', 'OutXlsx')
+            Labels = @{ Plan = '選び終えた「表記ゆれ」の Excel'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '書き換えた箇所の一覧の保存先' }
+            Notes = @{
+                Plan = '先に「表記ゆれを見つける」を実行し、できた Excel で、変えない語の「直す」を × にします。「そろえる表記」も書き換えられます。保存して閉じてください。最後の結果が、最初から入っています。'
+                BackupDir = '空欄なら「ドキュメント\Excel ツールの結果」に自動で残します。間違えたら、「書き換えたファイルを元に戻す」で戻せます。'; OutXlsx = ''
+            }
+            Required = @('Plan'); Once = @('Plan'); LatestResult = @{ Plan = 'Terms' }
+            NextHint = 'まとめて直すときは、できた Excel で、変えない語の「直す」を × にして保存し、閉じてから「{0}」を選んでください。'
+            Hide = @('Force'); Output = @('OutXlsx'); OutputName = '表記の統一'
+            WhatIf = $true; Confirm = '選んだとおりに表記をそろえ、ファイルを書き換えます。よろしいですか？'; ConfirmArguments = @{ Force = $true }
+            Keywords = '用語 表記 統一 そろえる 直す 置換 一括 書き換え ユーザ ユーザー 全角 半角 長音'
         }
         @{
             Id = 'Glossary'; Label = '用語集の下書きを作る'; Group = '設計書を作る・直す'; Tool = 'New-GlossaryDraft.ps1'; NoticeSheet = $false
@@ -451,7 +467,7 @@
             Confirm = '機械で直せる指摘を直します（ファイルを書き換えます）。よろしいですか？'; ConfirmWhen = 'Fix'; Keywords = '提出 納品 チェック 個人情報 情報漏れ リンク切れ 開けない リンク 目次 印刷 はみ出し 版数 スクリーンショット 変更履歴 コメント 隠し文字 プロパティ Word 機械 指摘 縦横比 拡大 表示 状態'
             Details = @{
                 Check = '確かめる項目', '選ばなければ、全部です。View は体裁、Hidden は隠れた内容、Comment はコメント、Revision は Word の変更履歴、Word は消し忘れの言葉、Property は作成者など、Link は外部リンクとリンク切れ、Error はエラー値、Macro はマクロ、Print は印刷、Version は版数、Picture は画像です。'
-                Words = '消し忘れとして探す言葉', 'ふだんは空欄のままにします（TODO・要確認・未定などを探します）。入れると、入れた言葉だけを探します（正規表現）。例: TODO|要確認'
+                Words = '消し忘れとして探す言葉', 'ふだんは空欄のままにします（TODO・未定・あとで書く・E0xx・2026/xx/xx などを探します）。入れると、入れた言葉だけを探します（正規表現）。例: TODO|要確認'
                 AllowedNames = '残っていてもよい名前', 'ファイルの作成者などに残っていてもよい、自社名や部署名です。いくつもあるときは | で区切ります（正規表現）。'
                 Zoom = '表示倍率（%）', '空欄なら、100% でないシートを知らせます。'
                 FileNamePattern = 'ファイル名の決まり', '入れると、決まりに合わない名前のファイルを知らせます（正規表現）。例: ^DD\d{2}_'
