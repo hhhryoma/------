@@ -526,6 +526,48 @@ Test-Case 'Replace-Excel: グラフ（タイトル・軸ラベル・書き込ん
     Assert-Equal 0 (Invoke-Replace @{ Pattern = '注記'; Replacement = 'x'; Path = $file; SheetNameExclude = '^グラフ1$'; Force = $true }).Count
 }
 
+Test-Case 'Replace-Excel: -PreserveCase は、置換後の文字を元の文字の大文字・小文字に合わせる（語ごと。$1 は一致したまま、大文字・小文字だけの置換と \L・\U は書いたとおり）' {
+    $dir = New-TestDir
+    $file = Join-Path $dir 'a.xlsx'
+    foreach ($case in @(
+            @('ORDER', 'SALES', $true, 'ORDER order Order orderNo t_order', 'SALES sales Sales salesNo t_sales'),
+            @('order_no', 'sales_no', $true, 'ORDER_NO order_no Order_No', 'SALES_NO sales_no Sales_No'),
+            @('T_ORDER', 'T_SALES_ORDER', $true, 'T_ORDER t_order T_order T_Order', 'T_SALES_ORDER t_sales_order T_sales_order T_Sales_Order'),
+            @('OrderNo', 'SalesNo', $true, 'OrderNo orderNo ORDERNO orderno', 'SalesNo salesNo SALESNO salesno'),
+            @('OrderNo', 'SALESNO', $true, 'OrderNo orderno', 'SALESNO salesno'),
+            @('javascript', 'TypeScript', $true, 'JavaScript javascript JAVASCRIPT', 'TypeScript typescript TYPESCRIPT'),
+            @('ＯＲＤＥＲ', 'ＳＡＬＥＳ', $true, 'ｏｒｄｅｒ Ｏｒｄｅｒ', 'ｓａｌｅｓ Ｓａｌｅｓ'),
+            @('order', '受注', $true, 'ORDER order', '受注 受注'),
+            @('受注', 'Order', $true, '受注と受注', 'OrderとOrder'),
+            @('WEB', 'Web', $true, 'web WEB Web', 'Web Web Web'),
+            @('ORDER(\w*)', 'SALES$1', $false, 'OrderNo orderNo ORDER_NO order', 'SalesNo salesNo SALES_NO sales'),
+            @('(?<a>order)(\d+)no', '${a}s$1num$$x', $false, 'Order12No ORDER3NO', 'Orders12Num$X ORDERS3NUM$X'),
+            @('(order)', '$1s', $false, 'ORDER order Order', 'ORDERS orders Orders'),
+            @('([a-z]+)order', '$1sales', $false, 'myOrder MYORDER myorder', 'mySales MYSALES mysales'),
+            @('order', '$0_old', $false, 'ORDER order', 'ORDER_OLD order_old'),
+            @('order', '\L$0_X', $false, 'ORDER', 'order_X'))) {
+        New-SheetsBook $file ([ordered]@{ 'S' = @(, @($case[3])) })
+        $null = Invoke-Replace @{ Pattern = $case[0]; Replacement = $case[1]; Path = $file; SimpleMatch = $case[2]; PreserveCase = $true; Force = $true }
+        Assert-Equal $case[4] (Read-XlsxSheet $file).Rows[1]['A'] ('{0} → {1}' -f $case[0], $case[1])
+    }
+
+    # 置換リストの全部の行・シート名と数式・ファイル名・Word にも効き、一覧では変わった文字を強調する
+    Remove-Item -LiteralPath $file
+    $file = Join-Path $dir 'Order_一覧.xlsx'
+    $out = Join-Path (New-TestDir) 'r.xlsx'; $csv = Join-Path (New-TestDir) 'l.csv'
+    New-SheetsBook $file ([ordered]@{ 'Order一覧' = @(@('order_id と USER'), @('x')); 'B' = @(, @('orders')) })
+    New-WordDoc (Join-Path $dir 'b.docx') @('Order の User', 'ORDER')
+    [System.IO.File]::WriteAllText($csv, "置換前,置換後`r`nORDER,SALES`r`nuser,customer", (New-Object System.Text.UTF8Encoding($true)))
+    $r = Invoke-Replace @{ ListPath = $csv; Path = $dir; PreserveCase = $true; IncludeWord = $true; IncludeName = $true; IncludeFileName = $true; Force = $true; OutXlsx = $out }
+    $changes = @($r | ForEach-Object { $_.Change })
+    foreach ($want in @('order_id と USER → sales_id と CUSTOMER', 'orders → saless', 'Order一覧 → Sales一覧', 'Order の User → Sales の Customer', 'ORDER → SALES')) { Assert-True ($changes -ccontains $want) "$want / $($changes -join ' ; ')" }
+    Assert-Equal 'Sales_一覧.xlsx' @(Get-ChildItem -LiteralPath $dir -Filter '*.xlsx' | ForEach-Object { $_.Name })[0]
+    Assert-True (@(Read-MarkedColumn $out 'G') -ccontains '【sales】_id と 【CUSTOMER】') ((Read-MarkedColumn $out 'G') -join ' ; ')
+
+    Assert-Throws { Invoke-Replace @{ Pattern = 'a'; Replacement = 'b'; Path = $dir; PreserveCase = $true; CaseSensitive = $true; WhatIf = $true } } '同時に指定できません'
+    Assert-Throws { Invoke-Replace @{ SearchResult = $out; PreserveCase = $true; WhatIf = $true } } '-SearchResult と -PreserveCase は同時に指定できません'
+}
+
 Test-Case 'Replace-Excel: 正規表現の置換後の文字に \L$0（小文字）・\U$0（大文字）を書ける。後ろが $ でない \L・\U はただの文字' {
     $dir = New-TestDir
     $file = Join-Path $dir 'a.xlsx'

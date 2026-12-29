@@ -472,6 +472,9 @@ Word は不要です。文書の中の XML を直接読みます。
 # 正規表現: 「第1.0版」→「第1.1版」（表紙シートだけ）
 .\Replace-Excel.ps1 '第(\d+)\.0版' '第$1.1版' D:\設計書 -SheetNamePattern '^表紙$'
 
+# ORDER → SALES、order → sales、Order → Sales をまとめて置換する
+.\Replace-Excel.ps1 'ORDER' 'SALES' D:\設計書 -SimpleMatch -PreserveCase -WhatIf
+
 # 正規表現: ORDER_ID・T_ORDER のような語を小文字にする（\U$0 なら大文字）
 .\Replace-Excel.ps1 '[A-Z][A-Z0-9]*_[A-Z0-9_]+' '\L$0' D:\設計書 -WhatIf
 ```
@@ -526,6 +529,7 @@ Word は不要です。文書の中の XML を直接読みます。
 | `-Path` | 対象のファイル・フォルダ（複数可・ワイルドカード可、既定はカレント） |
 | `-SimpleMatch` | 正規表現ではなく、そのままの文字として扱う |
 | `-CaseSensitive` | 英字の大文字と小文字を区別する |
+| `-PreserveCase` | 置換後の文字を、元の文字の大文字・小文字に合わせる（下の「元の文字の大文字・小文字に合わせる」） |
 | `-Target` | 置換する対象（上の表） |
 | `-IncludeWord` | Word の文書（.docx / .docm）も置換する（下の「Word の文書を置換する」） |
 | `-IncludeName` | シート名と名前の定義も置換し、参照しているところも直す（下の「シート名と名前の定義を置換する」） |
@@ -575,6 +579,21 @@ Word は不要です。文書の中の XML を直接読みます。
 - 対象のファイルは「フルパス」の列で決まります。`-Path`・`-Pattern`・`-Target` などは一緒に指定できません
 - 次の行は置き換えずに、理由を知らせて結果の一覧に「そのまま」と残します: 検索した後に変わった箇所、数や日付のセル（数を別の数に変えるときは置き換えます）、数式の結果を表示しているセル、テーブルの見出し、名前の定義、古い形式（.xls・.doc）のファイル
 - 同じ一覧でもう一度実行しても、二重には置き換えません
+
+### 元の文字の大文字・小文字に合わせる（`-PreserveCase`）
+
+ふだんは大文字と小文字を区別せずに探し、**書いたとおりの文字に**置き換えます（`ORDER` → `SALES` なら、`order` も `SALES` になる）。`-PreserveCase`（画面では「元の文字の大文字・小文字に合わせる」）を付けると、1 つの指定で次のように変わります。
+
+| 指定 | 元の文字 | 置換後 |
+| --- | --- | --- |
+| `ORDER` → `SALES` | `ORDER`・`order`・`Order` | `SALES`・`sales`・`Sales` |
+| `ORDER_NO` → `SALES_NO` | `order_no`・`Order_No` | `sales_no`・`Sales_No` |
+| `OrderNo` → `SalesNo` | `orderNo`・`ORDERNO` | `salesNo`・`SALESNO` |
+
+- `OrderNo` のように語が続く名前を変えるときは、置換後も `SalesNo` のように**語の区切りが分かる形**で書きます。`SALESNO` と書くと、`OrderNo` は区切りが分からないので `SALESNO` になります
+- 正規表現の `$1` などは、一致した文字のまま残します（`ORDER(\w*)` → `SALES$1` なら、`OrderNo` は `SalesNo`）
+- 大文字・小文字だけを変える置換（`WEB` → `Web`）と、`\L`・`\U` を書いた置換は、書いたとおりにします
+- 置換リストでは、すべての行に効きます。`-CaseSensitive` とは同時に指定できません
 
 ### 置換する箇所を選ぶ（`-Selection`）
 

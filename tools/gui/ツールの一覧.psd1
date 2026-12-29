@@ -100,12 +100,13 @@
             Id = 'Replace'; Label = '文字を置き換える（置換）'; Group = '設計書を作る・直す'; Tool = 'Replace-Excel.ps1'
             Summary = '複数の Excel と Word の文字を、まとめて置き換えます。最初は「試しに実行」で、変わる箇所を確かめてください。'
             Image = 'replace-excel.png'
-            Main = @('Pattern', 'Replacement', 'Path', 'SimpleMatch', 'IncludeWord', 'IncludeName', 'IncludeFileName', 'Selection', 'ListPath', 'BackupDir', 'OutXlsx')
-            Labels = @{ Pattern = '置き換える文字'; Replacement = '置き換えた後の文字'; Path = '対象のファイル・フォルダ'; SimpleMatch = '入れた文字をそのまま置き換える'; IncludeWord = 'Word の文書も置き換える'; IncludeName = 'シートの名前も置き換える'; IncludeFileName = 'ファイルの名前も置き換える'; Selection = '置き換える箇所を選んだ一覧'; ListPath = '置換リスト（CSV）'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '置き換えた箇所の一覧の保存先' }
+            Main = @('Pattern', 'Replacement', 'Path', 'SimpleMatch', 'PreserveCase', 'IncludeWord', 'IncludeName', 'IncludeFileName', 'Selection', 'ListPath', 'BackupDir', 'OutXlsx')
+            Labels = @{ Pattern = '置き換える文字'; Replacement = '置き換えた後の文字'; Path = '対象のファイル・フォルダ'; SimpleMatch = '入れた文字をそのまま置き換える'; PreserveCase = '元の文字の大文字・小文字に合わせる'; IncludeWord = 'Word の文書も置き換える'; IncludeName = 'シートの名前も置き換える'; IncludeFileName = 'ファイルの名前も置き換える'; Selection = '置き換える箇所を選んだ一覧'; ListPath = '置換リスト（CSV）'; BackupDir = '書き換える前のファイルの保存先'; OutXlsx = '置き換えた箇所の一覧の保存先' }
             Notes = @{
                 Pattern = '大文字と小文字は区別しません。置換リストを使うときは、空欄にします。'; Replacement = '空欄にすると、文字を消します。'
                 Path = 'フォルダを入れると、中のフォルダも全部置き換えます。いくつでも入れられます。'
                 SimpleMatch = 'ふだんはチェックを入れたままにします。外すと、正規表現で置き換えます（置き換えた後の文字を \L$0 にすると小文字、\U$0 にすると大文字になります）。'
+                PreserveCase = 'チェックを入れると、ORDER を SALES に変えるとき、order は sales に、Order は Sales になります。'
                 IncludeWord = 'チェックを外すと、Excel だけを置き換えます。'
                 IncludeName = 'チェックを入れると、シートの名前と名前の定義も置き換えて、それを使っている数式やリンクも直します。'
                 IncludeFileName = 'チェックを入れると、ファイル名も変えて、中のリンクも直します。Teams やメールに貼ったリンクは切れることがあります。'
@@ -133,7 +134,7 @@
             }
             Required = @('SearchResult'); Once = @('SearchResult'); LatestResult = @{ SearchResult = 'Search' }
             NextHint = '見つかった文を書き換えるときは、この結果の「置換後」に書いて保存し、「{0}」を選んでください。'
-            Hide = @('Force', 'Pattern', 'Replacement', 'ListPath', 'Path', 'SimpleMatch', 'CaseSensitive', 'Target', 'IncludeWord', 'IncludeName', 'IncludeFileName', 'NoRecurse', 'SkipHiddenSheets', 'SheetNamePattern', 'SheetNameExclude', 'Selection')
+            Hide = @('Force', 'Pattern', 'Replacement', 'ListPath', 'Path', 'SimpleMatch', 'CaseSensitive', 'PreserveCase', 'Target', 'IncludeWord', 'IncludeName', 'IncludeFileName', 'NoRecurse', 'SkipHiddenSheets', 'SheetNamePattern', 'SheetNameExclude', 'Selection')
             Output = @('OutXlsx'); OutputName = '置換'
             WhatIf = $true; Confirm = '検索の結果に書いたとおりに、ファイルを書き換えます。よろしいですか？'; ConfirmArguments = @{ Force = $true }
             Keywords = '置換 書き換え 直す 一覧 リスト 場所ごと 1 つずつ 別々 個別 選んで 一部だけ 検索結果'
