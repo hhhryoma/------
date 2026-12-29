@@ -693,6 +693,126 @@ Test-Case 'Start-ExcelTools: 入力を保存して次に読む（結果の保存
     Assert-Equal @('Check') @(Find-GuiTool $catalog '提出前' | ForEach-Object { $_.Id })
 }
 
+Test-Case 'Start-ExcelTools: ファイル・フォルダの一覧でチェックを外したものは、ツールに渡さず、一覧に残して保存する' {
+    $search = Get-TestEntry 'Search'
+    $fields = Get-GuiFields $search
+    $all = [string[]]@('D:\A', 'D:\B', 'D:\C')
+    $values = @{ Pattern = '受注'; Path = [string[]]@('D:\A', 'D:\C'); 'Path#一覧' = $all }
+    $r = ConvertTo-GuiArguments $search $fields $values
+    Assert-Equal @() $r.Errors
+    Assert-Equal 'Path,Pattern' (@($r.Arguments.Keys | Sort-Object) -join ',')
+    Assert-Equal @('D:\A', 'D:\C') $r.Arguments['Path']
+    # 全部外したとき: 必ず入れる欄は知らせて実行しない。入れなくてよい欄は、空と同じ
+    $r = ConvertTo-GuiArguments $search $fields @{ Pattern = '受注'; Path = [string[]]@(); 'Path#一覧' = $all }
+    Assert-Equal @('「探すファイル・フォルダ」は、1 つ以上にチェックを付けてください') $r.Errors
+    Assert-Equal @('Path') $r.ErrorFields
+    $dup = Get-TestEntry 'DupFind'
+    $r = ConvertTo-GuiArguments $dup (Get-GuiFields $dup) @{ Path = [string[]]@('D:\A'); DesignPath = [string[]]@(); 'DesignPath#一覧' = $all }
+    Assert-Equal '0|False' ('{0}|{1}' -f $r.Errors.Count, $r.Arguments.Contains('DesignPath'))
+
+    # 保存: チェックの付いたものと、一覧の全部を分けて書く（この仕組みの無い前の版で開いても、外したものを使わない）
+    $path = Join-Path (New-TestDir) '画面の設定.json'
+    $settings = Read-GuiSettings $path
+    $settings.Tools['Search'] = Get-GuiValuesToSave $search $fields $values
+    $settings.Tools['Terms'] = Get-GuiValuesToSave (Get-TestEntry 'Terms') (Get-GuiFields (Get-TestEntry 'Terms')) @{ Path = [string[]]@(); 'Path#一覧' = [string[]]@('D:\A') }
+    Save-GuiSettings $settings $path
+    $back = (Read-GuiSettings $path).Tools
+    Assert-Equal 'D:\A,D:\C|D:\A,D:\B,D:\C' ('{0}|{1}' -f ($back['Search']['Path'] -join ','), ($back['Search']['Path#一覧'] -join ','))
+    Assert-Equal '0|D:\A' ('{0}|{1}' -f @($back['Terms']['Path']).Count, ($back['Terms']['Path#一覧'] -join ','))
+
+    # 問い合わせ用の内容には、外したものの数を書く
+    Assert-Equal @('・探す文字: 受注', '・探すファイル・フォルダ: D:\A、D:\C（ほかに、チェックを外したもの 1 件）') @(Format-GuiInputLines @($fields | Where-Object { @('Pattern', 'Path') -contains $_.Name }) $values)
+    Assert-Equal @('・探すファイル・フォルダ: なし（ほかに、チェックを外したもの 3 件）') @(Format-GuiInputLines @($fields | Where-Object { $_.Name -eq 'Path' }) @{ Path = [string[]]@(); 'Path#一覧' = $all })
+}
+
+Test-Case 'Start-ExcelTools: 画面の一覧でチェックを外すと、残したまま使わない。まとめて付ける・外す・消すことができ、次に開いたときも並びとチェックが残る' -WindowsOnly {
+    $dir = New-TestDir
+    $path = Join-Path $dir '画面の設定.json'
+    $files = @(foreach ($n in 'a', 'b', 'c') {
+            $f = Join-Path $dir "$n.xlsx"
+            New-SheetsBook $f ([ordered]@{ 'S' = @(, @("受注$n")) })
+            $f
+        })
+    $show = { $list = @((Get-GuiState).Bindings | Where-Object { $_.Field.Name -eq 'Path' })[0].Input; (@($list.Items | ForEach-Object { '{0}{1}' -f $(if ($_.Checked) { '○' } else { '×' }), [System.IO.Path]::GetFileNameWithoutExtension($_.Text) }) -join ' ') }
+    $press = { param($Key) $e = New-Object System.Windows.Forms.KeyEventArgs($Key); Invoke-GuiListKey $list $e }
+    $form = New-GuiWindow -SettingsPath $path -Tool 'Search' -Quiet
+    try {
+        $form.Show(); [System.Windows.Forms.Application]::DoEvents()
+        $s = Get-GuiState
+        $binding = @($s.Bindings | Where-Object { $_.Field.Name -eq 'Path' })[0]
+        $list = $binding.Input
+        Add-GuiPaths $files
+        Assert-Equal '○a ○b ○c' (& $show) '足したものは、チェックが付く'
+        $list.Items[1].Checked = $false
+        Assert-Equal @($files[0], $files[2]) @((Get-GuiValues)['Path'])
+
+        # チェックの付いたものだけを調べる
+        Set-GuiValue 'Pattern' '受注'
+        Set-GuiValue 'OutXlsx' (Join-Path $dir '検索.xlsx')
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.Log.Text '2 ファイル中 2 ファイルで 2 件ヒット'
+        Assert-Match $s.Log.Text '受注a'
+        Assert-NotMatch $s.Log.Text '受注b'
+
+        # もう一度落とすとチェックが付く。選んだ行は、Space でまとめて切り替え、Delete で消す
+        Add-GuiPaths @($files[1].ToUpperInvariant()) $binding
+        Assert-Equal '○a ○b ○c' (& $show) '同じものは増やさない'
+        $list.Items[0].Selected = $true; $list.Items[1].Selected = $true
+        & $press ([System.Windows.Forms.Keys]::Space)
+        Assert-Equal '×a ×b ○c' (& $show)
+        $list.Items[0].Checked = $true
+        & $press ([System.Windows.Forms.Keys]::Space)
+        Assert-Equal '○a ○b ○c' (& $show) '1 つでも外れていれば、全部に付ける'
+        & $press ([System.Windows.Forms.Keys]'Control, A')
+        & $press ([System.Windows.Forms.Keys]::Space)
+        Assert-Equal '×a ×b ×c' (& $show)
+        Invoke-GuiRun
+        Assert-Equal @('「探すファイル・フォルダ」は、1 つ以上にチェックを付けてください') $s.LastErrors
+        Assert-True ($null -eq $s.Run) '全部外したら実行しない'
+
+        # ほかの処理を選んで戻っても、並びとチェックは同じ
+        $list.Items[2].Checked = $true
+        Select-GuiTool 'Replace'
+        Select-GuiTool 'Search'
+        Assert-Equal '×a ×b ○c' (& $show)
+        $form.Close()
+    }
+    finally { $form.Dispose() }
+
+    # 次に開いたとき
+    $form = New-GuiWindow -SettingsPath $path -Tool 'Search' -Quiet
+    try {
+        $form.Show(); [System.Windows.Forms.Application]::DoEvents()
+        Assert-Equal '×a ×b ○c' (& $show)
+        $list = @((Get-GuiState).Bindings | Where-Object { $_.Field.Name -eq 'Path' })[0].Input
+        $list.Items[0].Selected = $true
+        & $press ([System.Windows.Forms.Keys]::Delete)
+        Assert-Equal '×b ○c' (& $show)
+        $list.Items[1].Selected = $true
+        Invoke-GuiBrowse $list.Tag '一覧から消す'
+        Assert-Equal '×b' (& $show)
+        $form.Close()
+    }
+    finally { $form.Dispose() }
+    $form = New-GuiWindow -SettingsPath $path -Tool 'Search' -Quiet
+    try {
+        $form.Show(); [System.Windows.Forms.Application]::DoEvents()
+        Assert-Equal '×b' (& $show) 'チェックの付いたものが無くても残る'
+        # たくさん入れても待たせない
+        $many = @(1..500 | ForEach-Object { Join-Path $dir "多い\設計書_$_.xlsx" })
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        Add-GuiPaths $many
+        Assert-Equal 501 (Get-GuiState).Bindings[1].Input.Items.Count
+        Assert-Equal 500 @((Get-GuiValues)['Path']).Count
+        Assert-True ($watch.Elapsed.TotalSeconds -lt 5) "$($watch.Elapsed.TotalSeconds) 秒"
+        Set-GuiValue 'Path' @($files[0])
+        Assert-Equal '○a' (& $show) '値を入れ直すと、一覧も入れ直す'
+        $form.Close()
+    }
+    finally { $form.Dispose() }
+}
+
 Test-Case 'Start-ExcelTools: 画面を 2 つ開いても、それぞれの画面で変えた入力が両方とも残る' {
     $path = Join-Path (New-TestDir) '画面の設定.json'
     $first = Read-GuiSettings $path
@@ -927,7 +1047,7 @@ Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行する
         $book = Copy-Fixture 'deliverable/bad.xlsx'
         $before = (Get-FileHash -LiteralPath $book).Hash
         Add-GuiPaths @($book)
-        Assert-Equal @($book) @($s.Bindings[0].Input.Items) 'ドロップしたファイルは空いているパスの欄に入る'
+        Assert-Equal @($book) @((Get-GuiValues)['Path']) 'ドロップしたファイルは空いているパスの欄に入る'
         Invoke-GuiRun
         Wait-GuiRun -TimeoutSeconds 120
         Assert-Match $s.Log.Text '試しに実行'
