@@ -424,11 +424,40 @@ function Read-References {
     }
 }
 
+function Get-ListRank {
+    #     「〜ID」と「〜名」の列のある表が、その種類の一覧らしいか。1 がいちばん一覧らしく、0 は一覧ではない（使っている所の表）
+    #       1: 名前が「クラス一覧」の形か、種類の前にほかの名前や ID の列が無い一覧（DTO一覧 の クラスID・クラス名 など）
+    #       2: 種類の前に、ほかの名前や ID の列がある一覧    3: 一覧ではなく、定義書など
+    #       0: 表の名前にある、別のものの列がある（処理一覧 の 処理名 など。処理の一覧で、クラスは使っているだけ）
+    param([string] $Kind, [string] $Sheet, [string] $FileName, $Labels, [int] $Col, [string] $NameLabel)
+    $list = '(?:定義)?(?:一覧|リスト|台帳)'
+    $own = [regex]::Escape($Kind) + '(?:ID|番号|コード|名称?)?' + $list
+    if ($Sheet -match $own) { return 1 }
+    $others = @(foreach ($c in $Labels.Keys) {
+            if ($c -eq $Col -or $Labels[$c] -eq $NameLabel) { continue }
+            $m = [regex]::Match([string]$Labels[$c], '^(.{2,}?)(ID|番号|コード|CD|名|名称)?$')
+            if ($m.Success -and -not $m.Groups[1].Value.StartsWith($Kind)) { [pscustomobject]@{ Col = $c; Base = $m.Groups[1].Value; Named = $m.Groups[2].Success } }
+        })
+    # シートの名前に「一覧」などがあれば、シートの名前で決める（クラス一覧.xlsx の中の 処理一覧 のシートなど）
+    $names = @($Sheet, $FileName)
+    if ($Sheet -match ('[^\s_\-.　]' + $list)) { $names = @($Sheet) } elseif ($FileName -match $own) { return 1 }
+    foreach ($n in $names) {
+        # 「受注管理システム_処理一覧」なら「処理一覧」の部分だけを見る（システム名 の列を、処理の一覧の列と間違えない）
+        $words = @($n -split '[\s_\-.　]+' | Where-Object { $_ -match '一覧|リスト|台帳|定義|設計' })
+        $key = ConvertTo-Label $(if ($words.Count -gt 0) { $words -join ' ' } else { $n })
+        if (@($others | Where-Object { $key.IndexOf($_.Base, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0) { return 0 }
+    }
+    if (($Sheet + ' ' + $FileName) -notmatch '一覧|リスト|台帳') { return 3 }
+    if (@($others | Where-Object { $_.Named -and $_.Col -lt $Col }).Count -gt 0) { return 2 }
+    return 1
+}
+
 function Find-GenericLists {
     #     ルールに無い種類の一覧（クラスID・クラス名 など、「〜ID」と「〜名」の列のある表）を探す。
     #     ファイルかシートの名前に「一覧」「リスト」「台帳」があるもの。無ければ「定義」があるもの。
     #     ルールで読むファイル（画面設計書など）は、画面の見本の表などを一覧と間違えないよう、シートの名前が「クラス一覧」のようなものと、
     #     ファイルの名前が「機能一覧」「BD01_機能一覧」のように始まるものだけ（画面設計書_SCR001_顧客一覧 は違う）
+    #     その ID を使っているだけの一覧（処理一覧の「クラスID」「クラス名」の列など）は、使っている所とみなす（Get-ListRank）
     #     戻り値: @{ Kind = クラス; IdLabel = クラスID; NameLabel = クラス名; Book; Sheet } の一覧
     $found = New-Object System.Collections.Generic.List[object]
     foreach ($bookPath in $bookPaths) {
@@ -437,9 +466,7 @@ function Find-GenericLists {
         $known = @($ruleList | Where-Object { $_.FileRx -and -not $_.FileRx.ToString().StartsWith('^(?!') -and $_.FileRx.IsMatch($fileName) }).Count -gt 0
         foreach ($s in $book.Sheets.Keys) {
             $grid = $book.Sheets[$s]
-            $names = @($s, $fileName)
-            $rank = 0
-            if (@($names | Where-Object { $_ -match '一覧|リスト|台帳' }).Count -gt 0) { $rank = 1 } elseif (@($names | Where-Object { $_ -match '定義' }).Count -gt 0) { $rank = 2 } else { continue }
+            if (($s + ' ' + $fileName) -notmatch '一覧|リスト|台帳|定義') { continue }
             $seen = @{}
             foreach ($row in $grid.Rows) {
                 $labels = $grid.Labels[$row]
@@ -452,6 +479,8 @@ function Find-GenericLists {
                     if ($known -and $s -notmatch ([regex]::Escape($kind) + '.*(?:一覧|リスト|台帳|定義)') -and $fileName -notmatch ('^(?:[A-Za-z0-9０-９]+[_\-. 　]+)*' + [regex]::Escape($kind) + '(?:一覧|リスト|台帳|定義)')) { continue }
                     $nameLabel = @(@("${kind}名", "${kind}名称", "${kind}名（物理）", "${kind}名（論理）") | ForEach-Object { ConvertTo-Label $_ } | Where-Object { $labels.Values -contains $_ })[0]
                     if (-not $nameLabel) { continue }
+                    $rank = Get-ListRank $kind $s $fileName $labels $col $nameLabel
+                    if ($rank -eq 0) { continue }
                     $seen[$labels[$col]] = $true
                     $ids = @(foreach ($t in (Find-DesignTables $grid @($labels[$col], $nameLabel) $labels[$col])) { foreach ($dr in $t.Rows) { ConvertTo-Key ([string]$dr.Cells[$t.ColumnOf[$labels[$col]]]) } })
                     $ids = @($ids | Where-Object { $_ })
@@ -462,7 +491,7 @@ function Find-GenericLists {
             }
         }
     }
-    # 「一覧」があれば、同じ種類の「定義」の名前のファイル（クラス定義書など）は、使っている所とみなす
+    # 同じ種類の、もっと一覧らしい表があれば、ほかは使っている所とみなす（クラス一覧があるときの、クラス定義書など）
     foreach ($x in $found) { if (@($found | Where-Object { $_.Kind -eq $x.Kind -and $_.Rank -lt $x.Rank }).Count -eq 0) { $x } }
 }
 
