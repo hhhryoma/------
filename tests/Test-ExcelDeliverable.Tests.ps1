@@ -118,6 +118,16 @@ Test-Case 'Test-ExcelDeliverable: 雛形の消し忘れ（○○・〇〇・●�
     Assert-Equal @(1..$found.Count | ForEach-Object { "S!A$_" }) $cells
 }
 
+Test-Case 'Test-ExcelDeliverable: 仮の番号・日付（E0xx・DTO-01-xx・2026/xx/xx）と「あとで書く」を見つけ、HTTP の 4xx や画面の動きの説明は見つけない' {
+    $dir = New-TestDir
+    $found = @('クラスは DTO-01-xx を使う', 'E0xx を表示', 'E001XX', '2026/xx/xx', 'xx月xx日', '20xx年度', '約ｘｘ件', 'あとで書く', '後で記載', '後日、追記する', '記載予定', '（仮称）受注', '要検討')
+    $clean = @('4xx と 5xx は再送しない', 'HTTP4xx', 'HTTP_5xx', 'font-size: xx-large', '-XX:+UseG1GC', '後で記入できます', '後で記入する場合', '登録後で編集する', '1024x768', 'E0001', '2026/12/29', 'maxx')
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ 'S' = @($found + $clean | ForEach-Object { , @($_, '') }) })
+    $issues = Invoke-Check @{ Path = $dir; Check = 'Word' }
+    Assert-Equal @(1..$found.Count | ForEach-Object { "S!A$_" }) @($issues | ForEach-Object { $_.Location })
+    Assert-Equal '「DTO-01-xx」が残っています: クラスは DTO-01-xx を使う' $issues[0].Detail '番号の全体を出す'
+}
+
 Test-Case 'Test-ExcelDeliverable: -FileNamePattern に合わないファイル名を警告する' {
     $issues = Invoke-Check @{ Path = $delivDir; Check = 'Macro'; FileNamePattern = '^(good|bad)\.xlsx$' }
     $named = @($issues | Where-Object Item -eq 'ファイル名' | ForEach-Object { $_.File } | Sort-Object)
