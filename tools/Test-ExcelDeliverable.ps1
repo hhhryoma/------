@@ -1539,6 +1539,7 @@ $unread = @{}    # 中身を確かめられない文書（PowerPoint・PDF な�
 $backupPrefix = $null
 if ($BackupDir) { $backupPrefix = $BackupDir.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar }
 $markerOf = @{}
+$targetPlace = Get-ConditionPlace $Path   # チェックする場所（「条件」のシートに書く）
 foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
     if ($items.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
@@ -1655,6 +1656,8 @@ foreach ($i in $script:Issues) {
     $byFile[$i.Path][$i.Level]++
 }
 $ngFiles = @($byFile.Keys | Where-Object { $byFile[$_]['エラー'] + $byFile[$_]['警告'] -gt 0 }).Count
+$total = ("{0} ファイル中 {1} ファイルが要対応（エラー {2} 件 / 警告 {3} 件 / 情報 {4} 件）" -f $files.Count, $ngFiles,
+    @($script:Issues | Where-Object Level -eq 'エラー').Count, @($script:Issues | Where-Object Level -eq '警告').Count, @($script:Issues | Where-Object Level -eq '情報').Count)
 
 if ($OutXlsx) {
     $issueRows = New-Object System.Collections.Generic.List[object]
@@ -1678,6 +1681,24 @@ if ($OutXlsx) {
         if ($c['エラー'] + $c['警告'] -gt 0) { $result = '要対応' }
         $fileRows.Add(@{ Values = @($entry.Relative, $result, $c['エラー'], $c['警告'], $c['情報'], $entry.Info.FullName); Link = @{ Column = 0; Path = $entry.Info.FullName; Location = '' } })
     }
+    $checkNames = [ordered]@{ View = '体裁'; Hidden = '隠れた内容'; Comment = 'コメント'; Revision = 'Word の変更履歴'; Word = '消し忘れの言葉'; Property = 'プロパティ（作成者など）'; Link = '外部リンクとリンク切れ'; Error = 'エラー値'; Macro = 'マクロ'; Print = '印刷'; Version = '版数'; Picture = '画像' }
+    $fixedFiles = @($script:Fixes | Where-Object Result -eq '修正').Count
+    $conditions = [ordered]@{
+        '結果' = $total
+        'チェックした場所' = $targetPlace.Places
+        '中のフォルダ' = $(if ($targetPlace.HasFolder) { if ($NoRecurse) { 'チェックしていない' } else { 'チェックした' } })
+        '確かめた項目' = @($checkNames.Keys | Where-Object { $checkSet.ContainsKey($_) } | ForEach-Object { $checkNames[$_] }) -join '、'
+        '確かめていない項目' = @($checkNames.Keys | Where-Object { -not $checkSet.ContainsKey($_) } | ForEach-Object { $checkNames[$_] }) -join '、'
+        '消し忘れとして探した言葉' = $(if ($checkSet.ContainsKey('Word') -and $PSBoundParameters.ContainsKey('Words')) { $Words })
+        '残っていてもよい名前' = $AllowedNames
+        '表示倍率' = $(if ($checkSet.ContainsKey('View')) { '{0}%' -f $Zoom })
+        'ファイル名の決まり' = $FileNamePattern
+        'ページ番号' = $(if ($RequirePageNumber) { '無いシートを知らせた' })
+        'ヘッダー・フッターに要る文字' = $HeaderFooterText
+        '改訂履歴のシートの名前' = $(if ($PSBoundParameters.ContainsKey('HistorySheet')) { $HistorySheet })
+        '機械で直せる指摘' = $(if ($Fix) { '直した（{0} ファイル。結果は、直した後のもの）' -f $fixedFiles } else { '直していない' })
+        '書き換える前のファイル' = $(if ($fixedFiles -gt 0) { $BackupDir })
+    }
     try {
         Export-Workbook -FilePath $OutXlsx -Sheets @(
             @{
@@ -1691,7 +1712,7 @@ if ($OutXlsx) {
                 Columns = @(@{ Header = 'ファイル'; Width = 50 }, @{ Header = '結果'; Width = 9 }, @{ Header = 'エラー'; Width = 8 }, @{ Header = '警告'; Width = 8 },
                     @{ Header = '情報'; Width = 8 }, @{ Header = 'フルパス'; Width = 60 })
                 Rows = $fileRows
-            })
+            }, (New-ConditionSheet $conditions))
     }
     catch {
         Write-Warning ("結果を保存できませんでした（同名のファイルを Excel で開いていませんか）: {0} : {1}" -f $OutXlsx, $_.Exception.Message)
@@ -1700,8 +1721,7 @@ if ($OutXlsx) {
 }
 
 Write-Host ''
-Write-Host ("{0} ファイル中 {1} ファイルが要対応（エラー {2} 件 / 警告 {3} 件 / 情報 {4} 件）" -f $files.Count, $ngFiles,
-    @($script:Issues | Where-Object Level -eq 'エラー').Count, @($script:Issues | Where-Object Level -eq '警告').Count, @($script:Issues | Where-Object Level -eq '情報').Count)
+Write-Host $total
 Write-SkippedNotice $unread '中身を読めないため、チェックしていない' $unreadHint
 if ($OutXlsx) { Write-Host "結果を保存しました: $OutXlsx" }
 if ($Fix) {
@@ -1802,7 +1822,8 @@ if ($Fix) {
 #     このフォルダには印のファイル「書き換える前のファイル.txt」を置きます（設計書を読むツールは、印のあるフォルダを読みません）。
 #
 # .PARAMETER OutXlsx
-#     結果を xlsx に保存します（指摘一覧・ファイル別。場所をクリックすると該当セルが開きます）。
+#     結果を xlsx に保存します（指摘一覧・ファイル別・条件。場所をクリックすると該当セルが開きます）。
+#     「条件」のシートに、日時・チェックした場所・確かめた項目などを残します。
 #
 # .EXAMPLE
 #     .\Test-ExcelDeliverable.ps1 D:\提出物

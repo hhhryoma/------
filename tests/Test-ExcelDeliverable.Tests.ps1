@@ -128,6 +128,22 @@ Test-Case 'Test-ExcelDeliverable: 仮の番号・日付（E0xx・DTO-01-xx・202
     Assert-Equal '「DTO-01-xx」が残っています: クラスは DTO-01-xx を使う' $issues[0].Detail '番号の全体を出す'
 }
 
+Test-Case 'Test-ExcelDeliverable: -OutXlsx の「条件」のシートに、どこで何を確かめたかを残す（直したときは、書き換える前のファイルの場所も）' {
+    $work = (Get-Item -LiteralPath (New-TestDir)).FullName
+    $dir = Join-Path $work '提出物'; $out = Join-Path $work 'check.xlsx'; $kept = Join-Path $work '前'
+    $null = New-Item -ItemType Directory -Path $dir
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '一覧' = @(@('番号', '備考'), @('1', '保留: 確認する')) })
+    $null = Invoke-Check @{ Path = $dir; OutXlsx = $out }
+    $all = '体裁、隠れた内容、コメント、Word の変更履歴、消し忘れの言葉、プロパティ（作成者など）、外部リンクとリンク切れ、エラー値、マクロ、印刷、版数、画像'
+    $lines = @(Read-ConditionSheet $out)
+    Assert-Match $lines[0] '^結果=1 ファイル中 \d ファイルが要対応（エラー \d 件 / 警告 \d 件 / 情報 \d 件）$'
+    Assert-Equal @("チェックした場所=$dir", '中のフォルダ=チェックした', "確かめた項目=$all", '表示倍率=100%', '機械で直せる指摘=直していない') $lines[1..99]
+
+    $null = Invoke-Check @{ Path = @($dir, (Join-Path $work '無い.xlsx')); OutXlsx = $out; Check = @('View', 'Word'); Words = '保留'; AllowedNames = '会社'; Zoom = 90; FileNamePattern = '^a'; RequirePageNumber = $true; HeaderFooterText = '社外秘'; NoRecurse = $true; Fix = $true; BackupDir = $kept }
+    Assert-Equal @("チェックした場所=$dir/$(Join-Path $work '無い.xlsx')（見つかりません）", '中のフォルダ=チェックしていない', '確かめた項目=体裁、消し忘れの言葉', '確かめていない項目=隠れた内容、コメント、Word の変更履歴、プロパティ（作成者など）、外部リンクとリンク切れ、エラー値、マクロ、印刷、版数、画像',
+        '消し忘れとして探した言葉=保留', '残っていてもよい名前=会社', '表示倍率=90%', 'ファイル名の決まり=^a', 'ページ番号=無いシートを知らせた', 'ヘッダー・フッターに要る文字=社外秘', '機械で直せる指摘=直した（1 ファイル。結果は、直した後のもの）', "書き換える前のファイル=$kept") @(Read-ConditionSheet $out)[1..99]
+}
+
 Test-Case 'Test-ExcelDeliverable: -FileNamePattern に合わないファイル名を警告する' {
     $issues = Invoke-Check @{ Path = $delivDir; Check = 'Macro'; FileNamePattern = '^(good|bad)\.xlsx$' }
     $named = @($issues | Where-Object Item -eq 'ファイル名' | ForEach-Object { $_.File } | Sort-Object)
@@ -138,7 +154,7 @@ Test-Case 'Test-ExcelDeliverable: -OutXlsx で該当セルへのリンク付き�
     $out = Join-Path (New-TestDir) 'check.xlsx'
     $issues = Invoke-Check @{ Path = $delivDir; OutXlsx = $out }
     $list = Read-XlsxSheet -Path $out -Index 1
-    Assert-Equal @('指摘一覧', 'ファイル別') $list.Sheets
+    Assert-Equal @('指摘一覧', 'ファイル別', '条件') $list.Sheets
     Assert-Equal ($issues.Count + 1) $list.Rows.Count '見出し＋指摘'
     Assert-True (@($list.Links | Where-Object { $_.Location -eq "'表紙'!C5" }).Count -ge 1) 'セルへのリンク'
     Assert-True (@($list.Links | Where-Object { -not $_.Location -and $_.Target -like 'file:///*bad.xlsx' }).Count -ge 1) '場所の無い指摘はファイルを開くリンク'

@@ -73,14 +73,14 @@ Test-Case 'Invoke-SendTo: 飛ばしたファイルなどの知らせがあれば
     $outDir = Join-Path $dir '結果'
     $text = Get-HostText { $null = & $SendTo -Action Check -OutDir $outDir -NoOpen -NoPause $books }
     Assert-NotMatch $text '確かめてほしいこと' '知らせの無いとき'
-    Assert-Equal @('指摘一覧', 'ファイル別') (Read-XlsxSheet (Get-ResultFiles $outDir)[0]).Sheets
+    Assert-Equal @('指摘一覧', 'ファイル別', '条件') (Read-XlsxSheet (Get-ResultFiles $outDir)[0]).Sheets
 
     foreach ($n in '旧資料.doc', '説明.pptx') { [System.IO.File]::WriteAllText((Join-Path $books $n), 'x') }
     $outDir2 = Join-Path $dir '結果2'
     $text = Get-HostText { $null = & $SendTo -Action Check -OutDir $outDir2 -NoOpen -NoPause $books 3>$null }
     Assert-Match $text 'チェックしていないファイル 1 件（PowerPoint 1 件）: 説明\.pptx[\s\S]+確かめてほしいことが 2 件あります（上の黄色の行。結果のファイルにも書き足しました）'
-    $sheet = Read-XlsxSheet (Get-ResultFiles $outDir2)[0] 3
-    Assert-Equal @('指摘一覧', 'ファイル別', '知らせ') $sheet.Sheets
+    $sheet = Read-XlsxSheet (Get-ResultFiles $outDir2)[0] 4
+    Assert-Equal @('指摘一覧', 'ファイル別', '条件', '知らせ') $sheet.Sheets
     Assert-Match $sheet.Rows[2]['B'] '^古い形式（\.doc）'
 
     # まとめたブックには「知らせ」のシートを足さない（目次に書く）

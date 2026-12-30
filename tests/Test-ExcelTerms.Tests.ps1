@@ -96,6 +96,17 @@ Test-Case 'Replace-Excel: -ListPath と -Pattern の指定の誤りを知らせ�
     Assert-Throws { & $ReplaceTool -Path $dir -Force 6>$null } '-ListPath'
 }
 
+Test-Case 'Test-ExcelTerms: -OutXlsx の「条件」のシートに、どこで何を調べたかを残す' {
+    $dir = (Get-Item -LiteralPath (New-TestDir)).FullName
+    $file = Join-Path $dir 'a.xlsx'; $csv = Join-Path $dir '用語集.csv'; $out = Join-Path (New-TestDir) 'r.xlsx'
+    New-SheetsBook $file ([ordered]@{ '一覧' = @(@('ユーザ', '申し込み'), @('ユーザー', '申込'), @('ユーザー', 'x')) })
+    [System.IO.File]::WriteAllText($csv, "正しい表記,揺れ`r`n申込,申し込み", (New-Object System.Text.UTF8Encoding($true)))
+    $run = { param([hashtable] $Options) $null = & $TermsTool -OutXlsx $out @Options 6>$null 3>$null; return Read-ConditionSheet $out }
+    Assert-Equal @('結果=表記ゆれ 1 種類（1 か所）', '調べたファイル=1 件', "調べた場所=$dir", '中のフォルダ=調べた', '用語集=使っていない', '長音と全角・半角の違い=調べた', '調べたところ=セルの値、コメント、図形やグラフの文字', 'Word の文書=調べていない') @(& $run @{ Path = $dir })
+    Assert-Equal @('表記ゆれ', '出現箇所', '調べたファイル', '条件') (Read-XlsxSheet $out).Sheets
+    Assert-Equal @('結果=表記ゆれ 1 種類（1 か所）', '調べたファイル=1 件', "調べた場所=$file", "用語集=$csv", '長音と全角・半角の違い=調べていない', '調べたところ=セルの値、シート名', 'Word の文書=調べた') @(& $run @{ Path = $file; Glossary = $csv; NoAuto = $true; Target = @('SheetName', 'Value'); IncludeWord = $true })
+}
+
 Test-Case 'Test-ExcelTerms: -OutXlsx で出現箇所へのリンク付きの一覧を保存する' {
     $dir = Copy-Fixture 'terms'
     $out = Join-Path (New-TestDir) 'terms.xlsx'
@@ -222,8 +233,7 @@ Test-Case 'Test-ExcelTerms: -Plan は、選んだとおりに直す。× にし�
     Assert-Match $text '「出現箇所」で × にした 1 か所は、そのままにします'
     Assert-Match $text '表記をそろえました: 4 か所'
     Assert-True (Test-Path -LiteralPath (Join-Path $p.Backup 'a.xlsx')) '書き換える前のファイルを残す'
-    $rows = (Read-XlsxSheet $out 2).Rows
-    Assert-Equal "元にした一覧=$($p.Plan)" ('{0}={1}' -f $rows[6]['A'], $rows[6]['B']) '「条件」のシートには、一時的に作った一覧ではなく、選んだ一覧の場所を書く'
+    Assert-True (@(Read-ConditionSheet $out) -contains "元にした一覧=$($p.Plan)") '「条件」のシートには、一時的に作った一覧ではなく、選んだ一覧の場所を書く'
     Assert-Match (Get-HostText { $null = & $TermsTool -Plan $p.Plan -Force 3>$null }) '直す所がありませんでした' 'もう一度実行しても、何も変えない'
 }
 

@@ -270,6 +270,7 @@ if ($Glossary) {
 # ---------------------------------------------------------------- 文字を集める
 
 
+$targetPlace = Get-ConditionPlace $Path   # 調べる場所（「条件」のシートに書く）
 $searchArgs = @{ Pattern = '\S'; Path = $Path; Target = $Target }
 if ($NoRecurse) { $searchArgs['NoRecurse'] = $true }
 if ($NoExcel) { $searchArgs['NoExcel'] = $true }
@@ -418,6 +419,8 @@ if ($OutCsv) {
     [System.IO.File]::WriteAllText($OutCsv, ($lines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding($true)))
 }
 
+$total = 0
+foreach ($r in $sorted) { $total += $r.Count }
 if ($OutXlsx) {
     $summaryRows = New-Object System.Collections.Generic.List[object]
     $detailRows = New-Object System.Collections.Generic.List[object]
@@ -436,6 +439,17 @@ if ($OutXlsx) {
     # 選んだとおりに直すとき（-Plan）に、「そろえる表記」を推奨から変えた語は、調べた全部のファイルを見る
     $fileRows = New-Object System.Collections.Generic.List[object]
     foreach ($g in @($hits | Group-InOrder { $_.Path })) { $fileRows.Add(@{ Values = @($g.Group[0].File, $g.Group[0].Path); Link = @{ Column = 1; Path = $g.Group[0].Path; Location = '' } }) }
+    $kinds = [ordered]@{ Value = 'セルの値'; Comment = 'コメント'; Shape = '図形やグラフの文字'; SheetName = 'シート名' }
+    $conditions = [ordered]@{
+        '結果' = '表記ゆれ {0} 種類（{1} か所）' -f $sorted.Count, $total
+        '調べたファイル' = '{0} 件' -f $fileCount
+        '調べた場所' = $targetPlace.Places
+        '中のフォルダ' = $(if ($targetPlace.HasFolder) { if ($NoRecurse) { '調べていない' } else { '調べた' } })
+        '用語集' = $(if ($Glossary) { $Glossary } else { '使っていない' })
+        '長音と全角・半角の違い' = $(if ($NoAuto) { '調べていない' } else { '調べた' })
+        '調べたところ' = @($kinds.Keys | Where-Object { $Target -contains $_ } | ForEach-Object { $kinds[$_] }) -join '、'
+        'Word の文書' = $(if ($IncludeWord) { '調べた' } else { '調べていない' })
+    }
     try {
         Export-Workbook -FilePath $OutXlsx -Sheets @(
             @{
@@ -450,7 +464,7 @@ if ($OutXlsx) {
                     @{ Header = '種類'; Width = 8 }, @{ Header = '文字'; Width = 60 }, @{ Header = 'フルパス'; Width = 50 })
                 Rows = $detailRows
             },
-            @{ Name = '調べたファイル'; Columns = @(@{ Header = 'ファイル'; Width = 40 }, @{ Header = 'フルパス'; Width = 80 }); Rows = $fileRows })
+            @{ Name = '調べたファイル'; Columns = @(@{ Header = 'ファイル'; Width = 40 }, @{ Header = 'フルパス'; Width = 80 }); Rows = $fileRows }, (New-ConditionSheet $conditions))
     }
     catch {
         Write-Warning ("結果を保存できませんでした（同名のファイルを Excel で開いていませんか）: {0} : {1}" -f $OutXlsx, $_.Exception.Message)
@@ -459,8 +473,6 @@ if ($OutXlsx) {
 }
 
 Write-Host ''
-$total = 0
-foreach ($r in $sorted) { $total += $r.Count }
 Write-Host ("{0} ファイルを調べました: 表記ゆれ {1} 種類（{2} か所）" -f $fileCount, $sorted.Count, $total)
 if (-not $Glossary) { Write-Host '自動で見つけるのは、長音（ー）と全角・半角の違いだけです。「申込／申し込み」「出来る／できる」のような違いは、用語集（CSV。例: term-lists の「用語集_サンプル.csv」）を入れたときだけ調べます' }
 if ($OutCsv) { Write-Host "置換リストを保存しました: $OutCsv （確認・修正してから Replace-Excel.ps1 -ListPath で使えます）" }
@@ -527,6 +539,7 @@ if ($OutXlsx) {
 #
 # .PARAMETER OutXlsx
 #     結果を xlsx に保存します（表記ゆれの一覧と、出現箇所へのリンク付きの一覧。揺れている語は赤い太字）。
+#     「条件」のシートに、日時・調べた場所・用語集などを残します。
 #     -Plan のときは、書き換えた箇所の一覧を保存します。
 #
 # .EXAMPLE

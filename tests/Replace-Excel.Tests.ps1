@@ -346,15 +346,8 @@ Test-Case 'Replace-Excel: -OutXlsx の「条件」のシートに、何をどこ
     $run = {
         param([hashtable] $Options, [string] $FilePath = $out)
         $null = Invoke-Replace (@{ OutXlsx = $FilePath } + $Options)
-        $sheet = Read-XlsxSheet $FilePath 2
-        Assert-Equal @('置換結果', '条件') $sheet.Sheets
-        $last = ''
-        $lines = New-Object System.Collections.Generic.List[string]
-        foreach ($no in @($sheet.Rows.Keys | Sort-Object | Where-Object { $_ -gt 2 })) {
-            if ($sheet.Rows[$no]['A']) { $last = $sheet.Rows[$no]['A'] }
-            $lines.Add($last + '=' + $sheet.Rows[$no]['B'])
-        }
-        return $lines.ToArray()
+        Assert-Equal @('置換結果', '条件') (Read-XlsxSheet $FilePath).Sheets
+        return Read-ConditionSheet $FilePath
     }
     $tried = '実行のしかた=試しに実行（ファイルは書き換えていない）'
     $all = '置き換えるところ=セルの文字、コメント、図形やグラフの文字、ヘッダーとフッター、入力規則'
@@ -368,7 +361,7 @@ Test-Case 'Replace-Excel: -OutXlsx の「条件」のシートに、何をどこ
     Assert-True ($lines -contains "置き換える箇所を選んだ一覧=$out")
     [System.IO.File]::WriteAllText($csv, "置換前,置換後,正規表現`r`n無い文字,別の文字,`r`n受注(日),出荷`$1,○`r`n番号,,", (New-Object System.Text.UTF8Encoding($true)))
     $lines = @(& $run @{ ListPath = $csv; Path = $file; WhatIf = $true; CaseSensitive = $true; IncludeWord = $true; IncludeName = $true; IncludeFileName = $true; Target = 'Value'; SheetNamePattern = '一覧'; SheetNameExclude = '表紙'; SkipHiddenSheets = $true })
-    Assert-Equal @("置換リスト=$csv", '置き換える文字=「無い文字」→「別の文字」', '置き換える文字=「受注(日)」→「出荷$1」（正規表現）', '置き換える文字=「番号」を消す', "対象の場所=$file", '大文字と小文字=区別した', 'Word の文書=対象にした', 'シートの名前=対象にした',
+    Assert-Equal @("置換リスト=$csv", '置き換える文字=「無い文字」→「別の文字」/「受注(日)」→「出荷$1」（正規表現）/「番号」を消す', "対象の場所=$file", '大文字と小文字=区別した', 'Word の文書=対象にした', 'シートの名前=対象にした',
         'ファイルの名前=対象にした', '置き換えるところ=セルの文字', '対象のシートの名前=一覧', '除いたシートの名前=表紙', '非表示のシート=対象にしていない') $lines[3..99]
 
     # 検索の結果から: 元の検索で探した文字も引き継ぐ。書き換えたときは、前のファイルの場所も
