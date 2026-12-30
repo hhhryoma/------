@@ -624,8 +624,8 @@ Test-Case 'Start-ExcelTools: 知らせ（警告と黄色の行）を集め、結
 
     Import-Module (Join-Path $script:ToolsDir 'ExcelTools.psm1') -DisableNameChecking
     Assert-True (Add-ResultNotice $out $r.Notices)
-    $sheet = Read-XlsxSheet $out 2
-    Assert-Equal @('検索結果', '知らせ') $sheet.Sheets
+    $sheet = Read-XlsxSheet $out 3
+    Assert-Equal @('検索結果', '条件', '知らせ') $sheet.Sheets
     Assert-Equal 'No|確かめてほしいこと' ('{0}|{1}' -f $sheet.Rows[1]['A'], $sheet.Rows[1]['B'])
     Assert-Equal $r.Notices.ToArray() @(2..4 | ForEach-Object { $sheet.Rows[$_]['B'] -replace '\r', '' })
     Assert-True ((Read-XlsxSheet $out 1).Rows[2].Values -contains '一覧.xlsx') '結果のシートは変わらない'
@@ -1050,7 +1050,7 @@ Test-Case 'Start-ExcelTools: 画面で処理を選び、入力して実行する
         Wait-GuiRun -TimeoutSeconds 120
         Assert-Match $s.Log.Text '出力 \d+ 件:[\s\S]+確かめてほしいこと 2 件:\s+・古い形式（\.doc）[\s\S]+・Excel・Word ではないため、[\s\S]+結果のファイルにも書き足しました。\s+終わりました（[\d.]+ 秒）。確かめてほしいこと 2 件\s*$'
         Assert-Equal '終わりました。確かめてほしいこと 2 件|False' ('{0}|{1}' -f $s.Status.Text, ($s.Status.BackColor -eq $s.Status.Parent.BackColor))
-        Assert-Equal @('検索結果', '知らせ') (Read-XlsxSheet $noted 1).Sheets
+        Assert-Equal @('検索結果', '条件', '知らせ') (Read-XlsxSheet $noted 1).Sheets
         Copy-GuiSupport
         Assert-Match $s.LastSupport '終わりました（[\d.]+ 秒）。確かめてほしいこと 2 件'
         Set-GuiValue 'Path' @((Join-Path $script:Fixtures 'grep/sample.xlsx'))

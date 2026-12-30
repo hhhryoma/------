@@ -1620,6 +1620,9 @@ function Read-WrittenList {
         if ($sheet) { break }
     }
     if (-not $sheet) { throw "検索の結果ではないようです（「$($names -join '」「')」の列がありません）。Search-Excel.ps1 -OutXlsx（画面では「文字を探す（検索）」）で作った Excel を指定してください: $FilePath" }
+    # 「条件」のシート（どう検索したか）。結果の「条件」に引き継ぐ
+    $script:WrittenFrom = @{}
+    if ($sheets.Contains('条件')) { foreach ($cells in $sheets['条件'].Values) { if ($cells['A'] -and -not $script:WrittenFrom.ContainsKey($cells['A'])) { $script:WrittenFrom[$cells['A']] = [string]$cells['B'] } } }
     if (-not $column.ContainsKey('置換後')) { throw "検索の結果に「置換後」の列がありません。もう一度検索して作り直すか、1 行目に「置換後」と書いた列を足してください: $FilePath" }
 
     # 「置換後」のセルの種類（文字・数・エラー）。数や日付になっていると、書いたつもりの文と違うことがある
@@ -4177,11 +4180,15 @@ $oldFormat = @{}     # 古い形式のため扱わないファイル
 $oldWord = @{}       # 古い形式（.doc）のため扱わない Word の文書
 $wordFiles = @{}     # Word の文書（-IncludeWord が無いので扱わない）
 $unread = @{}        # 中の文字を読めない文書（PowerPoint・PDF など）
+$targets = New-Object System.Collections.Generic.List[string]   # 対象の場所（「条件」のシートに書く）
+$inFolder = $false
 foreach ($p in $Path) {
     $found = @(Get-PathItem $p)
+    $targets.Add((Format-ConditionPath $p $found))
     if ($found.Count -eq 0) { Write-Warning "見つかりません: $p"; continue }
     foreach ($item in $found) {
         if ($item.PSIsContainer) {
+            $inFolder = $true
             $root = $item.FullName.TrimEnd('\', '/')
             $list = Get-FolderFile $item.FullName -NoRecurse:$NoRecurse
         }
@@ -4572,6 +4579,46 @@ function Add-ChangeMark {
     return @((Add-HitMark $Before $spans.Old), (Add-HitMark $After $spans.New))
 }
 
+function Get-ReplaceCondition {
+    #     結果の「条件」のシートに書く、置換の条件（New-ConditionSheet の Items）
+    param([string] $Counts)
+
+    $use = { param([bool] $On) if ($On) { '対象にした' } else { '対象にしていない' } }
+    $how = '本番'
+    if ($WhatIfPreference) { $how = '試しに実行（ファイルは書き換えていない）' } elseif (-not $go) { $how = '確認で取りやめた（ファイルは書き換えていない）' }
+    $items = [ordered]@{ '実行のしかた' = $how; '結果' = $Counts; '調べたファイル' = '{0} 件' -f $files.Count }
+    if ($SearchResult) {
+        # 一覧から直すツール（表記ゆれ・重複した ID）から呼ばれたときは、一時的に作った一覧ではなく、使う人が選んだ一覧を書く
+        if ($script:WrittenFrom['元にした一覧']) { $items['元にした一覧'] = $script:WrittenFrom['元にした一覧'] }
+        else { $items['書いた検索の結果'] = $SearchResult; $items['検索で探した文字'] = $script:WrittenFrom['探した文字'] }
+    }
+    else {
+        $items['置換リスト'] = $ListPath
+        $items['置き換える文字'] = @(foreach ($rule in $script:Rules) {
+                $text = '「{0}」→「{1}」' -f $rule.Find, $rule.To
+                if (-not $rule.To) { $text = '「{0}」を消す' -f $rule.Find }
+                if ($ListPath -and -not $rule.Literal) { $text += '（正規表現）' }
+                $text
+            })
+        $items['置き換える箇所を選んだ一覧'] = $Selection
+        $items['対象の場所'] = $targets.ToArray()
+        if ($inFolder) { $items['中のフォルダ'] = & $use (-not $NoRecurse) }
+        if (-not $ListPath) { $items['探し方'] = $(if ($SimpleMatch) { '入れた文字をそのまま探した' } else { '正規表現で探した' }) }
+        $items['大文字と小文字'] = $(if ($PreserveCase) { '区別せずに探し、元の文字に合わせた' } elseif ($CaseSensitive) { '区別した' } else { '区別していない' })
+        $items['Word の文書'] = & $use $IncludeWord
+        $items['シートの名前'] = & $use $IncludeName
+        $items['ファイルの名前'] = & $use $IncludeFileName
+        $kinds = [ordered]@{ Value = 'セルの文字'; Formula = '数式'; Comment = 'コメント'; Shape = '図形やグラフの文字'; HeaderFooter = 'ヘッダーとフッター'; Validation = '入力規則' }
+        $items['置き換えるところ'] = @($kinds.Keys | Where-Object { $Target -contains $_ } | ForEach-Object { $kinds[$_] }) -join '、'
+        $items['対象のシートの名前'] = $SheetNamePattern
+        $items['除いたシートの名前'] = $SheetNameExclude
+        $items['非表示のシート'] = & $use (-not $SkipHiddenSheets)
+    }
+    if ($BackupDir -and @($results | Where-Object { $_.Result -eq '置換' }).Count -gt 0) { $items['書き換える前のファイル'] = $BackupDir }
+    return $items
+}
+
+$counts = @($results | Group-InOrder Result | ForEach-Object { '{0} {1}' -f $_.Name, $_.Count }) -join ' / '
 if ($OutXlsx) {
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($r in $results) {
@@ -4599,7 +4646,7 @@ if ($OutXlsx) {
         foreach ($row in $rows) { $row.Values = $row.Values[1..7]; if ($row.Link) { $row.Link.Column-- } }
     }
     try {
-        Export-Workbook -FilePath $OutXlsx -Sheets @(@{ Name = '置換結果'; Columns = $columns; Rows = $rows })
+        Export-Workbook -FilePath $OutXlsx -Sheets @(@{ Name = '置換結果'; Columns = $columns; Rows = $rows }, (New-ConditionSheet (Get-ReplaceCondition $counts)))
     }
     catch {
         Write-Warning ("結果を保存できませんでした（同名のファイルを Excel で開いていませんか）: {0} : {1}" -f $OutXlsx, $_.Exception.Message)
@@ -4608,8 +4655,7 @@ if ($OutXlsx) {
 }
 
 Write-Host ''
-$counts = $results | Group-InOrder Result | ForEach-Object { '{0} {1}' -f $_.Name, $_.Count }
-Write-Host ("{0} ファイルを調べました: {1}" -f $files.Count, ($counts -join ' / '))
+Write-Host ("{0} ファイルを調べました: {1}" -f $files.Count, $counts)
 if ($BackupDir -and @($results | Where-Object Result -eq '置換').Count -gt 0) { Write-Host "置換前のファイル: $BackupDir" }
 if ($renamed.Count -gt 0) { Write-Host ('  前に残したファイルと名前が同じため、上書きせずに番号を付けて残したもの: {0}' -f ($renamed -join '、')) }
 if ($OutXlsx) {
