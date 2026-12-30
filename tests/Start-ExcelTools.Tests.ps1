@@ -429,7 +429,7 @@ Test-Case 'Start-ExcelTools: 画面で表記ゆれを見つけると、「選ん
         Set-GuiValue 'Path' @($book); Set-GuiValue 'OutXlsx' $plan
         Invoke-GuiRun
         Wait-GuiRun -TimeoutSeconds 120
-        Assert-Match $s.Log.Text '変えない語の「直す」を × にして保存し、閉じてから「選んだとおりに表記をそろえる」を選んでください'
+        Assert-Match $s.Log.Text '「直す」を、直す語は ○、変えない語は × にして保存し、閉じてから「選んだとおりに表記をそろえる」を選んでください'
         Set-CellValues $plan '表記ゆれ' @{ A3 = '×' }
         $kept = (Read-XlsxSheet $plan).Rows[3]['B']
         Select-GuiTool 'TermsApply'
