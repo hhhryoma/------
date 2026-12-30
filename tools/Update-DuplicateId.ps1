@@ -1055,7 +1055,7 @@ $replaceArgs = @{ WhatIf = [bool]$WhatIfPreference; Force = [bool]$Force }
 if ($BackupDir) { $replaceArgs['BackupDir'] = $BackupDir }
 if ($OutXlsx) { $replaceArgs['OutXlsx'] = $OutXlsx }
 $results = New-Object System.Collections.Generic.List[object]
-Invoke-WrittenReplace $listRows $replaceArgs ([ordered]@{ '検索した後に' = '重複を見つけた後に'; 'もう一度検索してください' = 'Excel や Word で直してください' }) { param($a) & (Join-Path $PSScriptRoot 'Replace-Excel.ps1') @a } | ForEach-Object { $results.Add($_); $_ }
+Invoke-WrittenReplace $listRows $replaceArgs $Plan ([ordered]@{ '検索した後に' = '重複を見つけた後に'; 'もう一度検索してください' = 'Excel や Word で直してください' }) { param($a) & (Join-Path $PSScriptRoot 'Replace-Excel.ps1') @a } | ForEach-Object { $results.Add($_); $_ }
 
 $isList = @{}
 foreach ($d in $definitions) { $isList[('{0}|{1}' -f $d['フルパス'], $d['場所'])] = $true }

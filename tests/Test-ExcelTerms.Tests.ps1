@@ -222,7 +222,8 @@ Test-Case 'Test-ExcelTerms: -Plan は、選んだとおりに直す。× にし�
     Assert-Match $text '「出現箇所」で × にした 1 か所は、そのままにします'
     Assert-Match $text '表記をそろえました: 4 か所'
     Assert-True (Test-Path -LiteralPath (Join-Path $p.Backup 'a.xlsx')) '書き換える前のファイルを残す'
-    Assert-True (Test-Path -LiteralPath $out)
+    $rows = (Read-XlsxSheet $out 2).Rows
+    Assert-Equal "元にした一覧=$($p.Plan)" ('{0}={1}' -f $rows[6]['A'], $rows[6]['B']) '「条件」のシートには、一時的に作った一覧ではなく、選んだ一覧の場所を書く'
     Assert-Match (Get-HostText { $null = & $TermsTool -Plan $p.Plan -Force 3>$null }) '直す所がありませんでした' 'もう一度実行しても、何も変えない'
 }
 

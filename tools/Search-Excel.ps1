@@ -1329,7 +1329,8 @@ function Get-HitSpans {
 function Export-HitsToXlsx {
     #     検索結果を xlsx に書き出す（Excel 不要）。「置換後」に変えたい文を書いて保存すると、Replace-Excel.ps1 -SearchResult で書いた行だけを置き換えられる。
     #     「場所」列は、クリックすると該当ファイルのそのセルが開くハイパーリンクにする。「内容」の見つかった文字は、赤い太字にする
-    param($Hits, [string] $FilePath)
+    #     Conditions: 「条件」のシートに書く、検索の条件（New-ConditionSheet）
+    param($Hits, [string] $FilePath, $Conditions)
 
     $rows = New-Object System.Collections.Generic.List[object]
     $mark = "$([char]0xFDD2)`$0$([char]0xFDD3)"   # 一致した文字を、強調の印（Add-HitMark）で囲む
@@ -1357,7 +1358,7 @@ function Export-HitsToXlsx {
             @{ Header = 'セル'; Width = 8 }, @{ Header = '種類'; Width = 9 }, @{ Header = '内容'; Width = 60 }, @{ Header = '置換後（変える行だけ書く）'; Width = 60; Input = $true },
             @{ Header = '名前'; Width = 18 }, @{ Header = 'フルパス'; Width = 60 })
         Rows    = $rows
-    })
+    }, (New-ConditionSheet $Conditions))
 }
 
 # ---------------------------------------------------------------- 検索結果を Excel で開く
@@ -1581,8 +1582,11 @@ $writeUnread = {
     if ($unread.Count -gt 0) { Write-Host ('Excel・Word ではないため、探していないファイル {0}' -f (Format-UnreadFile $unread)) -ForegroundColor Yellow }
 }
 
+$places = New-Object System.Collections.Generic.List[string]   # 探した場所（「条件」のシートに書く）
+$inFolder = $false
 foreach ($p in $Path) {
     $items = @(Get-PathItem $p)
+    $places.Add((Format-ConditionPath $p $items))
     if ($items.Count -eq 0) {
         Write-Warning "見つかりません: $p"
         continue
@@ -1590,6 +1594,7 @@ foreach ($p in $Path) {
 
     foreach ($item in $items) {
         if ($item.PSIsContainer) {
+            $inFolder = $true
             $root  = $item.FullName.TrimEnd('\', '/')
             $found = Get-FolderFile $item.FullName -NoRecurse:$NoRecurse
         }
@@ -1734,7 +1739,25 @@ if ($OutCsv) {
 $xlsxSaved = $false
 if ($OutXlsx) {
     try {
-        Export-HitsToXlsx -Hits $allHits -FilePath $OutXlsx
+        $kinds = [ordered]@{ Value = 'セルの値'; Formula = '数式'; Comment = 'コメント'; Shape = '図形やグラフの文字'; SheetName = 'シート名'; HeaderFooter = 'ヘッダーとフッター'; DefinedName = '名前の定義'; Validation = '入力規則' }
+        Export-HitsToXlsx -Hits $allHits -FilePath $OutXlsx -Conditions ([ordered]@{
+            '探した文字' = $Pattern
+            '見つかった件数' = '{0} 件（{1} ファイル）' -f $allHits.Count, $hitFiles
+            '探したファイル' = '{0} 件' -f ($files.Count - $failures.Count)
+            '読めなかったファイル' = @($failures | ForEach-Object { $_.File })
+            '探した場所' = $places.ToArray()
+            '中のフォルダ' = $(if ($inFolder) { if ($NoRecurse) { '探していない' } else { '探した' } })
+            '探し方' = $(if ($SimpleMatch) { '入れた文字をそのまま探した' } else { '正規表現で探した' })
+            '大文字と小文字' = $(if ($CaseSensitive) { '区別した' } else { '区別していない' })
+            '全角と半角' = $(if ($IgnoreWidth) { '区別していない' } else { '区別した' })
+            'Word の文書' = $(if ($IncludeWord) { '探した' } else { '探していない' })
+            '探したところ' = @($kinds.Keys | Where-Object { $Target -contains $_ } | ForEach-Object { $kinds[$_] }) -join '、'
+            '対象のシートの名前' = $SheetNamePattern
+            '除いたシートの名前' = $SheetNameExclude
+            '非表示のシート' = $(if ($SkipHiddenSheets) { '探していない' } else { '探した' })
+            '結合したセル' = $(if ($FillMerged) { '結合したどの行にも出した' })
+            '探した拡張子' = $(if ($PSBoundParameters.ContainsKey('Extensions')) { @($extSet.Keys | Sort-Object) -join '、' })
+        })
         $xlsxSaved = $true
     }
     catch {

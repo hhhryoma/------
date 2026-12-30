@@ -3773,14 +3773,15 @@ function Invoke-WrittenReplace {
     #     変えた後の文を書いた一覧（検索の結果の形）を作り、Replace-Excel.ps1 -SearchResult で書き換える。戻り値は、書き換えた箇所
     #     Rows: @(ファイル, 場所, 種類, 内容, 置換後, 名前, フルパス) の並び（置換後が空なら変えない）
     #     Options: Replace-Excel.ps1 の引数（WhatIf・Force・BackupDir・OutXlsx）
+    #     Source: 元にした一覧（使う人が選んだ Excel）の場所。結果の「条件」のシートに書く
     #     Wording: 知らせの文の言いかえ（検索の話ではなく、呼んだツールの話として読めるように）
     #     Run: Replace-Excel.ps1 を、受け取った引数で実行する処理。モジュールの中から直接呼ぶと、ツールがモジュールを読み直したときに
     #          ツールの関数まで消えるので、呼んだツールの側で実行する
-    param($Rows, [hashtable] $Options, [System.Collections.IDictionary] $Wording, [scriptblock] $Run)
+    param($Rows, [hashtable] $Options, [string] $Source, [System.Collections.IDictionary] $Wording, [scriptblock] $Run)
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('書き換える一覧_{0}.xlsx' -f [guid]::NewGuid().ToString('N'))
     try {
         $listRows = @(foreach ($r in $Rows) { @{ Values = $r } })
-        Export-Workbook -FilePath $temp -Sheets @(@{ Name = '検索結果'; Rows = $listRows; Columns = @(@('ファイル', '場所', '種類', '内容', '置換後', '名前', 'フルパス') | ForEach-Object { @{ Header = $_; Width = 20 } }) })
+        Export-Workbook -FilePath $temp -Sheets @(@{ Name = '検索結果'; Rows = $listRows; Columns = @(@('ファイル', '場所', '種類', '内容', '置換後', '名前', 'フルパス') | ForEach-Object { @{ Header = $_; Width = 20 } }) }, (New-ConditionSheet ([ordered]@{ '元にした一覧' = $Source })))
         $Options['SearchResult'] = $temp
         & $Run $Options 3>&1 6>&1 | ForEach-Object {
             if ($_ -is [System.Management.Automation.WarningRecord]) {
@@ -3808,6 +3809,35 @@ function Write-SkippedNotice {
     param([hashtable] $Files, [string] $Undone, [string] $Hint)
     if ($Files.Count -eq 0) { return }
     Write-Host (('{0}ファイル {1}' -f $Undone, (Format-UnreadFile $Files)) + $(if ($Hint) { "。$Hint" })) -ForegroundColor Yellow
+}
+
+# ---------------------------------------------------------------- 何をどう調べた結果かを残す
+
+
+function New-ConditionSheet {
+    #     結果の Excel に付ける「条件」のシート（Export-Workbook の Sheets の 1 つ）。後から結果だけを見ても、何をどこでどう調べたかが分かるようにする
+    #     Items: [ordered]@{ 項目 = 内容 }。内容が並びなら行を分ける（項目は最初の行だけに書く）。空の並びと空の文字の項目は書かない
+    param($Items)
+    $rows = New-Object System.Collections.Generic.List[object]
+    $rows.Add(@{ Values = @('実行した日時', [datetime]::Now.ToString('yyyy/MM/dd HH:mm', [cultureinfo]::InvariantCulture)) })
+    foreach ($name in $Items.Keys) {
+        $label = [string]$name
+        foreach ($text in @($Items[$name])) {
+            if ([string]::IsNullOrEmpty([string]$text)) { continue }
+            $rows.Add(@{ Values = @($label, [string]$text) })
+            $label = ''
+        }
+    }
+    return @{ Name = '条件'; Columns = @(@{ Header = '項目'; Width = 28 }, @{ Header = '内容'; Width = 100 }); Rows = $rows }
+}
+
+function Format-ConditionPath {
+    #     「条件」のシートに書く、対象の場所。Path は指定された文字、Found は Get-PathItem で見つかったもの
+    param([string] $Path, $Found)
+    $Found = @($Found)
+    if ($Found.Count -eq 0) { return $Path + '（見つかりません）' }
+    if ($Found.Count -eq 1) { return $Found[0].FullName }
+    return '{0}（{1} 件）' -f $Path, $Found.Count
 }
 
 # ---------------------------------------------------------------- 知らせを見落とさないようにする（画面と「送る」から使う）

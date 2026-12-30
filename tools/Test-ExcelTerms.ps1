@@ -230,7 +230,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Apply') {
     if ($BackupDir) { $options['BackupDir'] = $BackupDir }
     if ($OutXlsx) { $options['OutXlsx'] = $OutXlsx }
     $results = New-Object System.Collections.Generic.List[object]
-    Invoke-WrittenReplace $rows $options ([ordered]@{ '検索した後に' = '調べた後に'; 'もう一度検索してください' = 'もう一度「表記ゆれを見つける」を実行してください' }) { param($a) & (Join-Path $PSScriptRoot 'Replace-Excel.ps1') @a } | ForEach-Object { $results.Add($_); $_ }
+    Invoke-WrittenReplace $rows $options $Plan ([ordered]@{ '検索した後に' = '調べた後に'; 'もう一度検索してください' = 'もう一度「表記ゆれを見つける」を実行してください' }) { param($a) & (Join-Path $PSScriptRoot 'Replace-Excel.ps1') @a } | ForEach-Object { $results.Add($_); $_ }
     $done = @($results | Where-Object { @('置換', '置換予定') -contains $_.Result -and $_.Kind -ne 'リンク' -and $_.Kind -ne 'プロパティ' })
     if ($done.Count -gt 0) {
         $verb = '表記をそろえました'
