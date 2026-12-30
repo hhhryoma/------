@@ -88,6 +88,23 @@ function Assert-Throws {
 # ---------------------------------------------------------------- 共通の補助
 
 
+function Read-ConditionSheet {
+    #     結果の Excel の「条件」のシートを「項目=内容」の並びにする（内容が何行もあれば「/」でつなぐ。実行した日時は、今の時刻かを確かめて除く）
+    param([string] $Path)
+    $index = [array]::IndexOf([string[]]@((Read-XlsxSheet $Path).Sheets), '条件') + 1
+    if ($index -eq 0) { throw "「条件」のシートがありません: $Path" }
+    $rows = (Read-XlsxSheet $Path $index).Rows
+    Assert-Equal '項目|内容|実行した日時' ('{0}|{1}|{2}' -f $rows[1]['A'], $rows[1]['B'], $rows[2]['A'])
+    $at = [datetime]::ParseExact($rows[2]['B'], 'yyyy/MM/dd HH:mm', [cultureinfo]::InvariantCulture)
+    Assert-True ([math]::Abs(([datetime]::Now - $at).TotalMinutes) -lt 10) $rows[2]['B']
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($no in @($rows.Keys | Sort-Object | Where-Object { $_ -gt 2 })) {
+        if ($rows[$no]['A']) { $lines.Add($rows[$no]['A'] + '=' + $rows[$no]['B']) }
+        else { $lines[$lines.Count - 1] += '/' + $rows[$no]['B'] }
+    }
+    return $lines.ToArray()
+}
+
 function New-TestDir {
     $d = Join-Path ([System.IO.Path]::GetTempPath()) ('xltools-test-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $d | Out-Null

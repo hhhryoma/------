@@ -3840,6 +3840,19 @@ function Format-ConditionPath {
     return '{0}（{1} 件）' -f $Path, $Found.Count
 }
 
+function Get-ConditionPlace {
+    #     「条件」のシートに書く、対象の場所（指定された文字の並びから）。HasFolder は、フォルダが入っているか（中のフォルダの扱いを書くかどうか）
+    param([string[]] $Path)
+    $places = New-Object System.Collections.Generic.List[string]
+    $hasFolder = $false
+    foreach ($p in @($Path | Where-Object { $_ })) {
+        $items = @(Get-PathItem $p)
+        $places.Add((Format-ConditionPath $p $items))
+        if (@($items | Where-Object { $_.PSIsContainer }).Count -gt 0) { $hasFolder = $true }
+    }
+    return [pscustomobject]@{ Places = $places.ToArray(); HasFolder = $hasFolder }
+}
+
 # ---------------------------------------------------------------- 知らせを見落とさないようにする（画面と「送る」から使う）
 
 

@@ -281,35 +281,20 @@ Test-Case 'Search-Excel: -OutXlsx の「条件」のシートに、何をどこ�
     [System.IO.File]::WriteAllText((Join-Path $dir '壊れた.xlsx'), 'x')
     $dir = (Get-Item -LiteralPath $dir).FullName   # 一時フォルダが短い名前（RUNNER~1 など）のとき、結果と同じ書き方にする
     $out = Join-Path (New-TestDir) 'r.xlsx'
-    $before = [datetime]::Now.AddMinutes(-1)
     $run = {
         param([hashtable] $Options)
         $null = & $SearchExcel -NoExcel -OutXlsx $out @Options 6>$null 3>$null
-        $sheet = Read-XlsxSheet $out 2
-        Assert-Equal @('検索結果', '条件') $sheet.Sheets
-        Assert-Equal '項目|内容' ('{0}|{1}' -f $sheet.Rows[1]['A'], $sheet.Rows[1]['B'])
-        $script:conditions = [ordered]@{}
-        $last = ''
-        foreach ($no in @($sheet.Rows.Keys | Sort-Object | Where-Object { $_ -gt 1 })) {
-            if ($sheet.Rows[$no]['A']) { $last = $sheet.Rows[$no]['A']; $script:conditions[$last] = @() }
-            $script:conditions[$last] += $sheet.Rows[$no]['B']
-        }
+        Assert-Equal @('検索結果', '条件') (Read-XlsxSheet $out).Sheets
+        return Read-ConditionSheet $out
     }
-    & $run @{ Pattern = '受注'; Path = $dir; SimpleMatch = $true }
-    $at = [datetime]::ParseExact($conditions['実行した日時'][0], 'yyyy/MM/dd HH:mm', [cultureinfo]::InvariantCulture)
-    Assert-True ($at -ge $before -and $at -le [datetime]::Now) $conditions['実行した日時'][0]
-    $conditions.Remove('実行した日時')
     Assert-Equal @('探した文字=受注', '見つかった件数=2 件（1 ファイル）', '探したファイル=1 件', '読めなかったファイル=壊れた.xlsx', "探した場所=$dir", '中のフォルダ=探した', '探し方=入れた文字をそのまま探した',
-        '大文字と小文字=区別していない', '全角と半角=区別した', 'Word の文書=探していない', '探したところ=セルの値、数式、コメント、図形やグラフの文字、シート名、ヘッダーとフッター、名前の定義、入力規則', '非表示のシート=探した') @($conditions.Keys | ForEach-Object { '{0}={1}' -f $_, ($conditions[$_] -join '/') })
+        '大文字と小文字=区別していない', '全角と半角=区別した', 'Word の文書=探していない', '探したところ=セルの値、数式、コメント、図形やグラフの文字、シート名、ヘッダーとフッター、名前の定義、入力規則', '非表示のシート=探した') @(& $run @{ Pattern = '受注'; Path = $dir; SimpleMatch = $true })
 
     # 指定を変えたとき。見つからない場所も書く
     $file = Join-Path $dir '一覧.xlsx'; $none = Join-Path $dir '無い.xlsx'
-    & $run @{ Pattern = '=在庫(\d+)'; Path = @($file, $none); CaseSensitive = $true; IgnoreWidth = $true; IncludeWord = $true; Target = @('Comment', 'Value'); SheetNamePattern = '一覧'; SheetNameExclude = '表紙'; SkipHiddenSheets = $true; FillMerged = $true; Extensions = @('.xlsx') }
-    $conditions.Remove('実行した日時')
     Assert-Equal @('探した文字==在庫(\d+)', '見つかった件数=0 件（0 ファイル）', '探したファイル=1 件', "探した場所=$file/$none（見つかりません）", '探し方=正規表現で探した', '大文字と小文字=区別した', '全角と半角=区別していない', 'Word の文書=探した',
-        '探したところ=セルの値、コメント', '対象のシートの名前=一覧', '除いたシートの名前=表紙', '非表示のシート=探していない', '結合したセル=結合したどの行にも出した', '探した拡張子=.docm、.docx、.xlsx') @($conditions.Keys | ForEach-Object { '{0}={1}' -f $_, ($conditions[$_] -join '/') })
-    & $run @{ Pattern = '受注'; Path = $dir; NoRecurse = $true }
-    Assert-Equal '探していない' $conditions['中のフォルダ'][0]
+        '探したところ=セルの値、コメント', '対象のシートの名前=一覧', '除いたシートの名前=表紙', '非表示のシート=探していない', '結合したセル=結合したどの行にも出した', '探した拡張子=.docm、.docx、.xlsx') @(& $run @{ Pattern = '=在庫(\d+)'; Path = @($file, $none); CaseSensitive = $true; IgnoreWidth = $true; IncludeWord = $true; Target = @('Comment', 'Value'); SheetNamePattern = '一覧'; SheetNameExclude = '表紙'; SkipHiddenSheets = $true; FillMerged = $true; Extensions = @('.xlsx') })
+    Assert-True (@(& $run @{ Pattern = '受注'; Path = $dir; NoRecurse = $true }) -contains '中のフォルダ=探していない')
 }
 
 Test-Case 'Search-Excel: -OutXlsx の拡張子が .xlsx 以外ならエラー' {

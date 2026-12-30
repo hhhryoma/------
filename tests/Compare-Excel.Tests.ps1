@@ -77,6 +77,29 @@ Test-Case 'Compare-Excel: フォルダどうしで、同じ・差分あり・追
     Assert-Equal '削除' $state['削除された.xlsx']
 }
 
+Test-Case 'Compare-Excel: -OutXlsx の「条件」のシートに、何と何をどう比べたかを残す（フォルダ・ファイル・版を続けて）' {
+    $dir = New-TestDir
+    $dir = (Get-Item -LiteralPath $dir).FullName   # 一時フォルダが短い名前（RUNNER~1 など）のとき、結果と同じ書き方にする
+    $out = Join-Path $dir 'diff.xlsx'
+    $v1 = (Get-Item -LiteralPath (Join-Path $cmpDir 'v1')).FullName; $v2 = (Get-Item -LiteralPath (Join-Path $cmpDir 'v2')).FullName
+    $null = Invoke-Compare @{ Old = $v1; New = $v2; OutXlsx = $out }
+    Assert-Equal @('差分一覧', 'ファイル別', '条件') (Read-XlsxSheet $out).Sheets
+    $lines = @(Read-ConditionSheet $out)
+    Assert-Match $lines[2] '^結果=\d+ ファイル: .*同じ 1.* / 差分 \d+ 件'
+    Assert-Equal @("旧（変更前）=$v1", "新（変更後）=$v2", '中のフォルダ=比べた', '比べ方=行や列の追加・削除でずれた分を合わせて比べた', 'セルの書式=比べていない', '改訂履歴の書き忘れ=確かめていない') @($lines | Where-Object { $_ -notlike '結果=*' })
+
+    # ファイルどうし。指定を変えたとき
+    $old = Join-Path $v1 '項目定義.xlsx'; $new = Join-Path $v2 '項目定義.xlsx'
+    $null = Invoke-Compare @{ Old = $old; New = $new; OutXlsx = $out; KeyColumn = @('No', '項目名'); CompareFormat = $true; CheckHistory = $true; HistorySheet = '履歴'; Ignore = @('版情報', '表記'); NoColumnAlign = $true }
+    Assert-Equal @("旧（変更前）=$old", "新（変更後）=$new", '比べ方=行や列の追加・削除でずれた分を合わせて比べた', '列のずれ=合わせていない', '行を見分ける列=No、項目名', 'セルの書式=比べた', '改訂履歴の書き忘れ=確かめた',
+        '結果から除いた違い=版情報、表記', '改訂履歴のシートの名前=履歴') @(Read-ConditionSheet $out | Where-Object { $_ -notlike '結果=*' })
+
+    # 版を続けて比べたときは、比べた版を順に
+    $files = @('1.0', '1.1', '1.2' | ForEach-Object { $f = Join-Path $dir "一覧_v$_.xlsx"; New-SheetsBook $f ([ordered]@{ '一覧' = @(, @('商品', "名前$_")) }); $f })
+    $null = Invoke-Compare @{ Versions = @($files[2], $files[0], $files[1]); OutXlsx = $out; NoRowAlign = $true }
+    Assert-Equal @(('比べた版=' + ($files -join '/')), '結果=2 ファイル: 差分あり 2 / 差分 2 件', '比べ方=同じ番地のセルどうしを比べた') @(Read-ConditionSheet $out)[0..2]
+}
+
 Test-Case 'Compare-Excel: -OutXlsx のリンクは、削除は旧のファイル、それ以外は新のファイルを開く' {
     $out = Join-Path (New-TestDir) 'diff.xlsx'
     $null = Invoke-Compare @{ Old = (Join-Path $cmpDir 'v1/項目定義.xlsx'); New = (Join-Path $cmpDir 'v2/項目定義.xlsx'); OutXlsx = $out }

@@ -23,6 +23,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'ExcelTools.psm1') -Force -DisableNameChecking
 $searchScript = Join-Path $PSScriptRoot 'Search-Excel.ps1'
 
+$ownRules = [bool]$Rules
 if (-not $Rules) { $Rules = Join-Path $PSScriptRoot 'consistency/参照のルール.csv' }
 foreach ($name in @('Rules', 'OutXlsx')) {
     $v = Get-Variable -Name $name -ValueOnly
@@ -131,6 +132,7 @@ if ($ruleList.Count -eq 0) { throw "参照のルールが空です: $Rules" }
 
 
 # 同じ文書の古い版・ツールの出力・書き換える前のファイルと、非表示のシート・雛形のシート（差し込み欄のまま）は読まない（知らせる）
+$targetPlace = Get-ConditionPlace $Path; $basicPlace = Get-ConditionPlace $BasicDesign   # 調べる場所（「条件」のシートに書く）
 $designFiles = Select-DesignFiles -Path @(@($Path) + @($BasicDesign) | Where-Object { $_ }) -NoRecurse:$NoRecurse -Exclude @($OutXlsx)
 $searchArgs = @{ Pattern = '\S'; Path = $designFiles.Paths; Target = 'Value'; SkipHiddenSheets = $true }
 if ($NoExcel) { $searchArgs['NoExcel'] = $true }
@@ -562,6 +564,32 @@ foreach ($readRefs in @($false, $true)) {
     }
 }
 
+function Get-CheckCondition {
+    #     「条件」のシートに書くこと。Result は結果の件数
+    param([string] $Result)
+    # 読まなかったもの（古い版など）は、種類ごとに 1 行ずつ
+    $notRead = [ordered]@{}
+    foreach ($x in @($designFiles.Reported | ForEach-Object { $_ }) + @($designFiles.Skipped | ForEach-Object { $_.Kind + '|' + $_.Note })) {
+        $kind, $note = $x.Split([char[]]'|', 2)
+        $notRead[$kind + ': ' + $note] = $true
+    }
+    foreach ($f in $designFiles.Files) {
+        if ($books.Contains($f.Path) -or @($notRead.Keys | Where-Object { $_.StartsWith('雛形: ' + $f.Relative, [System.StringComparison]::Ordinal) }).Count -gt 0) { continue }
+        $notRead['開けないか、表示しているシートに文字が無い: ' + $f.Relative] = $true
+    }
+    return [ordered]@{
+        '影響を調べた ID' = $Where
+        '結果' = $Result
+        '調べた場所' = $targetPlace.Places
+        '基本設計書の場所' = $basicPlace.Places
+        '中のフォルダ' = $(if ($targetPlace.HasFolder -or $basicPlace.HasFolder) { if ($NoRecurse) { '調べていない' } else { '調べた' } })
+        '確かめない ID' = $Exclude
+        '参照のルール' = $(if ($ownRules) { $Rules } else { 'ツールの標準' })
+        '読んだファイル' = @($books.Values | ForEach-Object { $_.File })
+        '読まなかったファイル' = @($notRead.Keys)
+    }
+}
+
 # ---------------------------------------------------------------- 影響調査（-Where）
 
 
@@ -606,7 +634,7 @@ if ($Where) {
             $rows.Add(@{ Values = @($u.Target, $u.File, $u.Usage, $u.Location, $u.Id, $u.Text); Link = @{ Column = 3; Path = $u.Path; Location = ("'{0}'!{1}" -f $u.Sheet.Replace("'", "''"), $u.Cell) } })
         }
         try {
-            Export-Workbook -FilePath $OutXlsx -Sheets @(@{ Name = '影響範囲'; Columns = @(@{ Header = '調べた ID'; Width = 24 }, @{ Header = 'ファイル'; Width = 36 }, @{ Header = '種類'; Width = 7 }, @{ Header = '場所'; Width = 22 }, @{ Header = 'ID'; Width = 26 }, @{ Header = '内容'; Width = 60 }); Rows = $rows })
+            Export-Workbook -FilePath $OutXlsx -Sheets @(@{ Name = '影響範囲'; Columns = @(@{ Header = '調べた ID'; Width = 24 }, @{ Header = 'ファイル'; Width = 36 }, @{ Header = '種類'; Width = 7 }, @{ Header = '場所'; Width = 22 }, @{ Header = 'ID'; Width = 26 }, @{ Header = '内容'; Width = 60 }); Rows = $rows }, (New-ConditionSheet (Get-CheckCondition ('{0} か所' -f $sortedUsages.Count))))
         }
         catch {
             Write-Warning ("結果を保存できませんでした（同名のファイルを Excel で開いていませんか）: {0} : {1}" -f $OutXlsx, $_.Exception.Message)
@@ -1319,6 +1347,7 @@ function Get-CrudSheet {
     return @{ Name = 'CRUD'; Columns = $columns; Rows = $rows }
 }
 
+$total = 'エラー {0} 件 / 警告 {1} 件 / 情報 {2} 件' -f @($script:Issues | Where-Object Level -eq 'エラー').Count, @($script:Issues | Where-Object Level -eq '警告').Count, @($script:Issues | Where-Object Level -eq '情報').Count
 if ($OutXlsx) {
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($i in $sorted) {
@@ -1336,6 +1365,7 @@ if ($OutXlsx) {
         @{ Name = '指摘一覧'; Columns = @(@{ Header = 'ファイル'; Width = 36 }, @{ Header = '区分'; Width = 7 }, @{ Header = '項目'; Width = 16 }, @{ Header = '場所'; Width = 22 }, @{ Header = '内容'; Width = 90 }); Rows = $rows },
         @{ Name = '定義と参照'; Columns = @(@{ Header = '種類'; Width = 14 }, @{ Header = '定義'; Width = 8 }, @{ Header = '一覧'; Width = 8 }, @{ Header = '参照'; Width = 8 }, @{ Header = '参照先なし'; Width = 12 }); Rows = $statRows })
     if ($script:Crud.Count -gt 0) { $sheets += Get-CrudSheet }
+    $sheets += New-ConditionSheet (Get-CheckCondition $total)
     try {
         Export-Workbook -FilePath $OutXlsx -Sheets $sheets
     }
@@ -1356,7 +1386,7 @@ if ($basicBooks.Count -gt 0 -and $hasDetail) {
     Write-Host ('うち基本設計書 {0} ファイル（{1}）。基本設計書の一覧・定義は、詳細設計書と別に比べました' -f $basicBooks.Count, $basicNames)
     if ($basicCrudSheets.Count -gt 0) { Write-Host ('基本設計の CRUD 図（{0}）を、詳細設計の使用テーブルから作った CRUD 図と比べました' -f ($basicCrudSheets -join '・')) }
 }
-Write-Host ('エラー {0} 件 / 警告 {1} 件 / 情報 {2} 件' -f @($script:Issues | Where-Object Level -eq 'エラー').Count, @($script:Issues | Where-Object Level -eq '警告').Count, @($script:Issues | Where-Object Level -eq '情報').Count)
+Write-Host $total
 if ($sameTableDuplicate) { Write-Host '表の中で重複した ID は、「重複した ID を見つける」（Update-DuplicateId.ps1）で、使っている設計書も一緒に振り直せます' }
 if ($OutXlsx) {
     Write-Host "結果を保存しました: $OutXlsx"
@@ -1427,6 +1457,7 @@ if ($OutXlsx) {
 #
 # .PARAMETER OutXlsx
 #     結果を xlsx に保存します（指摘一覧、種類ごとの定義・参照の数、CRUD 図。場所をクリックすると該当セルが開きます）。
+#     「条件」のシートに、日時・調べた場所・読んだファイルなどを残します。
 #     -Where を付けたときは、影響範囲の一覧を保存します。
 #
 # .EXAMPLE

@@ -5143,11 +5143,13 @@ if ($PSCmdlet.ParameterSetName -eq 'Versions') {
         if (-not $oldItem) { $oldItem = $r.Old }
         $newItem = $r.New
     }
+    $compared = $items   # 比べたもの（「条件」のシートに書く）
 }
 else {
     $r = Add-ComparePairs $Old $New
     $oldItem = $r.Old
     $newItem = $r.New
+    $compared = @($oldItem, $newItem)
 }
 
 Write-OldFormatNotice $script:OldWord '比べていない' -Word
@@ -5258,6 +5260,13 @@ if ($overwritten.Count -gt 0) {
 
 $script:Diffs
 
+$states = $summary | Group-InOrder State | ForEach-Object { '{0} {1}' -f $_.Name, $_.Count }
+$line = "{0} ファイル: {1} / 差分 {2} 件" -f $summary.Count, ($states -join ' / '), $script:Diffs.Count
+$tagged = @(@('表記', '表記のみ'), @('版情報', '版情報') | ForEach-Object { $n = @($script:Diffs | Where-Object Tag -eq $_[0]).Count; if ($n -gt 0) { '{0} {1} 件' -f $_[1], $n } })
+if ($tagged.Count -gt 0) { $line += '（うち ' + ($tagged -join '・') + '）' }
+$dropped = @(@('表記', '表記のみ'), @('版情報', '版情報'), @('設定', '設定') | ForEach-Object { if ($script:IgnoredCounts[$_[0]] -gt 0) { '{0} {1} 件' -f $_[1], $script:IgnoredCounts[$_[0]] } })
+if ($dropped.Count -gt 0) { $line += ' / 除いた差分: ' + ($dropped -join '・') }
+
 if ($OutXlsx) {
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($d in $script:Diffs) {
@@ -5292,6 +5301,21 @@ if ($OutXlsx) {
         if ($t) { $row.Link = @{ Column = 0; Path = $t; Location = '' } }
         $fileRows.Add($row)
     }
+    $isPair = $PSCmdlet.ParameterSetName -eq 'Pair'
+    $conditions = [ordered]@{
+        '旧（変更前）' = $(if ($isPair) { $oldItem.FullName })
+        '新（変更後）' = $(if ($isPair) { $newItem.FullName })
+        '比べた版' = $(if (-not $isPair) { @($compared | ForEach-Object { $_.FullName }) })
+        '結果' = $line
+        '中のフォルダ' = $(if (@($compared | Where-Object { $_.PSIsContainer }).Count -gt 0) { if ($NoRecurse) { '比べていない' } else { '比べた' } })
+        '比べ方' = $(if ($NoRowAlign) { '同じ番地のセルどうしを比べた' } else { '行や列の追加・削除でずれた分を合わせて比べた' })
+        '列のずれ' = $(if ($NoColumnAlign -and -not $NoRowAlign) { '合わせていない' })
+        '行を見分ける列' = $(if (-not $NoRowAlign) { @($KeyColumn | Where-Object { $_ }) -join '、' })
+        'セルの書式' = $(if ($CompareFormat) { '比べた' } else { '比べていない' })
+        '改訂履歴の書き忘れ' = $(if ($CheckHistory) { '確かめた' } else { '確かめていない' })
+        '結果から除いた違い' = @($Ignore | Where-Object { $_ }) -join '、'
+        '改訂履歴のシートの名前' = $(if ($PSBoundParameters.ContainsKey('HistorySheet')) { $HistorySheet })
+    }
     try {
         Export-Workbook -FilePath $OutXlsx -Sheets @(
             @{
@@ -5304,7 +5328,7 @@ if ($OutXlsx) {
                 Name = 'ファイル別'
                 Columns = @(@{ Header = 'ファイル'; Width = 45 }, @{ Header = '結果'; Width = 10 }, @{ Header = '差分'; Width = 8 }, @{ Header = '旧'; Width = 60 }, @{ Header = '新'; Width = 60 })
                 Rows = $fileRows
-            })
+            }, (New-ConditionSheet $conditions))
     }
     catch {
         Write-Warning ("結果を保存できませんでした（同名のファイルを Excel で開いていませんか）: {0} : {1}" -f $OutXlsx, $_.Exception.Message)
@@ -5335,12 +5359,6 @@ if ($OutHistory) {
 }
 
 Write-Host ''
-$states = $summary | Group-InOrder State | ForEach-Object { '{0} {1}' -f $_.Name, $_.Count }
-$line = "{0} ファイル: {1} / 差分 {2} 件" -f $summary.Count, ($states -join ' / '), $script:Diffs.Count
-$tagged = @(@('表記', '表記のみ'), @('版情報', '版情報') | ForEach-Object { $n = @($script:Diffs | Where-Object Tag -eq $_[0]).Count; if ($n -gt 0) { '{0} {1} 件' -f $_[1], $n } })
-if ($tagged.Count -gt 0) { $line += '（うち ' + ($tagged -join '・') + '）' }
-$dropped = @(@('表記', '表記のみ'), @('版情報', '版情報'), @('設定', '設定') | ForEach-Object { if ($script:IgnoredCounts[$_[0]] -gt 0) { '{0} {1} 件' -f $_[1], $script:IgnoredCounts[$_[0]] } })
-if ($dropped.Count -gt 0) { $line += ' / 除いた差分: ' + ($dropped -join '・') }
 Write-Host $line
 $moved = @($pairs | Where-Object { $_.OldName })
 if ($moved.Count -gt 0) { Write-Host ('名前か場所が変わったとみなして、前のファイルと比べました（{0} 件）: {1}' -f $moved.Count, (Join-FileName @($moved | ForEach-Object { '{0} → {1}' -f $_.OldName, $_.Name }))) }
@@ -5456,7 +5474,8 @@ if ($OutHistory) {
 #     Excel を起動しません（.xls / .xlsb は比較できず、結果は「失敗」になります）。
 #
 # .PARAMETER OutXlsx
-#     結果を xlsx に保存します（差分一覧・ファイル別。場所をクリックすると該当セルが開きます）。
+#     結果を xlsx に保存します（差分一覧・ファイル別・条件。場所をクリックすると該当セルが開きます）。
+#     「条件」のシートに、日時・比べたファイル・比べ方などを残します。
 #     長い文字列の変更は、変更前の削除した部分を赤の取り消し線、変更後の追加した部分を赤の太字で示します。
 #
 # .PARAMETER OutHtml

@@ -107,7 +107,7 @@ Test-Case 'Test-DesignConsistency: -OutXlsx に CRUD 図を足し、-Where で I
     $out = Join-Path $dir 'check.xlsx'
     $null = Invoke-Consistency @{ Path = $sampleDir; OutXlsx = $out }
     $crud = Read-XlsxSheet -Path $out -Index 3
-    Assert-Equal @('指摘一覧', '定義と参照', 'CRUD') $crud.Sheets
+    Assert-Equal @('指摘一覧', '定義と参照', 'CRUD', '条件') $crud.Sheets
     Assert-Equal '画面・IF|名前|M_CUSTOMER（顧客マスタ）|M_PRODUCT（商品マスタ）|T_ORDER（受注）|T_ORDER_DETAIL（受注明細）' (@('A', 'B', 'C', 'D', 'E', 'F' | ForEach-Object { $crud.Rows[1][$_] }) -join '|')
     Assert-Equal @('IF001|出荷指示データ|R||R|R', 'SCR001|受注一覧|R||R|', 'SCR002|受注登録|R|RU|C|C', 'SCR003|受注詳細|R|RU|RU|R') @(2..5 | ForEach-Object { $r = $_; (@('A', 'B', 'C', 'D', 'E', 'F' | ForEach-Object { $crud.Rows[$r][$_] }) -join '|') }) 'イベント定義の使用テーブルと、IF の設定元（読み取り）'
 
@@ -294,6 +294,34 @@ Test-Case 'Test-DesignConsistency: クラスID・クラス名の列があって�
     Assert-Equal @('参照先なし|処理一覧!B5', '名前の違い|処理一覧!C3', '重複定義|クラス一覧（追加）!B2') ([string[]](Get-OrdinalSorted @($issues | ForEach-Object { '{0}|{1}' -f $_.Item, $_.Location })))
 }
 
+Test-Case 'Test-DesignConsistency: -OutXlsx の「条件」のシートに、どの設計書を読んで確かめたかと、読まなかったファイルを残す' {
+    $dir = Copy-Fixture 'consistency'
+    $dir = (Get-Item -LiteralPath $dir).FullName
+    $out = Join-Path (New-TestDir) 'check.xlsx'
+    $names = @(Get-ChildItem -LiteralPath $dir -Filter *.xlsx | Sort-Object FullName | ForEach-Object { $_.Name })
+    $basic = Join-Path $dir '上流'
+    $null = New-Item -ItemType Directory -Path $basic
+    # 基本設計の CRUD 図との比べ合わせも通す
+    foreach ($v in '1.0', '1.1') { New-SheetsBook (Join-Path $basic "一覧_v$v.xlsx") ([ordered]@{ 'CRUD図' = @(@('画面ID', '画面名', 'T_ORDER', 'M_CUSTOMER'), @('SCR001', '受注一覧', 'C', 'D'), @('SCR002', '受注登録', 'R', 'D')) }) }
+    [System.IO.File]::WriteAllText((Join-Path $dir '壊れた.xlsx'), 'x')
+    $null = Invoke-Consistency @{ Path = $dir; BasicDesign = $basic; Exclude = '^EXT_'; OutXlsx = $out }
+    $lines = @(Read-ConditionSheet $out)
+    Assert-Match $lines[0] '^結果=エラー \d+ 件 / 警告 \d+ 件 / 情報 \d+ 件$'
+    Assert-Equal @("調べた場所=$dir", "基本設計書の場所=$basic", '中のフォルダ=調べた', '確かめない ID=^EXT_', '参照のルール=ツールの標準') $lines[1..5]
+    foreach ($n in $names + '一覧_v1.1.xlsx') { Assert-True $lines[6].Contains($n) $n }
+    Assert-Match $lines[6] '^読んだファイル='
+    Assert-Match $lines[7] '^読まなかったファイル=古い版: .*一覧_v1\.0\.xlsx → .*一覧_v1\.1\.xlsx/開けないか、表示しているシートに文字が無い: 壊れた\.xlsx$'
+    Assert-Equal 8 $lines.Count
+
+    # 影響を調べたとき
+    $file = Join-Path $dir 'DD03_テーブル定義書.xlsx'
+    $null = Invoke-Consistency @{ Path = $file; Where = @('T_ORDER', 'E0001'); OutXlsx = $out }
+    Assert-Equal @('影響範囲', '条件') (Read-XlsxSheet $out).Sheets
+    $lines = @(Read-ConditionSheet $out)
+    Assert-Match $lines[1] '^結果=\d+ か所$'
+    Assert-Equal @('影響を調べた ID=T_ORDER/E0001', "調べた場所=$file", '参照のルール=ツールの標準', '読んだファイル=DD03_テーブル定義書.xlsx') @($lines | Where-Object { $_ -notlike '結果=*' })
+}
+
 Test-Case 'Test-DesignConsistency: -OutXlsx で指摘一覧（該当セルへのリンク付き）と種類ごとの数を保存し、設計書は変更しない' {
     $dir = Copy-Fixture 'consistency'
     $file = Join-Path $dir 'DD05_メッセージ一覧.xlsx'
@@ -305,7 +333,7 @@ Test-Case 'Test-DesignConsistency: -OutXlsx で指摘一覧（該当セルへの
     Assert-Equal 19 $sheet.Rows.Count '見出しと 18 件（保存先のファイル自体は読まない）'
     Assert-True (@($sheet.Links | Where-Object { $_.Location -eq "'メッセージ一覧'!A22" }).Count -eq 1) '重複定義のセルへのリンク'
     $stats = Read-XlsxSheet -Path $out -Index 2
-    Assert-Equal @('指摘一覧', '定義と参照', 'CRUD') $stats.Sheets
+    Assert-Equal @('指摘一覧', '定義と参照', 'CRUD', '条件') $stats.Sheets
     $row = @($stats.Rows.Values | Where-Object { $_['A'] -eq 'メッセージ' })[0]
     Assert-Equal '16|1' ('{0}|{1}' -f $row['B'], $row['E']) 'メッセージの定義 16・参照先なし 1'
 }
