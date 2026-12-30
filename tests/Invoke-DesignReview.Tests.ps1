@@ -710,8 +710,9 @@ Test-Case 'Invoke-DesignReview: -Recheck で、ツールの指摘は数（か所
     New-Item -ItemType Directory -Path $design | Out-Null
     $scr1 = Join-Path $design 'DD02_画面設計書_SCR001_受注一覧.xlsx'
     Copy-Item -LiteralPath (Join-Path $designDir 'DD02_画面設計書_SCR001_受注一覧.xlsx') -Destination $scr1
-    # 長音の無い「ログインユーザ」を 2 か所（長音の有るほうが多い）と TBD を書き、表紙の版数を改訂履歴と違える
-    Set-CellValues $scr1 '画面概要' @{ I8 = '条件を指定して受注を検索し、一覧表示する。ログインユーザーの所属の受注だけを、ログインユーザーの権限で表示する。'; I9 = '受注担当者（ログインユーザ）。TBD'; I10 = 'ログインユーザの所属で絞り込む' }
+    # 長音の無い「ログインユーザ」を 2 か所（長音の有るほうが多い）と TBD を書き、表紙の版数を改訂履歴と違える。
+    # 「Web／WEB」は書き分けかもしれないので、指摘にしない
+    Set-CellValues $scr1 '画面概要' @{ I8 = '条件を指定して受注を検索し、一覧表示する。ログインユーザーの所属の受注だけを、ログインユーザーの権限で表示する。Web の画面と WEB の画面'; I9 = '受注担当者（ログインユーザ）。TBD'; I10 = 'ログインユーザの所属で絞り込む' }
     Set-CellValues $scr1 '表紙' @{ X23 = '1.1' }
     $csv = Join-Path $dir '観点表.csv'
     @('観点ID,分類,観点,判定基準,重要度,対象設計書,有効,確かめ方,ツールの確認',

@@ -700,7 +700,7 @@ function Test-NameLike {
 $toolRules = [ordered]@{
     '版数'                     = @{ Source = '提出前チェック'; Items = @('表紙の版数', '表紙の更新日', 'ファイル名の版数', '改訂履歴の版数'); Text = '表紙・改訂履歴・ファイル名の版数と更新日の食い違い' }
     '残っている文言'           = @{ Source = '提出前チェック'; Items = @('残っている文言'); Text = 'TODO・TBD・未定・検討中などの消し忘れ' }
-    '表記ゆれ'                 = @{ Source = '表記ゆれ'; Text = 'カタカナの長音（ー）や全角・半角の表記ゆれ' }
+    '表記ゆれ'                 = @{ Source = '表記ゆれ'; Text = '長音・全角と半角・送り仮名などの表記ゆれ' }
     '参照先なし'               = @{ Source = '整合性'; Items = @('参照先なし'); Text = '定義されていない ID の参照' }
     '重複定義'                 = @{ Source = '整合性'; Items = @('重複定義'); Text = '同じ ID の重複した定義' }
     '一覧との違い'             = @{ Source = '整合性'; Items = @('一覧との違い', '基本設計との違い', 'CRUD の違い'); Text = '画面一覧・テーブル一覧・基本設計書（CRUD 図も）と設計書の過不足・名前の違い' }
@@ -987,6 +987,8 @@ function Invoke-ToolChecks {
                 if (@($paths | Where-Object { Test-WordPath $_ }).Count -gt 0) { $termArgs['IncludeWord'] = $true }
                 if ($Glossary) { $termArgs['Glossary'] = $Glossary }
                 foreach ($v in @(& (Join-Path $PSScriptRoot 'Test-ExcelTerms.ps1') @termArgs 6>$null 3>$null)) {
+                    # 書き分けかもしれないもの（大文字・小文字、「・」の有無）は、指摘にしない
+                    if ($v.Note -and $v.Kind -ne '用語集') { continue }
                     # 揺れの表記ごと・ファイルごとに 1 件（場所は最初に出てくるセル）
                     foreach ($g in @($v.Occurrences | Group-InOrder Path)) {
                         $o = $g.Group[0]
@@ -2463,7 +2465,7 @@ Write-Host "レビュー結果: $reportPath"
 #     AI より漏れが無く、依頼の数も減ります。ツールの確認（「ツールの確認」の欄に書く名前）:
 #       版数                     表紙・改訂履歴・ファイル名の版数と更新日の食い違い（Test-ExcelDeliverable.ps1）
 #       残っている文言           TODO・TBD・未定・検討中などの消し忘れ（Test-ExcelDeliverable.ps1）
-#       表記ゆれ                 カタカナの長音・全角半角の揺れと、-Glossary の用語集の揺れ（Test-ExcelTerms.ps1）
+#       表記ゆれ                 カタカナの書き方・全角半角・送り仮名・漢字とかなの揺れと、-Glossary の用語集の揺れ（Test-ExcelTerms.ps1）
 #       参照先なし・重複定義・一覧との違い・ヘッダの違い・組み合わせの違い・属性の違い
 #                                設計書どうしの食い違い（Test-DesignConsistency.ps1）。「参照先なし（メッセージ）」のように、
 #                                （ ）で種類（参照のルールの種類）を付けると、その種類だけにします

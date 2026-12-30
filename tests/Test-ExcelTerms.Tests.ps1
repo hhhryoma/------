@@ -17,6 +17,7 @@ Test-Case 'Test-ExcelTerms: 用語集の揺れと、長音・全角半角の揺�
     $dir = Copy-Fixture 'terms'
     $r = Invoke-Terms @{ Path = $dir; Glossary = (Join-Path $dir '用語集.csv') }
     Assert-Equal (@(
+        'Id→ID|大文字・小文字|1',
         'ＩＤ→ID|全角・半角|1',
         'インタフェース→インターフェース|長音（ー）|1',
         'サーバ→サーバー|長音（ー）|1',
@@ -26,8 +27,9 @@ Test-Case 'Test-ExcelTerms: 用語集の揺れと、長音・全角半角の揺�
     # 「ユーザー」の中の「ユーザ」は数えない。推奨の表記の件数も出す
     Assert-Equal 2 (@($r | Where-Object Variant -eq 'ユーザ')[0].PreferredCount)
     Assert-Equal 'a.xlsx 機能!A2' (@($r | Where-Object Variant -eq 'ユーザ')[0].Examples)
-    # 大文字・小文字だけの違い（Id / ID）は揺れにしない
-    Assert-Equal 0 @($r | Where-Object { $_.Variant -ceq 'Id' -or $_.Preferred -ceq 'Id' }).Count
+    # 大文字・小文字だけの違い（Id / ID）は、書き分けかもしれないので、理由を付けて最後に出す
+    Assert-Equal 'Id' $r[-1].Variant
+    Assert-Equal 'Id' (@($r | Where-Object { $_.Note } | ForEach-Object { $_.Variant }) -join '|')
 }
 
 Test-Case 'Test-ExcelTerms: -NoAuto では用語集だけで確かめる。用語集の正しい表記は自動の検出より優先する' {
@@ -45,16 +47,124 @@ Test-Case 'Test-ExcelTerms: -NoAuto では用語集だけで確かめる。用�
 
 Test-Case 'Test-ExcelTerms: 用語集が無いときは、自動では見つけない違いがあることを知らせる' {
     $dir = New-TestDir
-    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ 'S' = @(@('申込書', '申し込み書'), @('登録できる', '登録出来る')) })
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ 'S' = @(@('ログイン画面', 'サインイン画面'), @('DB の設定', 'データベースの設定')) })
     $terms = Join-Path $script:ToolsDir 'Test-ExcelTerms.ps1'
     $text = Get-HostText { $null = & $terms -Path $dir }
     Assert-Match $text '表記ゆれ 0 種類'
-    Assert-Match $text '「申込／申し込み」「出来る／できる」のような違いは、用語集.*を入れたときだけ調べます'
+    Assert-Match $text '「ログイン／サインイン」「DB／データベース」のような言い換えは、用語集.*を入れたときだけ調べます'
     $list = Join-Path (New-TestDir) '用語集.csv'
-    @('正しい表記,揺れ', '申込,申し込み', 'できる,出来る') | Set-Content -LiteralPath $list -Encoding UTF8
+    @('正しい表記,揺れ', 'ログイン,サインイン', 'データベース,DB') | Set-Content -LiteralPath $list -Encoding UTF8
     $text = Get-HostText { $null = & $terms -Path $dir -Glossary $list }
     Assert-Match $text '表記ゆれ 2 種類'
     Assert-NotMatch $text '入れたときだけ'
+}
+
+function New-TermsBook {
+    #     1 行に 1 つの文を書いたブックを、新しいフォルダに作る。フォルダを返す
+    param([string[]] $Texts)
+    $dir = New-TestDir
+    New-SheetsBook (Join-Path $dir 'a.xlsx') ([ordered]@{ '一覧' = @(, @('項目')) + @($Texts | ForEach-Object { , @($_) }) })
+    return $dir
+}
+
+function Get-TermsTexts {
+    param([string] $Dir)
+    return @(& (Join-Path $script:ToolsDir 'Search-Excel.ps1') -Pattern '\S' -Path $Dir -Target Value 6>$null | Where-Object Cell -ne 'A1' | ForEach-Object { $_.Text })
+}
+
+function Find-PlanCell {
+    #     シート（番号）の中で、列の文字が Text の最初の行の、別の列のセル（A2 など）
+    param([string] $Path, [int] $Index, [string] $Column, [string] $Text, [string] $To)
+    $sheet = Read-XlsxSheet -Path $Path -Index $Index
+    return $sheet.Rows.Keys | Sort-Object | Where-Object { [string]$sheet.Rows[$_][$Column] -ceq $Text } | Select-Object -First 1 | ForEach-Object { "$To$_" }
+}
+
+$termsMixed = @('申込番号', '申込日', '申込日', '申し込み日', '申込の受付', '申込の受け付け', '受付の画面', '申し込みます', '取消した件数', '取り消し処理', '取消処理', '取消処理',
+    'ウィンドウ', 'ウィンドウ', 'ウインドウ', 'インターフェイス', 'インターフェース', 'インターフェース', 'ダイヤログ', 'ダイアログ', 'ダイアログ', 'データ・ベース', 'データベース', 'データベース',
+    '登録出来ません', '登録できません', '登録できません', 'A 及び B', 'C および D', 'E および F', '影響が及びます',
+    'WEB 画面', 'Web 画面', 'Web の設定', 'ＷＥＢの一覧', 'https://example.com/WEB の画面', 'WEB')
+
+Test-Case 'Test-ExcelTerms: 用語集なしで、カタカナの書き方・送り仮名・漢字とかな・大文字と小文字・「・」の有無の違いを見つける' {
+    $r = Invoke-Terms @{ Path = (New-TermsBook $termsMixed) }
+    Assert-Equal (@('申し込み日→申込日|送り仮名|1', '受け付け→受付|送り仮名|1', '取り消し処理→取消処理|送り仮名|1',
+            'ウインドウ→ウィンドウ|カタカナの書き方|1', 'インターフェイス→インターフェース|カタカナの書き方|1', 'ダイヤログ→ダイアログ|カタカナの書き方|1', 'データ・ベース→データベース|「・」の有無|1',
+            '出来ません→できません|漢字とかな|1', '及び→および|漢字とかな|1', 'WEB→Web|大文字・小文字|1', 'ＷＥＢ→Web|全角・半角|1') | Sort-Object) (Get-VariantKeys $r)
+    Assert-Equal (@('WEB', 'データ・ベース') | Sort-Object) @($r | Where-Object { $_.Note } | ForEach-Object { $_.Variant } | Sort-Object) '書き分けかもしれないものだけに、理由を付ける'
+}
+
+Test-Case 'Test-ExcelTerms: 別の語・動詞・物理名・式・日付の書式などは、表記ゆれにしない' {
+    $dir = New-TermsBook @('申し込みます', '申込を受け付けた', '取り消したデータ', '取消を行う', '取消した件数', 'データを読み込み、登録する', '読込の結果', '受付ける', '受付の画面', '割り引いた', '割引の率', '切り替えられる', '切替の処理', '並べ替えて表示', '並替の条件',
+        '変更に伴う', 'さらに確認する', 'ただしい値', '但し、対象外', '影響が及びます', 'A および B', '出来事の一覧', 'できごと',
+        'パスを指定', 'パースする', 'プルする', 'プールする', 'テストの結果', 'テイストの確認', 'セルとシール', 'ビルの住所', 'ビールの銘柄', 'ユーザー・グループ・ロール', 'ユーザーグループ',
+        'orderDto を渡す', 'OrderDto クラス', '注文日付は yyyyMMdd 形式', '注文日付は YYYYMMDD 形式', 'REMARKS', 'remarks', '項目 remarks_1 と REMARKS_1',
+        'https://example.com/web の画面', 'WEB の画面', 'file.web を開く', 'getDate() を呼ぶ', 'GETDATE を呼ぶ')
+    Assert-Equal '' ((Get-VariantKeys (Invoke-Terms @{ Path = $dir })) -join ', ')
+}
+
+Test-Case 'Test-ExcelTerms: 自動で調べる言葉の一覧は、どの書き方も 1 回だけで、それぞれの行の違いを見つけられる' {
+    $rows = @(Import-Csv -LiteralPath (Join-Path $script:ToolsDir 'term-lists/自動で調べる言葉.csv') -Encoding UTF8)
+    $all = @($rows | ForEach-Object { $_.'書き方' -split '/' })
+    Assert-Equal '' (@($all | Group-Object -CaseSensitive | Where-Object Count -gt 1 | ForEach-Object { $_.Name }) -join ', ') '2 回書いてある言葉'
+    $first = @($rows | ForEach-Object { ($_.'書き方' -split '/')[0] })
+    # 最初の書き方を 2 回ずつ書いて、推奨にする
+    $texts = @(@($all) + $first | ForEach-Object { "$_。" })
+    $r = Invoke-Terms @{ Path = (New-TermsBook $texts) }
+    $expected = @($rows | ForEach-Object { $x = $_; $forms = @($x.'書き方' -split '/'); $forms | Select-Object -Skip 1 | ForEach-Object { '{0}→{1}|{2}|1' -f $_, $forms[0], $x.'種類' } })
+    Assert-True ($expected.Count -gt 100) "$($expected.Count) 種類"
+    Assert-Equal '' ((Compare-Object $expected @(Get-VariantKeys $r) -CaseSensitive | ForEach-Object { $_.SideIndicator + $_.InputObject }) -join ', ')
+}
+
+Test-Case 'Test-ExcelTerms: -Plan は、送り仮名・漢字とかなの違いも、動詞などを変えずに直す。大文字・小文字は、○ に変えたときだけ、日本語の文の中の語を直す' {
+    $dir = New-TermsBook $termsMixed
+    $plan = Join-Path (New-TestDir) '表記ゆれ.xlsx'
+    $text = Get-HostText { $null = & $TermsTool $dir -OutXlsx $plan 3>$null }
+    Assert-Match $text 'そろえてよいか迷う揺れが 2 種類あります: .*「直す」を最初から × にしています。直すときは ○ に変えてください'
+    $null = & $TermsTool -Plan $plan -Force 6>$null 3>$null
+    $expected = @('申込番号', '申込日', '申込日', '申込日', '申込の受付', '申込の受付', '受付の画面', '申し込みます', '取消した件数', '取消処理', '取消処理', '取消処理',
+        'ウィンドウ', 'ウィンドウ', 'ウィンドウ', 'インターフェース', 'インターフェース', 'インターフェース', 'ダイアログ', 'ダイアログ', 'ダイアログ', 'データ・ベース', 'データベース', 'データベース',
+        '登録できません', '登録できません', '登録できません', 'A および B', 'C および D', 'E および F', '影響が及びます',
+        'WEB 画面', 'Web 画面', 'Web の設定', 'Webの一覧', 'https://example.com/WEB の画面', 'WEB')
+    Assert-Equal $expected (Get-TermsTexts $dir)
+
+    # 「WEB → Web」を ○ にする。URL の中と、日本語の無いセルは変えない
+    Set-CellValues $plan '表記ゆれ' @{ (Find-PlanCell $plan 1 'B' 'WEB' 'A') = '○' }
+    $null = & $TermsTool -Plan $plan -Force 6>$null 3>$null
+    $expected[31] = 'Web 画面'
+    Assert-Equal $expected (Get-TermsTexts $dir)
+
+    # 「WEB」にそろえるように書き換えると、推奨の「Web」も変える（ここでも、URL などは変えない）
+    Set-CellValues $plan '表記ゆれ' @{ (Find-PlanCell $plan 1 'B' 'WEB' 'C') = 'WEB'; (Find-PlanCell $plan 1 'B' 'ＷＥＢ' 'C') = 'WEB' }
+    $null = & $TermsTool -Plan $plan -Force 6>$null 3>$null
+    $expected[31] = 'WEB 画面'; $expected[32] = 'WEB 画面'; $expected[33] = 'WEB の設定'; $expected[34] = 'WEBの一覧'
+    Assert-Equal $expected (Get-TermsTexts $dir)
+}
+
+Test-Case 'Test-ExcelTerms: 1 つのセルで重なる語（申込受付日の「申込」と「受付」）も、一度に直す' {
+    $dir = New-TermsBook @('申し込み受付日と受け付け', '申込受付日', '申込受付日', '受付', '受付')
+    $plan = Join-Path (New-TestDir) '表記ゆれ.xlsx'
+    $null = & $TermsTool $dir -OutXlsx $plan 6>$null 3>$null
+    $null = & $TermsTool -Plan $plan -Force 6>$null 3>$null
+    Assert-Equal '申込受付日と受付' (Get-TermsTexts $dir)[0]
+}
+
+Test-Case 'Test-ExcelTerms: 用語集の「できる,出来ない」のように意味が変わる行は、× にして知らせる。見本の用語集は、そのまま使っても意味が変わらない' {
+    $texts = @('登録出来ない', 'ご確認頂きます', '登録出来ます', 'ご連絡頂ければ', '登録出来る')
+    $dir = New-TermsBook $texts
+    $g = Join-Path (New-TestDir) 'g.csv'
+    [System.IO.File]::WriteAllText($g, "正しい表記,揺れ`r`nできる,出来る/出来ない`r`nいただく,頂く/頂き`r`n", (New-Object System.Text.UTF8Encoding($true)))
+    $plan = Join-Path (New-TestDir) '表記ゆれ.xlsx'; $csv = Join-Path (New-TestDir) 'list.csv'
+    $warnings = @(& $TermsTool $dir -Glossary $g -NoAuto -OutXlsx $plan -OutCsv $csv 3>&1 6>$null | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { "$_" }) -join "`n"
+    Assert-Match $warnings '用語集に、直すと意味が変わりそうな行があります（.*出来ない → できる'
+    Assert-Match $warnings '頂き → いただく'
+    Assert-Equal @('出来る') @(Import-Csv -LiteralPath $csv -Encoding UTF8 | ForEach-Object { $_.'置換前' }) '置換リストには入れない'
+    $null = & $TermsTool -Plan $plan -Force 6>$null 3>$null
+    Assert-Equal @('登録出来ない', 'ご確認頂きます', '登録出来ます', 'ご連絡頂ければ', '登録できる') (Get-TermsTexts $dir)
+
+    $dir = New-TermsBook $texts
+    $warnings = @(& $TermsTool $dir -Glossary (Join-Path $script:ToolsDir 'term-lists/用語集_サンプル.csv') -OutXlsx $plan 3>&1 6>$null | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+    Assert-Equal 0 $warnings.Count
+    $null = & $TermsTool -Plan $plan -Force 6>$null 3>$null
+    Assert-Equal @('登録できない', 'ご確認いただきます', '登録できます', 'ご連絡いただければ', '登録できる') (Get-TermsTexts $dir)
 }
 
 Test-Case 'Test-ExcelTerms: -OutCsv の置換リストを Replace-Excel -ListPath に渡すと、揺れがなくなる' {
@@ -68,7 +178,7 @@ Test-Case 'Test-ExcelTerms: -OutCsv の置換リストを Replace-Excel -ListPat
     $replaced = @(& $ReplaceTool -ListPath $csv -Path $dir -Force 6>$null 3>$null)
     Assert-Equal 6 @($replaced | Where-Object Result -eq '置換').Count
     $after = Invoke-Terms @{ Path = $dir; Glossary = (Join-Path $dir '用語集.csv') }
-    Assert-Equal 0 $after.Count ((Get-VariantKeys $after) -join ', ')
+    Assert-Equal 'Id→ID|大文字・小文字|1' ((Get-VariantKeys $after) -join ', ') '確かめてから直すもの（大文字・小文字）は、置換リストに入れない'
     # 置換後の文字の一部（「ユーザー管理」の「ユーザ」）は置換しない
     $texts = @(& (Join-Path $script:ToolsDir 'Search-Excel.ps1') -Pattern 'ユーザ' -Path $dir 6>$null | ForEach-Object { $_.Text } | Sort-Object)
     Assert-Equal (@('ユーザーIDを入力', 'ユーザー一覧', 'ユーザー管理', 'ユーザー登録') | Sort-Object) $texts
@@ -102,9 +212,9 @@ Test-Case 'Test-ExcelTerms: -OutXlsx の「条件」のシートに、どこで�
     New-SheetsBook $file ([ordered]@{ '一覧' = @(@('ユーザ', '申し込み'), @('ユーザー', '申込'), @('ユーザー', 'x')) })
     [System.IO.File]::WriteAllText($csv, "正しい表記,揺れ`r`n申込,申し込み", (New-Object System.Text.UTF8Encoding($true)))
     $run = { param([hashtable] $Options) $null = & $TermsTool -OutXlsx $out @Options 6>$null 3>$null; return Read-ConditionSheet $out }
-    Assert-Equal @('結果=表記ゆれ 1 種類（1 か所）', '調べたファイル=1 件', "調べた場所=$dir", '中のフォルダ=調べた', '用語集=使っていない', '長音と全角・半角の違い=調べた', '調べたところ=セルの値、コメント、図形やグラフの文字', 'Word の文書=調べていない') @(& $run @{ Path = $dir })
+    Assert-Equal @('結果=表記ゆれ 2 種類（2 か所）', '調べたファイル=1 件', "調べた場所=$dir", '中のフォルダ=調べた', '用語集=使っていない', '自動で見つける揺れ=ー の有無、全角・半角、カタカナの書き方、大文字・小文字、送り仮名、漢字とかな', '調べたところ=セルの値、コメント、図形やグラフの文字', 'Word の文書=調べていない') @(& $run @{ Path = $dir })
     Assert-Equal @('表記ゆれ', '出現箇所', '調べたファイル', '条件') (Read-XlsxSheet $out).Sheets
-    Assert-Equal @('結果=表記ゆれ 1 種類（1 か所）', '調べたファイル=1 件', "調べた場所=$file", "用語集=$csv", '長音と全角・半角の違い=調べていない', '調べたところ=セルの値、シート名', 'Word の文書=調べた') @(& $run @{ Path = $file; Glossary = $csv; NoAuto = $true; Target = @('SheetName', 'Value'); IncludeWord = $true })
+    Assert-Equal @('結果=表記ゆれ 1 種類（1 か所）', '調べたファイル=1 件', "調べた場所=$file", "用語集=$csv", '自動で見つける揺れ=調べていない', '調べたところ=セルの値、シート名', 'Word の文書=調べた') @(& $run @{ Path = $file; Glossary = $csv; NoAuto = $true; Target = @('SheetName', 'Value'); IncludeWord = $true })
 }
 
 Test-Case 'Test-ExcelTerms: -OutXlsx で出現箇所へのリンク付きの一覧を保存する' {
@@ -112,9 +222,11 @@ Test-Case 'Test-ExcelTerms: -OutXlsx で出現箇所へのリンク付きの一�
     $out = Join-Path (New-TestDir) 'terms.xlsx'
     $null = Invoke-Terms @{ Path = $dir; OutXlsx = $out }
     $summary = Read-XlsxSheet -Path $out -Index 1
-    Assert-Equal '直す（× なら変えない）|揺れ|そろえる表記（書き換えられます）|種類|件数|推奨|推奨の件数|ファイル数|例' (@('A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I' | ForEach-Object { $summary.Rows[1][$_] }) -join '|')
-    Assert-Equal @('○') @(2..6 | ForEach-Object { $summary.Rows[$_]['A'] } | Select-Object -Unique) '最初は全部 ○'
-    Assert-Equal 6 $summary.Rows.Count '見出しと、用語集なしで見つかる 5 種類（ユーザ も自動で見つかる）'
+    Assert-Equal '直す（× なら変えない）|揺れ|そろえる表記（書き換えられます）|種類|件数|推奨|推奨の件数|ファイル数|例|最初から × の理由' (@('A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J' | ForEach-Object { $summary.Rows[1][$_] }) -join '|')
+    Assert-Equal 8 $summary.Rows.Count '見出しと、用語集なしで見つかる 7 種類（ユーザ・出来る も自動で見つかる）'
+    Assert-Equal @('○') @(2..7 | ForEach-Object { $summary.Rows[$_]['A'] } | Select-Object -Unique) '迷わないものは最初から ○'
+    Assert-Equal '×|Id' ('{0}|{1}' -f $summary.Rows[8]['A'], $summary.Rows[8]['B']) '大文字・小文字の違いは、最初は ×'
+    Assert-Match $summary.Rows[8]['J'] '大文字・小文字に決まりのある語かもしれません'
     $detail = Read-XlsxSheet -Path $out -Index 2
     Assert-True (@($detail.Links | Where-Object { $_.Location -eq "'機能'!A4" }).Count -eq 1) 'ＩＤ の出現箇所へのリンク'
     # 揺れている語だけを赤い太字にする
@@ -202,13 +314,6 @@ function New-TermsPlan {
     $plan = Join-Path $dir '表記ゆれ.xlsx'
     $null = & $TermsTool $docs -IncludeWord -OutXlsx $plan 6>$null 3>$null
     return [pscustomobject]@{ Dir = $dir; Docs = $docs; Plan = $plan; Backup = (Join-Path $dir '控え') }
-}
-
-function Find-PlanCell {
-    #     シート（番号）の中で、列の文字が Text の最初の行の、別の列のセル（A2 など）
-    param([string] $Path, [int] $Index, [string] $Column, [string] $Text, [string] $To)
-    $sheet = Read-XlsxSheet -Path $Path -Index $Index
-    return $sheet.Rows.Keys | Sort-Object | Where-Object { [string]$sheet.Rows[$_][$Column] -ceq $Text } | Select-Object -First 1 | ForEach-Object { "$To$_" }
 }
 
 function Get-DocTexts {
