@@ -16,6 +16,56 @@ Test-Case 'ExcelTools: フォルダの中を読むツールは、開けないフ
     Assert-Equal @() @($silent | Where-Object { $_ -notlike 'ExcelTools.psm1:*' })
 }
 
+Test-Case 'ExcelTools: 画面の「中を選ぶ…」で使わないことにしたものは、どのツールも読まない（フォルダの中を読むところは、Get-FolderFile を使うか、Get-FolderExclusion を見る）' {
+    # フォルダの中を全部読むところ。除かなくてよいのは、ツールのファイルを入れる・戻す・数えるところと、旧・新の順を決めるところ
+    $known = @('Copy-ListedFile.ps1', 'ExcelTools.psm1', 'ExcelToolsGui.psm1', 'Install-ExcelTools.ps1', 'New-DesignDocument.ps1', 'Restore-ExcelBackup.ps1')
+    $found = @(foreach ($file in @(Get-ChildItem -LiteralPath $script:ToolsDir -File | Where-Object { @('.ps1', '.psm1') -contains $_.Extension })) {
+            if ([System.IO.File]::ReadAllText($file.FullName) -match 'Get-ChildItem [^\r\n|]*-Recurse|EnumerateFiles|SearchOption') { $file.Name }
+        })
+    Assert-Equal '' (@($found | Where-Object { $known -notcontains $_ }) -join ', ') 'Get-FolderFile を使ってください'
+    Assert-Match ([System.IO.File]::ReadAllText((Join-Path $script:ToolsDir 'Copy-ListedFile.ps1'))) 'Get-FolderExclusion'
+
+    $dir = (Get-Item -LiteralPath (New-TestDir)).FullName
+    $s = [string][System.IO.Path]::DirectorySeparatorChar
+    foreach ($n in '一覧.xlsx', '画面/画面.xlsx', '画面/画面2.xlsx', '旧版/画面.xlsx', '旧版/2025/画面.xlsx', '旧版_資料/説明.xlsx') {
+        $f = Join-Path $dir $n
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
+        New-SheetsBook $f ([ordered]@{ '一覧' = @(, @('番号', '名前')) + @(, @('1', '受注')) })
+    }
+    $names = { param($Files) @($Files | ForEach-Object { $_.FullName.Substring($dir.Length + 1).Replace($s, '/') } | Sort-Object) -join ',' }
+    $list = Join-Path (New-TestDir) '名前.csv'
+    [System.IO.File]::WriteAllText($list, "ファイル名`n画面.xlsx`n画面2.xlsx`n", (New-Object System.Text.UTF8Encoding($true)))
+    $copy = { param([string] $To) @(& (Join-Path $script:ToolsDir 'Copy-ListedFile.ps1') -ListPath $list -Path $dir -OutDir $To 6>$null 3>$null | Out-Null; Get-ChildItem -LiteralPath $To -Recurse -File | ForEach-Object { $_.Name } | Sort-Object) -join ',' }
+    try {
+        # 大文字・小文字と、末尾の区切りの違いは見ない。「旧版」を除いても「旧版_資料」は使う
+        $global:ExcelToolsExclude = @{ ($dir.ToUpperInvariant() + $s) = @("旧版$s", "画面${s}画面2.XLSX") }
+        Assert-Equal '一覧.xlsx,旧版_資料/説明.xlsx,画面/画面.xlsx' (& $names (Get-FolderFile $dir))
+        Assert-Equal '画面/画面.xlsx,画面/画面2.xlsx' (& $names (Get-FolderFile (Join-Path $dir '画面'))) '別に入れたフォルダには効かない'
+        $global:ExcelToolsExclude = @{ $dir = @("旧版$s", "画面${s}画面2.xlsx") }
+        $out = New-TestDir
+        # ツールが中で呼ぶツールでも除く（表記ゆれは、中で検索を使う）
+        $text = Get-HostText { $null = & (Join-Path $script:ToolsDir 'Test-ExcelTerms.ps1') -Path $dir -OutXlsx (Join-Path $out '表記.xlsx') 3>$null }
+        Assert-Match $text '3 ファイル'
+        Assert-Equal "調べた場所=$dir（使わないもの: 旧版$s、画面${s}画面2.xlsx）" (@(Read-ConditionSheet (Join-Path $out '表記.xlsx') | Where-Object { $_ -like '調べた場所=*' }) -join ';')
+        $null = & (Join-Path $script:ToolsDir 'Merge-Excel.ps1') -Path $dir -OutXlsx (Join-Path $out 'まとめ.xlsx') 6>$null 3>$null
+        $merged = Join-Path $out 'まとめ.xlsx'
+        $index = @(for ($i = 1; $i -le @((Read-XlsxSheet $merged).Sheets).Count; $i++) { @((Read-XlsxSheet $merged $i).Rows.Values | ForEach-Object { $_.Values }) }) -join ' '
+        Assert-Match $index '説明\.xlsx'
+        Assert-NotMatch $index '画面2'
+        Assert-Equal '画面.xlsx' (& $copy (New-TestDir))
+
+        # 名前が変わって見つからないときは、いまは対象に入っていることを知らせる
+        $global:ExcelToolsExclude = @{ $dir = @("旧い版$s", '一覧2.xlsx', '一覧.xlsx') }
+        $warnings = @(& { Get-FolderFile $dir; Get-FolderFile $dir } 3>&1 | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        Assert-Equal 1 $warnings.Count '知らせるのは 1 回'
+        Assert-Match $warnings[0].Message '使わないことにしたものが見つかりません。名前や場所が変わっていれば、いまは対象に入っています'
+        Assert-Match $warnings[0].Message '旧い版.*、.*一覧2\.xlsx$'
+    }
+    finally { $global:ExcelToolsExclude = $null }
+    Assert-Equal 6 @(Get-FolderFile $dir).Count
+    Assert-Equal '画面2.xlsx' (& $copy (New-TestDir)) '除かないときは、同じ名前のファイルが 3 つあって選べない'
+}
+
 Test-Case 'ExcelTools: フォルダの中の、ツールが扱わない文書（Word・PowerPoint・PDF など）を、黙って飛ばさずに名前を知らせる' {
     $dir = New-TestDir
     New-SheetsBook (Join-Path $dir '一覧.xlsx') ([ordered]@{ '一覧' = @(, @('No', '項目名', '状態')) + @(, @('1', 'ユーザー', '済')) })

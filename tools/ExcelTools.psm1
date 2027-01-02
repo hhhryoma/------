@@ -3651,14 +3651,59 @@ function Get-DesignPhase {
 # 開けないことを知らせたフォルダ（ツールを実行するたびにモジュールを読み直すので、空から始まる）
 $script:ReportedFolders = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 
+function Get-FolderExclusion {
+    #     フォルダの中で、使わないことにしたもの（画面の「中を選ぶ…」）。無ければ $null。
+    #     画面が $global:ExcelToolsExclude に、フォルダのフルパス → そのフォルダからの相対パスの一覧（末尾が \ のものは、そのフォルダの中すべて）を入れる。
+    #     引数でなく共通の変数にするのは、フォルダを読むどのツールでも、ツールが中で呼ぶツール（Search-Excel.ps1 など）でも、同じものを除くため
+    #     戻り値: @{ Names = 相対パスの一覧; Files = フルパスの集合; Folders = フォルダのフルパス（末尾に区切り）の一覧 }
+    param([string] $Folder)
+    $all = Get-Variable -Name ExcelToolsExclude -Scope Global -ValueOnly -ErrorAction Ignore
+    if (-not $all -or -not $Folder) { return $null }
+    $root = $Folder.TrimEnd('\', '/')
+    $names = @(foreach ($k in $all.Keys) { if ([string]::Equals(([string]$k).TrimEnd('\', '/'), $root, [System.StringComparison]::OrdinalIgnoreCase)) { $all[$k] } })
+    if ($names.Count -eq 0) { return $null }
+    $files = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $folders = New-Object System.Collections.Generic.List[string]
+    foreach ($n in $names) {
+        $full = $root + [System.IO.Path]::DirectorySeparatorChar + $n
+        if ($n -match '[\\/]$') { $folders.Add($full) } else { [void]$files.Add($full) }
+    }
+    return [pscustomobject]@{ Names = $names; Files = $files; Folders = $folders }
+}
+
+function Test-ExcludedFile {
+    #     ファイルが、使わないことにしたもの（Get-FolderExclusion）か
+    param($Exclusion, [string] $FilePath)
+    if (-not $Exclusion) { return $false }
+    if ($Exclusion.Files.Contains($FilePath)) { return $true }
+    foreach ($d in $Exclusion.Folders) { if ($FilePath.StartsWith($d, [System.StringComparison]::OrdinalIgnoreCase)) { return $true } }
+    return $false
+}
+
+function Write-MissingExclusion {
+    #     使わないことにしたものが、もう無いことを知らせる（名前や場所が変わっていると、除かずに使ってしまうため）
+    param($Exclusion)
+    $missing = @(@($Exclusion.Folders | Where-Object { -not [System.IO.Directory]::Exists($_) }) + @($Exclusion.Files | Where-Object { -not [System.IO.File]::Exists($_) }))
+    $missing = @($missing | Where-Object { $script:ReportedFolders.Add('使わない|' + $_) })
+    if ($missing.Count -eq 0) { return }
+    $shown = @($missing | Select-Object -First 5) -join '、'
+    if ($missing.Count -gt 5) { $shown += '、ほか {0} 件' -f ($missing.Count - 5) }
+    Write-Warning ('使わないことにしたものが見つかりません。名前や場所が変わっていれば、いまは対象に入っています（画面の「中を選ぶ…」で確かめてください）: {0}' -f $shown)
+}
+
 function Get-FolderFile {
-    #     フォルダの中のファイル。開けないフォルダ（アクセス権が無い・パスが長すぎるなど）があれば、その中のファイルを見ていないことを警告で知らせる
+    #     フォルダの中のファイル（使わないことにしたものは除く）。開けないフォルダ（アクセス権が無い・パスが長すぎるなど）があれば、その中のファイルを見ていないことを警告で知らせる
     #     （同じフォルダを 2 回読むツールでも、知らせるのは 1 回）
     param([string] $Folder, [string] $Filter, [switch] $NoRecurse)
     $narrow = @{}
     if ($Filter) { $narrow.Filter = $Filter }
     $problems = @()
-    Get-ChildItem -LiteralPath $Folder -File @narrow -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue -ErrorVariable problems
+    $exclusion = Get-FolderExclusion $Folder
+    if ($exclusion) {
+        Get-ChildItem -LiteralPath $Folder -File @narrow -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue -ErrorVariable problems | Where-Object { -not (Test-ExcludedFile $exclusion $_.FullName) }
+        Write-MissingExclusion $exclusion
+    }
+    else { Get-ChildItem -LiteralPath $Folder -File @narrow -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue -ErrorVariable problems }
     $problems = @($problems | Where-Object { $script:ReportedFolders.Add(('{0}|{1}' -f $_.TargetObject, $_.Exception.Message)) })
     $shown = 0
     foreach ($e in $problems) {
@@ -3836,7 +3881,14 @@ function Format-ConditionPath {
     param([string] $Path, $Found)
     $Found = @($Found)
     if ($Found.Count -eq 0) { return $Path + '（見つかりません）' }
-    if ($Found.Count -eq 1) { return $Found[0].FullName }
+    if ($Found.Count -eq 1) {
+        $exclusion = $null
+        if ($Found[0].PSIsContainer) { $exclusion = Get-FolderExclusion $Found[0].FullName }
+        if (-not $exclusion) { return $Found[0].FullName }
+        $names = @($exclusion.Names | Select-Object -First 20) -join '、'
+        if ($exclusion.Names.Count -gt 20) { $names += '、ほか {0} 件' -f ($exclusion.Names.Count - 20) }
+        return '{0}（使わないもの: {1}）' -f $Found[0].FullName, $names
+    }
     return '{0}（{1} 件）' -f $Path, $Found.Count
 }
 

@@ -848,6 +848,208 @@ Test-Case 'Start-ExcelTools: 画面の一覧でチェックを外すと、残し
     finally { $form.Dispose() }
 }
 
+function New-PickFolder {
+    #     「中を選ぶ…」のテスト用のフォルダ。「受注」の入った Excel が、フォルダの中に 6 冊
+    $dir = (Get-Item -LiteralPath (New-TestDir)).FullName
+    foreach ($n in '1一覧.xlsx', '3画面/受注1.xlsx', '3画面/受注2.xlsx', '2旧版/受注1.xlsx', '2旧版/2025/受注1.xlsx', '2旧版_資料/説明.xlsx') {
+        $f = Join-Path $dir $n
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $f) | Out-Null
+        New-SheetsBook $f ([ordered]@{ 'S' = @(, @('受注')) })
+    }
+    return $dir
+}
+
+Test-Case 'Start-ExcelTools: フォルダの中を選ぶ画面の行は、フォルダの下に中のファイルが並び、フォルダのチェックと中のチェックがそろう' {
+    $dir = New-PickFolder
+    $s = [string][System.IO.Path]::DirectorySeparatorChar
+    $files = @(Get-ChildItem -LiteralPath $dir -Recurse -File)
+    $show = { @($rows | ForEach-Object { '{0}{1}{2}' -f $(if ($_.Checked) { '○' } else { '×' }), $_.Path.Replace($s, '/'), $(if ($_.IsFolder) { $_.Count } else { '' }) }) -join ' ' }
+    $find = { param([string] $Path) for ($i = 0; $i -lt $rows.Count; $i++) { if ($rows[$i].Path.Replace($s, '/') -eq $Path) { return $i } }; throw "行がありません: $Path" }
+    $skips = { @(Get-GuiPickSkips $rows | ForEach-Object { $_.Replace($s, '/') }) -join ',' }
+    $rows = @(Get-GuiPickRows -Root $dir -Files $files -Skips $null)
+    Assert-Equal '○1一覧.xlsx ○2旧版/2 ○2旧版/受注1.xlsx ○2旧版/2025/1 ○2旧版/2025/受注1.xlsx ○2旧版_資料/1 ○2旧版_資料/説明.xlsx ○3画面/2 ○3画面/受注1.xlsx ○3画面/受注2.xlsx' (& $show)
+    Assert-Equal '' (& $skips)
+
+    # フォルダを外すと、中も全部外れ、フォルダ 1 つで表す。中の 1 つに付けると、入っているフォルダにも付く
+    [void](Set-GuiPickChecked $rows (& $find '2旧版/') $false)
+    Assert-Equal '○1一覧.xlsx ×2旧版/2 ×2旧版/受注1.xlsx ×2旧版/2025/1 ×2旧版/2025/受注1.xlsx ○2旧版_資料/1 ○2旧版_資料/説明.xlsx ○3画面/2 ○3画面/受注1.xlsx ○3画面/受注2.xlsx' (& $show)
+    Assert-Equal '2旧版/' (& $skips)
+    Assert-Equal 3 @(Set-GuiPickChecked $rows (& $find '2旧版/2025/受注1.xlsx') $true).Count
+    Assert-Equal '2旧版/受注1.xlsx' (& $skips)
+    # ファイルを 1 つずつ全部外しても、フォルダのチェックは残る（あとで足したファイルは使う）
+    [void](Set-GuiPickChecked $rows (& $find '3画面/受注1.xlsx') $false)
+    [void](Set-GuiPickChecked $rows (& $find '3画面/受注2.xlsx') $false)
+    Assert-Equal '2旧版/受注1.xlsx,3画面/受注1.xlsx,3画面/受注2.xlsx' (& $skips)
+    Assert-True $rows[(& $find '3画面/')].Checked
+    [void](Set-GuiPickChecked $rows (& $find '3画面/') $false)
+    [void](Set-GuiPickChecked $rows (& $find '3画面/') $true)
+    Assert-Equal '2旧版/受注1.xlsx' (& $skips)
+
+    # 前に選んだとおりに出す。もう無いものは忘れ、中が空になったフォルダは残す
+    New-Item -ItemType Directory -Path (Join-Path $dir '空') | Out-Null
+    $rows = @(Get-GuiPickRows -Root $dir -Files $files -Skips @("2旧版$s", "3画面${s}受注2.xlsx", "空$s", '無い.xlsx', "無い$s"))
+    Assert-Equal "2旧版/,3画面/受注2.xlsx,空/" ((@((& $skips) -split ',') | Sort-Object) -join ',')
+    Assert-Equal 0 $rows[(& $find '空/')].Count
+}
+
+Test-Case 'Start-ExcelTools: フォルダの中で使わないことにしたものを、ツールに渡し、コマンド・保存・問い合わせ用の内容にも入れる' {
+    $dir = New-PickFolder
+    $s = [string][System.IO.Path]::DirectorySeparatorChar
+    $search = Get-TestEntry 'Search'
+    $fields = Get-GuiFields $search
+    $skip = [string[]]@("$dir|2旧版$s", "$dir|3画面${s}受注2.xlsx", 'D:\ほか|a.xlsx')
+    $values = @{ Pattern = '受注'; Path = [string[]]@($dir); 'Path#使わない' = $skip }
+    $r = ConvertTo-GuiArguments $search $fields $values
+    Assert-Equal @() $r.Errors
+    Assert-Equal 'Path,Pattern' (@($r.Arguments.Keys | Sort-Object) -join ',') '引数は増やさない'
+    Assert-Equal "$dir=2旧版$s,3画面${s}受注2.xlsx" (@($r.Exclude.Keys | ForEach-Object { '{0}={1}' -f $_, ($r.Exclude[$_] -join ',') }) -join ';') '一覧に無いフォルダの分は使わない'
+
+    # 実行: ほかのファイルだけを調べる。ファイルの名前は、フォルダのまま渡したときと同じ（フォルダからの相対パス）
+    $run = Wait-GuiToolRun (Start-GuiToolRun $search.ToolPath $r.Arguments $r.Exclude) -TimeoutSeconds 120
+    Assert-Match (($run.Messages | ForEach-Object { $_.Text }) -join "`n") '3 ファイル中 3 ファイルで 3 件ヒット'
+    Assert-NotMatch $run.Text '受注2|2旧版(?!_)'
+    # 次の実行には残らない
+    $run = Wait-GuiToolRun (Start-GuiToolRun $search.ToolPath $r.Arguments) -TimeoutSeconds 120
+    Assert-Match (($run.Messages | ForEach-Object { $_.Text }) -join "`n") '6 ファイル中 6 ファイルで 6 件ヒット'
+
+    # コマンドと、PowerShell の画面で実行するスクリプトでも、同じものを除く。コマンドは、終わったら元に戻す
+    $line = Format-GuiCommandLine $search.ToolPath $r.Arguments $r.Exclude
+    $files = @(& ([scriptblock]::Create($line)) 6>$null | ForEach-Object { $_.File.Replace($s, '/') } | Sort-Object)
+    Assert-Equal '1一覧.xlsx,3画面/受注1.xlsx' (@($files | Where-Object { $_ -notlike '2旧版_資料*' }) -join ',')
+    Assert-Equal 3 $files.Count
+    Assert-True ($null -eq $global:ExcelToolsExclude)
+    Assert-Equal (Format-GuiCommandLine 'a.ps1' $r.Arguments) (Format-GuiCommandLine 'a.ps1' $r.Arguments ([ordered]@{})) '使わないものが無ければ、前と同じコマンド'
+    $script = New-GuiConsoleScript $search.ToolPath $r.Arguments '検索' -Dir (New-TestDir) -Exclude $r.Exclude
+    Assert-Match ([System.IO.File]::ReadAllText($script)) ([regex]::Escape('$global:ExcelToolsExclude = @{ ' + (ConvertTo-GuiLiteral $dir) + " = @('2旧版$s', '3画面${s}受注2.xlsx') }"))
+
+    # 保存して読んでも同じ。問い合わせ用の内容と、欄の下の文
+    $path = Join-Path (New-TestDir) '画面の設定.json'
+    $settings = Read-GuiSettings $path
+    $settings.Tools['Search'] = Get-GuiValuesToSave $search $fields $values
+    Save-GuiSettings $settings $path
+    Assert-Equal ($skip -join ',') ((Read-GuiSettings $path).Tools['Search']['Path#使わない'] -join ',')
+    $name = Split-Path -Leaf $dir
+    Assert-Equal @("・探すファイル・フォルダ: $dir", "　「$name」の中で使わないもの: 2旧版（フォルダごと）、3画面${s}受注2.xlsx") @(Format-GuiInputLines @($fields | Where-Object { $_.Name -eq 'Path' }) @{ Path = [string[]]@($dir); 'Path#使わない' = [string[]]@($skip | Select-Object -First 2) })
+    Assert-Equal '「A」の中で使わないもの: 1.xlsx、2.xlsx、3.xlsx、4.xlsx、5.xlsx、ほか 2 件' (Format-GuiSkipLines @(1..7 | ForEach-Object { "D:\資料\A\|$_.xlsx" }))
+
+    # 同じフォルダを 2 つの欄で違う選び方にすると、実行する前に知らせる。同じ選び方なら、そのまま使う
+    $dup = Get-TestEntry 'DupFind'
+    $dupFields = Get-GuiFields $dup
+    $r = ConvertTo-GuiArguments $dup $dupFields @{ Path = [string[]]@($dir); 'Path#使わない' = $skip; DesignPath = [string[]]@($dir + $s) }
+    Assert-Equal 'DesignPath' ($r.ErrorFields -join ',')
+    Assert-Match $r.Errors[0] '^「ID の一覧」と「この ID を使っている設計書」に同じフォルダがあり、「中を選ぶ…」の選び方が違います'
+    $r = ConvertTo-GuiArguments $dup $dupFields @{ Path = [string[]]@($dir); 'Path#使わない' = $skip; DesignPath = [string[]]@($dir); 'DesignPath#使わない' = $skip }
+    Assert-Equal '0|1' ('{0}|{1}' -f $r.Errors.Count, $r.Exclude.Count)
+}
+
+Test-Case 'Start-ExcelTools: 画面の「中を選ぶ…」で、フォルダの中の使わないものを外すと、欄の下に出て、次に開いたときも残る' -WindowsOnly {
+    $dir = New-PickFolder
+    $settings = Join-Path (New-TestDir) '画面の設定.json'
+    $form = New-GuiWindow -SettingsPath $settings -Tool 'Search' -Quiet
+    try {
+        $form.Show(); [System.Windows.Forms.Application]::DoEvents()
+        $s = Get-GuiState
+        $binding = @($s.Bindings | Where-Object { $_.Field.Name -eq 'Path' })[0]
+        $list = $binding.Input
+        $note = $binding.Help.Text
+        # ボタンは、フォルダを入れられる欄だけに出す
+        $buttons = { param($Id, $Name) Select-GuiTool $Id; $b = @($s.Bindings | Where-Object { $_.Field.Name -eq $Name })[0]; @(@($b.Rows[1].Controls)[1].Controls | ForEach-Object { $_.Text }) -join ',' }
+        Assert-Equal 'ファイル…,フォルダ…,一覧から消す' (& $buttons 'Progress' 'Exclude')
+        Assert-Equal 'ファイルを選ぶ…,一覧から消す' (& $buttons 'Trace' 'Requirement')
+        Assert-Equal 'ファイル…,フォルダ…,中を選ぶ…,一覧から消す' (& $buttons 'Search' 'Path')
+        $binding = @($s.Bindings | Where-Object { $_.Field.Name -eq 'Path' })[0]
+        $list = $binding.Input
+
+        Invoke-GuiBrowse $binding '中を選ぶ…'
+        Assert-Match $s.LastMessage '^フォルダを入れてから押してください'
+        Add-GuiPaths @($dir, (Join-Path $dir '3画面'), (Join-Path $dir '1一覧.xlsx')) $binding
+        Invoke-GuiBrowse $binding '中を選ぶ…'
+        Assert-Match $s.LastMessage 'フォルダの行を 1 つ選んでから'
+        # 使うフォルダが 1 つだけなら、選ばなくてもそのフォルダを開く
+        $list.Items[0].Checked = $false
+        Invoke-GuiBrowse $binding '中を選ぶ…'
+        Assert-Equal 2 $s.LastPick.Rows.Count '「3画面」の中の 2 冊'
+        $s.LastPick.Form.Dispose()
+        $list.Items[0].Checked = $true
+        $list.Items[2].Selected = $true; $list.Items[1].Selected = $true
+        Invoke-GuiBrowse $binding '一覧から消す'
+        Assert-Equal 1 $list.Items.Count
+
+        # 選ぶ画面: 表示しても、チェックは変わらない
+        Invoke-GuiBrowse $binding '中を選ぶ…'
+        $pick = $s.LastPick
+        $pick.Form.Show(); [System.Windows.Forms.Application]::DoEvents()
+        try {
+            $state = { @($pick.List.Items | ForEach-Object { if ($_.Checked) { '○' } else { '×' } }) -join '' }
+            Assert-Equal '○○○○○○○○○○' (& $state)
+            Assert-Equal '6 件のうち 6 件にチェック' $pick.CountLabel.Text
+            Assert-Equal '2旧版（フォルダ。2 件）' $pick.List.Items[1].Text
+            # 「2旧版」を外すと中も外れる。行を選んで Space で、まとめて付け外しできる
+            $pick.List.Items[1].Checked = $false
+            Assert-Equal '○××××○○○○○' (& $state)
+            Assert-Equal '6 件のうち 4 件にチェック' $pick.CountLabel.Text
+            $pick.List.Items[9].Selected = $true
+            Invoke-GuiPickKey $pick (New-Object System.Windows.Forms.KeyEventArgs([System.Windows.Forms.Keys]::Space))
+            Assert-Equal '○××××○○○○×' (& $state)
+            $pick.List.Items[4].Checked = $true
+            Assert-Equal '○○×○○○○○○×' (& $state) '中の 1 つに付けると、入っているフォルダにも付く'
+            $pick.List.Items[1].Checked = $false
+            Assert-Equal '○××××○○○○×' (& $state)
+            # 全部外して OK を押すと、知らせて閉じない
+            $all = @($pick.Form.Controls[0].Controls | Where-Object { $_ -is [System.Windows.Forms.FlowLayoutPanel] })[0].Controls
+            $all[1].PerformClick()
+            Assert-Equal '××××××××××' (& $state)
+            Complete-GuiPick $pick
+            Assert-Match $s.LastMessage '^1 つ以上にチェックを付けてください'
+            Assert-Equal ([System.Windows.Forms.DialogResult]::None) $pick.Form.DialogResult
+            $all[0].PerformClick()
+            Assert-Equal '○○○○○○○○○○' (& $state)
+            $pick.List.Items[1].Checked = $false
+            $pick.List.Items[9].Checked = $false
+            Set-GuiFolderSkips $list $list.Items[0] $pick.Rows
+        }
+        finally { $pick.Form.Dispose() }
+        $line = '「{0}」の中で使わないもの: 2旧版（フォルダごと）、3画面\受注2.xlsx' -f (Split-Path -Leaf $dir)
+        Assert-Equal ($line + "`n" + $note) $binding.Help.Text
+
+        # 実行すると、外したものは調べない。結果の「条件」にも残る
+        Set-GuiValue 'Pattern' '受注'
+        $out = Join-Path (New-TestDir) '検索.xlsx'
+        Set-GuiValue 'OutXlsx' $out
+        Invoke-GuiRun
+        Wait-GuiRun -TimeoutSeconds 120
+        Assert-Match $s.Log.Text '3 ファイル中 3 ファイルで 3 件ヒット'
+        Assert-Match $s.Log.Text ([regex]::Escape($line))
+        Assert-Equal ('探した場所={0}（使わないもの: 2旧版\、3画面\受注2.xlsx）' -f $dir) (@(Read-ConditionSheet $out | Where-Object { $_ -like '探した場所=*' }) -join ';')
+
+        # ほかの処理から戻っても、次に開いても残る
+        Select-GuiTool 'Replace'
+        Select-GuiTool 'Search'
+        Assert-Equal ($line + "`n" + $note) @($s.Bindings | Where-Object { $_.Field.Name -eq 'Path' })[0].Help.Text
+        $form.Close()
+    }
+    finally { $form.Dispose() }
+    $form = New-GuiWindow -SettingsPath $settings -Tool 'Search' -Quiet
+    try {
+        $form.Show(); [System.Windows.Forms.Application]::DoEvents()
+        $binding = @((Get-GuiState).Bindings | Where-Object { $_.Field.Name -eq 'Path' })[0]
+        Assert-Equal "$dir|2旧版\,$dir|3画面\受注2.xlsx" ((Get-GuiValues)['Path#使わない'] -join ',')
+        Invoke-GuiBrowse $binding '中を選ぶ…'
+        $pick = (Get-GuiState).LastPick
+        $pick.Form.Show(); [System.Windows.Forms.Application]::DoEvents()
+        Assert-Equal '○××××○○○○×' (@($pick.List.Items | ForEach-Object { if ($_.Checked) { '○' } else { '×' } }) -join '') '前に選んだとおりに出る'
+        $pick.Form.Dispose()
+        # 一覧から消すと、選んだ内容も消える
+        $binding.Input.Items[0].Selected = $true
+        Invoke-GuiBrowse $binding '一覧から消す'
+        Assert-Equal $note $binding.Help.Text
+        Add-GuiPaths @($dir) $binding
+        Assert-True (-not (Get-GuiValues).ContainsKey('Path#使わない'))
+        $form.Close()
+    }
+    finally { $form.Dispose() }
+}
+
 Test-Case 'Start-ExcelTools: 画面を 2 つ開いても、それぞれの画面で変えた入力が両方とも残る' {
     $path = Join-Path (New-TestDir) '画面の設定.json'
     $first = Read-GuiSettings $path
