@@ -226,8 +226,11 @@ function Read-SourceFiles {
     foreach ($folder in $Folders) {
         $root = $folder.TrimEnd('\', '/')
         $problems = @()
+        $exclusion = Get-FolderExclusion $folder
+        if ($exclusion) { Write-MissingExclusion $exclusion }
         foreach ($f in @(Get-ChildItem -LiteralPath $folder -File -Recurse:(-not $NoRecurse) -ErrorAction SilentlyContinue -ErrorVariable problems | Sort-Object FullName)) {
             if ($f.Name -match $skipPattern) { continue }
+            if ($exclusion -and (Test-ExcludedFile $exclusion $f.FullName)) { continue }
             if (Test-UnderFolder $f.FullName $Exclude) { continue }
             if (-not $seen.Add($f.FullName)) { continue }
             $relative = $f.FullName.Substring($root.Length).TrimStart('\', '/')

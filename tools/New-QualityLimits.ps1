@@ -44,7 +44,7 @@ $samples = New-Object System.Collections.Generic.List[object]
 foreach ($p in $Path) {
     foreach ($item in @(Get-PathItem $p)) {
         $files = @($item)
-        if ($item.PSIsContainer) { $files = @(Get-ChildItem -LiteralPath $item.FullName -File -Filter '*.csv' -Recurse) }
+        if ($item.PSIsContainer) { $files = @(Get-FolderFile $item.FullName -Filter '*.csv') }
         foreach ($f in $files) {
             $rows = Read-InputCsv $f.FullName '実績の CSV'
             if ($rows.Count -eq 0) { continue }

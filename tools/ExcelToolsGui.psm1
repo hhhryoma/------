@@ -222,6 +222,49 @@ function Get-GuiFields {
 
 # パスの一覧にチェックを外した行があるとき、値の表には、チェックの付いたパスを「引数の名前」に、一覧の全部を「引数の名前 + この文字」に入れる
 $script:ListKey = '#一覧'
+# フォルダの中で使わないことにしたもの（「中を選ぶ…」）は、「引数の名前 + この文字」に、「フォルダ|そのフォルダからの相対パス」の並びで入れる
+# （| はファイルの名前に使えない文字）。相対パスの末尾が \ のものは、そのフォルダの中すべて
+$script:SkipKey = '#使わない'
+
+function Get-GuiSkipMap {
+    #     フォルダの中で使わないことにしたもの（「フォルダ|相対パス」の並び）を、フォルダ → 相対パスの一覧にする
+    param($Entries)
+    $map = [ordered]@{}
+    foreach ($e in @($Entries | Where-Object { $_ })) {
+        $parts = ([string]$e) -split '\|', 2
+        if ($parts.Count -ne 2 -or -not $parts[0] -or -not $parts[1]) { continue }
+        if (-not $map.Contains($parts[0])) { $map[$parts[0]] = New-Object System.Collections.Generic.List[string] }
+        $map[$parts[0]].Add($parts[1])
+    }
+    foreach ($k in @($map.Keys)) { $map[$k] = $map[$k].ToArray() }
+    return $map
+}
+
+function Format-GuiSkipNames {
+    #     使わないことにしたものの名前を並べる（多ければ Max 件まで）
+    param($Names, [int] $Max = 5)
+    $Names = @($Names)
+    $text = @($Names | Select-Object -First $Max | ForEach-Object { if ($_ -match '[\\/]$') { '{0}（フォルダごと）' -f $_.TrimEnd('\', '/') } else { $_ } }) -join '、'
+    if ($Names.Count -gt $Max) { $text += '、ほか {0} 件' -f ($Names.Count - $Max) }
+    return $text
+}
+
+function Format-GuiSkipLines {
+    #     使わないことにしたものを、フォルダごとの文にする（欄の下と、記録の欄に出す）
+    param($Entries)
+    $map = Get-GuiSkipMap $Entries
+    foreach ($folder in $map.Keys) {
+        $name = @($folder.TrimEnd('\', '/') -split '[\\/]')[-1]
+        '「{0}」の中で使わないもの: {1}' -f $name, (Format-GuiSkipNames $map[$folder])
+    }
+}
+
+function Get-GuiFolderKey {
+    #     フォルダのフルパス（末尾の区切りなし）。同じフォルダかを比べるときに使う
+    param([string] $Path)
+    try { $Path = [System.IO.Path]::GetFullPath($Path) } catch { }
+    return $Path.TrimEnd('\', '/')
+}
 
 
 function Test-GuiEmpty {
@@ -231,6 +274,83 @@ function Test-GuiEmpty {
     if ($Value -is [string]) { return -not $Value.Trim() }
     if ($Value -is [array]) { return @($Value | Where-Object { -not (Test-GuiEmpty $_) }).Count -eq 0 }
     return $false
+}
+
+function Get-GuiPickRows {
+    #     フォルダの中を選ぶ画面の行（ファイルと、その入っているフォルダ。フォルダの行のすぐ下に、中のファイルとフォルダが続く）。
+    #     戻り値: Path（フォルダからの相対パス）・IsFolder・Depth・Name・Time・Count（フォルダの中のファイルの数）・Parent（入っているフォルダの行の番号。無ければ -1）・Checked
+    param([string] $Root, $Files, $Skips)
+    $base = $Root.TrimEnd('\', '/')
+    $sep = [string][System.IO.Path]::DirectorySeparatorChar
+    $ignoreCase = [System.StringComparer]::OrdinalIgnoreCase
+    $inside = New-Object 'System.Collections.Generic.Dictionary[string,object]' $ignoreCase   # フォルダ → すぐ下のファイル
+    $counts = New-Object 'System.Collections.Generic.Dictionary[string,int]' $ignoreCase      # フォルダ → 中のファイルの数（下のフォルダも）
+    $inside[''] = New-Object System.Collections.Generic.List[object]
+    $skipFiles = New-Object 'System.Collections.Generic.HashSet[string]' $ignoreCase
+    $skipFolders = New-Object 'System.Collections.Generic.HashSet[string]' $ignoreCase
+    foreach ($n in @($Skips | Where-Object { $_ })) {
+        if ($n -notmatch '[\\/]$') { [void]$skipFiles.Add($n); continue }
+        $d = $n.TrimEnd('\', '/')
+        [void]$skipFolders.Add($d)
+        # 使わないことにしたフォルダは、いま中が空でも出す（あとで足したファイルも使わないので、付け直せるように）
+        if (-not [System.IO.Directory]::Exists($base + $sep + $d)) { continue }
+        for (; $d -and -not $inside.ContainsKey($d); $d = [System.IO.Path]::GetDirectoryName($d)) { $inside[$d] = New-Object System.Collections.Generic.List[object]; $counts[$d] = 0 }
+    }
+    foreach ($f in $Files) {
+        $path = $f.FullName.Substring($base.Length).TrimStart('\', '/')
+        $dir = [string][System.IO.Path]::GetDirectoryName($path)
+        for ($d = $dir; $d; $d = [string][System.IO.Path]::GetDirectoryName($d)) {
+            if (-not $inside.ContainsKey($d)) { $inside[$d] = New-Object System.Collections.Generic.List[object]; $counts[$d] = 0 }
+            $counts[$d]++
+        }
+        $inside[$dir].Add([pscustomobject]@{ Path = $path; Name = $f.Name; Time = $f.LastWriteTime })
+    }
+    # フォルダの順。区切りをいちばん小さい文字にして、「旧版」のすぐ下に「旧版\…」が並ぶようにする（「旧版_資料」より先）
+    $order = New-Object 'System.Collections.Generic.SortedDictionary[string,string]' $ignoreCase
+    foreach ($d in $inside.Keys) { $order[$d.Replace($sep, [string][char]1)] = $d }
+    $off = ''   # いま見ている、使わないフォルダ
+    $index = 0
+    $rowOf = New-Object 'System.Collections.Generic.Dictionary[string,int]' $ignoreCase
+    foreach ($d in $order.Values) {
+        $depth = 0
+        $parent = -1
+        if ($d) {
+            $parts = $d.Split($sep[0])
+            $depth = $parts.Count
+            if (-not ($off -and $d.StartsWith($off + $sep, [System.StringComparison]::OrdinalIgnoreCase))) { $off = ''; if ($skipFolders.Contains($d)) { $off = $d } }
+            [pscustomobject]@{ Path = $d + $sep; IsFolder = $true; Depth = $depth - 1; Name = $parts[-1]; Time = $null; Count = $counts[$d]; Parent = $(if ($depth -gt 1) { $rowOf[$d.Substring(0, $d.Length - $parts[-1].Length - 1)] } else { -1 }); Checked = -not $off }
+            $parent = $index
+            $rowOf[$d] = $index++
+        }
+        foreach ($x in @($inside[$d] | Sort-Object Name)) {
+            [pscustomobject]@{ Path = $x.Path; IsFolder = $false; Depth = $depth; Name = $x.Name; Time = $x.Time; Count = 0; Parent = $parent; Checked = -not ($off -or $skipFiles.Contains($x.Path)) }
+            $index++
+        }
+    }
+}
+
+function Set-GuiPickChecked {
+    #     フォルダの中を選ぶ行（Get-GuiPickRows）の 1 つのチェックを変える。フォルダなら中も全部そろえ、付けたときは、入っているフォルダにも付ける。
+    #     戻り値: 変わった行の番号
+    param($Rows, [int] $Index, [bool] $On)
+    $row = $Rows[$Index]
+    if ($row.Checked -ne $On) { $row.Checked = $On; $Index }
+    if ($row.IsFolder) {
+        for ($i = $Index + 1; $i -lt $Rows.Count -and $Rows[$i].Depth -gt $row.Depth; $i++) { if ($Rows[$i].Checked -ne $On) { $Rows[$i].Checked = $On; $i } }
+    }
+    # チェックの付いた行が入っているフォルダには、いつもチェックが付いているので、付いているフォルダまででよい
+    for ($i = $row.Parent; $On -and $i -ge 0 -and -not $Rows[$i].Checked; $i = $Rows[$i].Parent) { $Rows[$i].Checked = $true; $i }
+}
+
+function Get-GuiPickSkips {
+    #     フォルダの中を選ぶ行から、使わないもの（相対パス）の一覧を作る。チェックを外したフォルダは、中を並べずに 1 つで表す
+    param($Rows)
+    for ($i = 0; $i -lt $Rows.Count; $i++) {
+        $row = $Rows[$i]
+        if ($row.Checked) { continue }
+        $row.Path
+        if ($row.IsFolder) { while ($i + 1 -lt $Rows.Count -and $Rows[$i + 1].Depth -gt $row.Depth) { $i++ } }
+    }
 }
 
 function ConvertTo-GuiNumber {
@@ -248,7 +368,8 @@ function ConvertTo-GuiNumber {
 
 function ConvertTo-GuiArguments {
     #     入力（引数の名前 → 値）から、ツールに渡す引数（スプラッティング用のハッシュテーブル）を作る。
-    #     空の欄は渡さない。戻り値: Arguments と Errors（入力の誤りの文）・ErrorFields（誤りのある欄の引数の名前）
+    #     空の欄は渡さない。戻り値: Arguments と Errors（入力の誤りの文）・ErrorFields（誤りのある欄の引数の名前）・
+    #             Exclude（フォルダの中で使わないことにしたもの。フォルダ → 相対パスの一覧）
     param($Entry, $Fields, [hashtable] $Values)
     $arguments = [ordered]@{}
     $errors = New-Object System.Collections.Generic.List[string]
@@ -299,8 +420,26 @@ function ConvertTo-GuiArguments {
         }
     }
     if ($errors.Count -gt $counted) { $errorFields.Add($previous) }
+    # フォルダの中で使わないことにしたもの。ツールはフォルダで見分けるので、同じフォルダを 2 つの欄で違う選び方にはできない
+    $exclude = [ordered]@{}
+    $chosen = @{}
+    foreach ($f in $Fields) {
+        if (@('File', 'Folder', 'Path') -notcontains $f.Kind -or -not $arguments.Contains($f.Name)) { continue }
+        $skips = Get-GuiSkipMap $Values[$f.Name + $script:SkipKey]
+        foreach ($p in @($Values[$f.Name] | ForEach-Object { ([string]$_).Trim().Trim('"') } | Where-Object { $_ })) {
+            $names = @()
+            if ($skips.Contains($p)) { $names = $skips[$p] }
+            $key = Get-GuiFolderKey $p
+            $text = @($names | Sort-Object) -join '|'
+            if (-not $chosen.ContainsKey($key)) { $chosen[$key] = @{ Label = $f.Label; Text = $text }; if ($names.Count -gt 0) { $exclude[$key] = [string[]]$names } }
+            elseif ($chosen[$key].Text -ne $text) {
+                $errors.Add(('「{0}」と「{1}」に同じフォルダがあり、「中を選ぶ…」の選び方が違います。同じ選び方にするか、片方には中のフォルダを入れてください: {2}' -f $chosen[$key].Label, $f.Label, $p))
+                $errorFields.Add($f.Name)
+            }
+        }
+    }
     foreach ($k in $Entry.Fixed.Keys) { $arguments[$k] = $Entry.Fixed[$k] }
-    return [pscustomobject]@{ Arguments = $arguments; Errors = $errors.ToArray(); ErrorFields = $errorFields.ToArray() }
+    return [pscustomobject]@{ Arguments = $arguments; Errors = $errors.ToArray(); ErrorFields = $errorFields.ToArray(); Exclude = $exclude }
 }
 
 function Get-GuiResultDir {
@@ -431,9 +570,15 @@ function ConvertTo-GuiLiteral {
     return "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent([string]$Value) + "'"
 }
 
+function ConvertTo-GuiExcludeLiteral {
+    #     フォルダの中で使わないことにしたものを、PowerShell の式の文字にする
+    param($Exclude)
+    return '@{ ' + (@($Exclude.Keys | ForEach-Object { '{0} = {1}' -f (ConvertTo-GuiLiteral $_), (ConvertTo-GuiLiteral ([string[]]$Exclude[$_])) }) -join '; ') + ' }'
+}
+
 function Format-GuiCommandLine {
-    #     同じことをする PowerShell のコマンド
-    param([string] $ToolPath, $Arguments)
+    #     同じことをする PowerShell のコマンド。フォルダの中で使わないものがあれば、実行の間だけ共通の変数に入れる（Get-FolderExclusion が読む）
+    param([string] $ToolPath, $Arguments, $Exclude)
     $parts = New-Object System.Collections.Generic.List[string]
     $parts.Add('& ' + (ConvertTo-GuiLiteral $ToolPath))
     foreach ($k in $Arguments.Keys) {
@@ -442,7 +587,9 @@ function Format-GuiCommandLine {
         if ($v -is [array]) { $parts.Add(('-{0} {1}' -f $k, ((@($v | ForEach-Object { ConvertTo-GuiLiteral $_ })) -join ', '))); continue }
         $parts.Add(('-{0} {1}' -f $k, (ConvertTo-GuiLiteral $v)))
     }
-    return ($parts -join ' ')
+    $line = $parts -join ' '
+    if ($Exclude -and $Exclude.Count -gt 0) { $line = '$global:ExcelToolsExclude = {0}; try {{ {1} }} finally {{ $global:ExcelToolsExclude = $null }}' -f (ConvertTo-GuiExcludeLiteral $Exclude), $line }
+    return $line
 }
 
 # ---------------------------------------------------------------- 実行
@@ -450,7 +597,7 @@ function Format-GuiCommandLine {
 
 function Start-GuiToolRun {
     #     ツールを別の実行空間で動かし始める（画面が固まらないように）。Write-Host・警告・エラー・進み具合は Receive-GuiToolRun で受け取る
-    param([string] $ToolPath, $Arguments)
+    param([string] $ToolPath, $Arguments, $Exclude)
     $runspace = [runspacefactory]::CreateRunspace()
     # Excel を使うツールのため、Windows では STA にする
     if ($script:IsWindowsOs) { $runspace.ApartmentState = [System.Threading.ApartmentState]::STA }
@@ -462,8 +609,10 @@ function Start-GuiToolRun {
     # 出力を 6>$null・3>$null で捨てても届いてしまい、記録の欄に関係のない行（「1 ファイル中 1 ファイルで 607 件ヒット」など）が出る
     $queue = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
     $runner = {
-        param($ToolPath, $Arguments, $Queue)
+        param($ToolPath, $Arguments, $Queue, $Exclude)
         $ErrorActionPreference = 'Stop'
+        # フォルダの中で使わないことにしたもの（この実行空間だけの変数）
+        if ($Exclude -and $Exclude.Count -gt 0) { $global:ExcelToolsExclude = $Exclude }
         filter Split-HostRecord {
             if ($_ -is [System.Management.Automation.InformationRecord] -or $_ -is [System.Management.Automation.WarningRecord]) { $Queue.Enqueue($_) }
             else { $_ }
@@ -478,7 +627,7 @@ function Start-GuiToolRun {
     }
     $splat = @{}
     foreach ($k in $Arguments.Keys) { $splat[$k] = $Arguments[$k] }
-    [void]$ps.AddScript($runner.ToString()).AddArgument($ToolPath).AddArgument($splat).AddArgument($queue)
+    [void]$ps.AddScript($runner.ToString()).AddArgument($ToolPath).AddArgument($splat).AddArgument($queue).AddArgument($Exclude)
     $handle = $ps.BeginInvoke()
     return [pscustomobject]@{
         PowerShell = $ps; Runspace = $runspace; Handle = $handle; Started = (Get-Date)
@@ -653,7 +802,7 @@ function Wait-GuiToolRun {
 
 function New-GuiConsoleScript {
     #     PowerShell の画面で実行するためのスクリプト（途中で入力が要るツール用）。引数を書き込んだ一時ファイルを作り、そのパスを返す
-    param([string] $ToolPath, $Arguments, [string] $Title, [string] $Dir = (Join-Path ([System.IO.Path]::GetTempPath()) 'ExcelTools'))
+    param([string] $ToolPath, $Arguments, [string] $Title, [string] $Dir = (Join-Path ([System.IO.Path]::GetTempPath()) 'ExcelTools'), $Exclude)
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
     # 前に作ったスクリプトのうち、1 日より古いものは消す（たまらないように）
     Get-ChildItem -LiteralPath $Dir -Filter '実行_*.ps1' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -664,6 +813,7 @@ function New-GuiConsoleScript {
     $lines.Add('try { Import-Module ' + (ConvertTo-GuiLiteral (Join-Path $PSScriptRoot 'ToolsInUse.psm1')) + ' -DisableNameChecking; $inUse = Enter-ToolsUse ' + (ConvertTo-GuiLiteral $PSScriptRoot) + ' } catch { }')
     $lines.Add('$arguments = @{}')
     foreach ($k in $Arguments.Keys) { $lines.Add(('$arguments[{0}] = {1}' -f (ConvertTo-GuiLiteral $k), (ConvertTo-GuiLiteral $Arguments[$k]))) }
+    if ($Exclude -and $Exclude.Count -gt 0) { $lines.Add('$global:ExcelToolsExclude = ' + (ConvertTo-GuiExcludeLiteral $Exclude)) }
     $lines.Add('try { & ' + (ConvertTo-GuiLiteral $ToolPath) + ' @arguments | Out-Host }')
     $lines.Add('catch { Write-Host ''''; Write-Host (''エラー: '' + $_.Exception.Message) -ForegroundColor Red }')
     $lines.Add('Write-Host ''''')
@@ -828,7 +978,7 @@ function Get-GuiValuesToSave {
         $v = $Values[$f.Name]
         if ($null -eq $v) { continue }
         $keep[$f.Name] = $v
-        if ($Values.ContainsKey($f.Name + $script:ListKey)) { $keep[$f.Name + $script:ListKey] = $Values[$f.Name + $script:ListKey] }
+        foreach ($k in $script:ListKey, $script:SkipKey) { if ($Values.ContainsKey($f.Name + $k)) { $keep[$f.Name + $k] = $Values[$f.Name + $k] } }
     }
     return $keep
 }
@@ -963,6 +1113,7 @@ function Format-GuiInputLines {
         if ($items.Count -gt 5) { $text += '、ほか {0} 件' -f ($items.Count - 5) }
         if ($all.Count -gt $items.Count) { $text = '{0}（ほかに、チェックを外したもの {1} 件）' -f $(if ($text) { $text } else { 'なし' }), ($all.Count - $items.Count) }
         '・{0}: {1}' -f $f.Label, $text
+        foreach ($l in @(Format-GuiSkipLines $Values[$f.Name + $script:SkipKey])) { '　' + $l }
     }
 }
 
@@ -1029,7 +1180,7 @@ function New-GuiWindow {
     $s = @{
         Catalog = (Get-GuiCatalog @catalogArgs); SettingsPath = $SettingsPath; Settings = (Read-GuiSettings $SettingsPath)
         InitialPaths = @($Path | Where-Object { $_ }); Bindings = (New-Object System.Collections.Generic.List[object]); WrapLabels = (New-Object System.Collections.Generic.List[object])
-        Entry = $null; ShownText = ''; Run = $null; RunArguments = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastMessage = ''; LastConsoleScript = $null; AutoOutputs = @{}; LastRun = $null; LastSupport = ''; LastBackupDir = ''; LastResults = @{}
+        Entry = $null; ShownText = ''; Run = $null; RunArguments = $null; RunExclude = $null; LastPick = $null; ResultPath = $null; ResultDir = $null; LastState = $null; LastErrors = @(); LastMessage = ''; LastConsoleScript = $null; AutoOutputs = @{}; LastRun = $null; LastSupport = ''; LastBackupDir = ''; LastResults = @{}
         Quiet = [bool]$Quiet; QuietAnswer = $true; CanDrop = ([System.Threading.Thread]::CurrentThread.GetApartmentState() -eq [System.Threading.ApartmentState]::STA)
     }
     $script:Gui = $s
@@ -1444,6 +1595,7 @@ function Select-GuiTool {
         if ($null -ne $v) { Set-GuiControlValue $b $v }
         # チェックを外した行も、前の並びのまま出す
         if ($saved -and $b.Input -is [System.Windows.Forms.ListView] -and $saved.ContainsKey($b.Field.Name + $script:ListKey)) { Set-GuiListPaths $b.Input $saved[$b.Field.Name + $script:ListKey] $v }
+        if ($saved -and $b.Input -is [System.Windows.Forms.ListView] -and $saved.ContainsKey($b.Field.Name + $script:SkipKey)) { Set-GuiListSkips $b.Input $saved[$b.Field.Name + $script:SkipKey] }
     }
     # 選んだときの入力を覚える（見ただけの処理は、ほかの画面が保存した入力を上書きしない）
     $s.ShownText = Get-GuiValuesText (Get-GuiValuesToSave $entry $s.CurrentFields (Get-GuiValues))
@@ -1481,7 +1633,7 @@ function New-GuiFieldControl {
     $s = $script:Gui
     $table = $s.Fields
     $rows = New-Object System.Collections.Generic.List[object]
-    $binding = [pscustomobject]@{ Field = $Field; Input = $null; Rows = $rows }
+    $binding = [pscustomobject]@{ Field = $Field; Input = $null; Rows = $rows; Help = $null; HelpText = '' }
     $row = Add-GuiTableRow
 
     $name = New-Object System.Windows.Forms.Label
@@ -1554,7 +1706,9 @@ function New-GuiFieldControl {
                 $ctl.CheckBoxes = $true
                 $ctl.FullRowSelect = $true
                 $ctl.HideSelection = $false
-                $ctl.Height = 78
+                # フォルダを入れられる欄は、中のファイルを選べる（「読まないファイル・フォルダ」の欄は、除くものなので出さない）
+                if ($Field.Kind -ne 'File' -and $Field.Name -ne 'Exclude') { $buttons += '中を選ぶ…' }
+                $ctl.Height = 26 * ($buttons.Count + 1)
                 $ctl.Dock = [System.Windows.Forms.DockStyle]::Fill
                 $buttons += '一覧から消す'
                 $ctl.Add_KeyDown({ Invoke-GuiListKey $this $_ })
@@ -1615,6 +1769,8 @@ function New-GuiFieldControl {
     $help.Margin = New-Object System.Windows.Forms.Padding(3, 1, 3, 6)
     $table.Controls.Add($help, 1, $hrow)
     $rows.Add($help)
+    $binding.Help = $help
+    $binding.HelpText = $helpText
     $s.WrapLabels.Add($help)
     return $binding
 }
@@ -1690,12 +1846,48 @@ function Add-GuiListPaths {
     Update-GuiListWidth $List
 }
 
+function Get-GuiListSkips {
+    #     パスの一覧のフォルダの、中で使わないことにしたもの（「フォルダ|相対パス」の並び。行の Tag に相対パスの一覧を持つ）
+    param($List)
+    foreach ($item in $List.Items) { foreach ($n in @($item.Tag | Where-Object { $_ })) { $item.Text + '|' + $n } }
+}
+
+function Set-GuiListSkips {
+    #     パスの一覧の行に、中で使わないことにしたものを付ける（一覧に無いフォルダの分は使わない）
+    param($List, $Entries)
+    $map = Get-GuiSkipMap $Entries
+    foreach ($item in $List.Items) { if ($map.Contains($item.Text)) { $item.Tag = [string[]]$map[$item.Text] } else { $item.Tag = $null } }
+    Update-GuiSkipNote $List
+}
+
+function Update-GuiSkipNote {
+    #     使わないことにしたものを、欄の下の説明の前に出す（見えない選び方で結果が変わることに気づけるように）
+    param($List)
+    $b = $List.Tag
+    if (-not $b -or -not $b.Help) { return }
+    $lines = @(Format-GuiSkipLines @(Get-GuiListSkips $List))
+    $text = @($lines + $b.HelpText | Where-Object { $_ }) -join "`n"
+    if ($b.Help.Text -ceq $text) { return }
+    $b.Help.Text = $text
+    if ($lines.Count -gt 0) { $b.Help.ForeColor = [System.Drawing.SystemColors]::ControlText } else { $b.Help.ForeColor = [System.Drawing.SystemColors]::GrayText }
+    Update-GuiWrap
+}
+
+function Remove-GuiListSelected {
+    #     パスの一覧で選んだ行を消す
+    param($List)
+    foreach ($item in @($List.SelectedItems)) { $List.Items.Remove($item) }
+    Update-GuiListWidth $List
+    Update-GuiSkipNote $List
+}
+
 function Set-GuiListPaths {
     #     パスの一覧を入れ直す。All の並びで出し、Checked のものだけにチェックを付ける（All に無いものは後ろに足す）
     param($List, $All, $Checked)
     $List.Items.Clear()
     Add-GuiListPaths $List $All -Unchecked
     Add-GuiListPaths $List $Checked
+    Update-GuiSkipNote $List
 }
 
 function Update-GuiListWidth {
@@ -1723,6 +1915,8 @@ function Get-GuiValues {
         $all = @(Get-GuiListPaths $b.Input)
         $checked = @(Get-GuiListPaths $b.Input -Checked)
         if ($all.Count -gt $checked.Count) { $values[$b.Field.Name] = [string[]]$checked; $values[$b.Field.Name + $script:ListKey] = [string[]]$all }
+        $skips = @(Get-GuiListSkips $b.Input)
+        if ($skips.Count -gt 0) { $values[$b.Field.Name + $script:SkipKey] = [string[]]$skips }
     }
     return $values
 }
@@ -1788,7 +1982,7 @@ function Add-GuiPaths {
     }
     if ($candidates.Count -eq 0) { return }
     if ($candidates[0].Input -is [System.Windows.Forms.ListView]) {
-        if ($Replace) { $candidates[0].Input.Items.Clear() }
+        if ($Replace) { Set-GuiListPaths $candidates[0].Input @() @() }
         Add-GuiPaths $Paths $candidates[0]
         return
     }
@@ -1812,8 +2006,7 @@ function Invoke-GuiListKey {
     #     Ctrl+V はエクスプローラーでコピーしたファイル（または 1 行 1 つのパスの文字）を入れる
     param($List, $KeyArgs)
     if ($KeyArgs.KeyCode -eq [System.Windows.Forms.Keys]::Delete) {
-        foreach ($item in @($List.SelectedItems)) { $List.Items.Remove($item) }
-        Update-GuiListWidth $List
+        Remove-GuiListSelected $List
     }
     elseif ($KeyArgs.KeyCode -eq [System.Windows.Forms.Keys]::Space) {
         $items = @($List.SelectedItems)
@@ -1857,16 +2050,16 @@ function Get-GuiFileFilter {
 }
 
 function Invoke-GuiBrowse {
-    #     「ファイルを選ぶ」「フォルダを選ぶ」「保存先」「一覧から消す」のボタン
+    #     「ファイルを選ぶ」「フォルダを選ぶ」「中を選ぶ」「保存先」「一覧から消す」のボタン
     param($Binding, [string] $Action)
     $s = $script:Gui
     $f = $Binding.Field
     $c = $Binding.Input
     if ($Action -eq '一覧から消す') {
-        foreach ($item in @($c.SelectedItems)) { $c.Items.Remove($item) }
-        Update-GuiListWidth $c
+        Remove-GuiListSelected $c
         return
     }
+    if ($Action -eq '中を選ぶ…') { Select-GuiFolderFiles $Binding; return }
     if ($c -is [System.Windows.Forms.ListView]) { $current = @(Get-GuiListPaths $c)[0] } else { $current = [string](Get-GuiControlValue $Binding) }
     $start = Get-GuiBrowseStart $current
     $startDir = $start.Dir
@@ -1899,6 +2092,202 @@ function Invoke-GuiBrowse {
         $dlg.Dispose()
     }
     if ($picked.Count -gt 0) { Add-GuiPaths $picked $Binding }
+}
+
+# 「中を選ぶ…」で並べるファイルの数の上限（多すぎると、読むのにも選ぶのにも時間がかかる）
+$script:GuiPickMax = 3000
+
+function Select-GuiFolderFiles {
+    #     「中を選ぶ…」: 一覧で選んだフォルダ（フォルダか、チェックの付いたフォルダが 1 つなら、選ばなくてもよい）の中から、使うファイルを選ぶ画面を出す
+    param($Binding)
+    $s = $script:Gui
+    $list = $Binding.Input
+    $items = @($list.SelectedItems)
+    if ($items.Count -eq 0) { $items = @($list.Items) }
+    $folders = @($items | Where-Object { Test-Path -LiteralPath $_.Text -PathType Container })
+    if ($folders.Count -eq 0) { [void](Show-GuiMessage 'フォルダを入れてから押してください。フォルダの中のファイルを、1 つずつ、使うかどうか選べます。'); return }
+    if ($list.SelectedItems.Count -eq 0 -and @($folders | Where-Object { $_.Checked }).Count -eq 1) { $folders = @($folders | Where-Object { $_.Checked }) }
+    if ($folders.Count -gt 1) { [void](Show-GuiMessage '一覧でフォルダの行を 1 つ選んでから、もう一度押してください。'); return }
+    $item = $folders[0]
+    $root = (Get-Item -LiteralPath $item.Text -Force).FullName
+    Import-Module (Join-Path $PSScriptRoot 'ExcelTools.psm1') -DisableNameChecking
+    $warnings = New-Object System.Collections.Generic.List[string]
+    $s.Form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    try {
+        # Excel・Word を開いている間だけできる「~$」のファイルは出さない
+        $files = @(Get-FolderFile $root 3>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.WarningRecord]) { $warnings.Add($_.Message) } elseif (-not $_.Name.StartsWith('~$')) { $_ } } | Select-Object -First ($script:GuiPickMax + 1))
+    }
+    finally { $s.Form.Cursor = [System.Windows.Forms.Cursors]::Default }
+    if ($files.Count -gt $script:GuiPickMax) { [void](Show-GuiMessage ('ファイルが {0} 件より多いため、選ぶ画面を出せません。中のフォルダを入れてください。' -f $script:GuiPickMax)); return }
+    $rows = @(Get-GuiPickRows -Root $root -Files $files -Skips $item.Tag)
+    if ($rows.Count -eq 0) { [void](Show-GuiMessage (@('このフォルダには、ファイルがありません。') + $warnings -join "`n")); return }
+    $pick = New-GuiPickForm $item.Text $rows $warnings
+    $s.LastPick = $pick
+    try {
+        if ($s.Quiet -or $pick.Form.ShowDialog($s.Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        Set-GuiFolderSkips $list $item $pick.Rows
+    }
+    finally { if (-not $s.Quiet) { $pick.Form.Dispose() } }
+}
+
+function Set-GuiFolderSkips {
+    #     選ぶ画面で選んだとおりに、一覧のフォルダの行に、使わないものを付ける
+    param($List, $Item, $Rows)
+    $skips = [string[]]@(Get-GuiPickSkips $Rows)
+    if ($skips.Count -gt 0) { $Item.Tag = $skips } else { $Item.Tag = $null }
+    $Item.Checked = $true
+    Update-GuiSkipNote $List
+}
+
+function New-GuiPickForm {
+    #     フォルダの中から使うファイルを選ぶ画面を作る（表示はしない）。戻り値: Form・List・Rows・CountLabel・Busy（チェックの知らせを聞かない間）
+    param([string] $Root, $Rows, $Warnings)
+    $s = $script:Gui
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '使うファイルを選ぶ - ' + $Root
+    $f.Font = $s.Form.Font
+    $f.Size = New-Object System.Drawing.Size(760, 620)
+    $f.MinimumSize = New-Object System.Drawing.Size(480, 360)
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $f.MinimizeBox = $false
+    $f.ShowInTaskbar = $false
+    $list = New-Object System.Windows.Forms.ListView
+    $count = New-Object System.Windows.Forms.Label
+    $pick = [pscustomobject]@{ Form = $f; List = $list; Rows = @($Rows); CountLabel = $count; Busy = $true }
+
+    $table = New-Object System.Windows.Forms.TableLayoutPanel
+    $table.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $table.Padding = New-Object System.Windows.Forms.Padding(8)
+    $table.ColumnCount = 1
+    [void]$table.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+    $table.RowCount = 4
+    foreach ($kind in 'AutoSize', 'AutoSize', 'Percent', 'AutoSize') { [void]$table.RowStyles.Add((New-Object System.Windows.Forms.RowStyle([System.Windows.Forms.SizeType]::$kind, 100))) }
+
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.AutoSize = $true
+    $hint.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $hint.Margin = New-Object System.Windows.Forms.Padding(3, 0, 3, 6)
+    $hint.Text = @(@('使わないもののチェックを外してください。',
+            'フォルダのチェックを外すと、中のファイルを、あとで足したものも含めて使いません。ほかの所にあとで足したファイルは、使います。') + @($Warnings | Where-Object { $_ })) -join "`n"
+    $table.Controls.Add($hint, 0, 0)
+
+    $top = New-Object System.Windows.Forms.FlowLayoutPanel
+    $top.AutoSize = $true
+    $top.Margin = New-Object System.Windows.Forms.Padding(0)
+    foreach ($t in '全部付ける', '全部外す') {
+        $b = New-GuiButton $t
+        $b.Tag = $pick
+        $b.Add_Click({ $p = $this.Tag; $on = $this.Text -eq '全部付ける'; Invoke-GuiSafe { Set-GuiPickState $p @(0..($p.Rows.Count - 1) | Where-Object { $p.Rows[$_].Parent -lt 0 }) $on } })
+        $top.Controls.Add($b)
+    }
+    $count.AutoSize = $true
+    $count.Margin = New-Object System.Windows.Forms.Padding(10, 9, 3, 0)
+    $top.Controls.Add($count)
+    $table.Controls.Add($top, 0, 1)
+
+    $list.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $list.View = [System.Windows.Forms.View]::Details
+    $list.CheckBoxes = $true
+    $list.FullRowSelect = $true
+    $list.HideSelection = $false
+    $list.HeaderStyle = [System.Windows.Forms.ColumnHeaderStyle]::Nonclickable
+    [void]$list.Columns.Add('ファイル・フォルダ')
+    [void]$list.Columns.Add('更新日時')
+    $bold = New-Object System.Drawing.Font($f.Font, [System.Drawing.FontStyle]::Bold)
+    $width = 200
+    $items = New-Object System.Collections.Generic.List[System.Windows.Forms.ListViewItem]
+    foreach ($r in $pick.Rows) {
+        $text = '　　' * $r.Depth + $r.Name
+        if ($r.IsFolder) { $text += '（フォルダ。{0} 件）' -f $r.Count }
+        $item = New-Object System.Windows.Forms.ListViewItem($text)
+        if ($r.IsFolder) { $item.Font = $bold } else { [void]$item.SubItems.Add($r.Time.ToString('yyyy/MM/dd HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)) }
+        $item.Checked = $r.Checked
+        $width = [Math]::Max($width, [System.Windows.Forms.TextRenderer]::MeasureText($text, $item.Font).Width + 32)
+        $items.Add($item)
+    }
+    $list.Items.AddRange($items.ToArray())
+    $list.Columns[0].Width = $width
+    $list.Columns[1].Width = [System.Windows.Forms.TextRenderer]::MeasureText('0000/00/00 00:00', $f.Font).Width + 16
+    $list.Tag = $pick
+    $list.Add_ItemChecked({
+            $p = $this.Tag; $i = $_.Item.Index; $on = $_.Item.Checked
+            if (-not $p.Busy -and $p.Rows[$i].Checked -ne $on) { Invoke-GuiSafe { Set-GuiPickState $p @($i) $on } }
+        })
+    $list.Add_KeyDown({ $p = $this.Tag; $e = $_; Invoke-GuiSafe { Invoke-GuiPickKey $p $e } })
+    $table.Controls.Add($list, 0, 2)
+
+    $bottom = New-Object System.Windows.Forms.FlowLayoutPanel
+    $bottom.AutoSize = $true
+    $bottom.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $bottom.FlowDirection = [System.Windows.Forms.FlowDirection]::RightToLeft
+    $bottom.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 0)
+    $cancel = New-GuiButton 'キャンセル'
+    $cancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $ok = New-GuiButton 'OK'
+    $ok.Tag = $pick
+    $ok.Add_Click({ $p = $this.Tag; Invoke-GuiSafe { Complete-GuiPick $p } })
+    $bottom.Controls.Add($cancel)
+    $bottom.Controls.Add($ok)
+    $table.Controls.Add($bottom, 0, 3)
+    $f.Controls.Add($table)
+    $f.AcceptButton = $ok
+    $f.CancelButton = $cancel
+    $f.Tag = $pick
+    # 表示するまでに、画面の側でチェックの知らせが出ることがある。出し終えてから、行の一覧のとおりにそろえて聞き始める
+    $f.Add_Shown({ $p = $this.Tag; Invoke-GuiSafe { Sync-GuiPick $p } })
+    Update-GuiPickCount $pick
+    return $pick
+}
+
+function Sync-GuiPick {
+    #     選ぶ画面のチェックを、行の一覧のとおりにする（Indexes を省略すると全部）
+    param($Pick, $Indexes)
+    if ($null -eq $Indexes) { $Indexes = 0..($Pick.Rows.Count - 1) }
+    $Pick.Busy = $true
+    $Pick.List.BeginUpdate()
+    try { foreach ($i in $Indexes) { if ($Pick.List.Items[$i].Checked -ne $Pick.Rows[$i].Checked) { $Pick.List.Items[$i].Checked = $Pick.Rows[$i].Checked } } }
+    finally { $Pick.List.EndUpdate(); $Pick.Busy = $false }
+    Update-GuiPickCount $Pick
+}
+
+function Set-GuiPickState {
+    #     選ぶ画面の行（番号の並び）のチェックを変え、フォルダとその中もそろえる
+    param($Pick, $Indexes, [bool] $On)
+    $changed = New-Object 'System.Collections.Generic.HashSet[int]'
+    foreach ($i in $Indexes) { [void]$changed.Add($i); foreach ($c in @(Set-GuiPickChecked $Pick.Rows $i $On)) { [void]$changed.Add($c) } }
+    Sync-GuiPick $Pick @($changed)
+}
+
+function Update-GuiPickCount {
+    param($Pick)
+    $files = @($Pick.Rows | Where-Object { -not $_.IsFolder })
+    $Pick.CountLabel.Text = '{0} 件のうち {1} 件にチェック' -f $files.Count, @($files | Where-Object { $_.Checked }).Count
+}
+
+function Invoke-GuiPickKey {
+    #     選ぶ画面で、Space は選んだ行のチェックをまとめて付ける・外す、Ctrl+A は全部選ぶ（欄の一覧と同じ）
+    param($Pick, $KeyArgs)
+    if ($KeyArgs.KeyCode -eq [System.Windows.Forms.Keys]::Space) {
+        $indexes = @($Pick.List.SelectedIndices)
+        $KeyArgs.SuppressKeyPress = $true
+        if ($indexes.Count -eq 0) { return }
+        Set-GuiPickState $Pick $indexes (@($indexes | Where-Object { -not $Pick.Rows[$_].Checked }).Count -gt 0)
+    }
+    elseif ($KeyArgs.Control -and $KeyArgs.KeyCode -eq [System.Windows.Forms.Keys]::A) {
+        $Pick.List.BeginUpdate()
+        try { foreach ($item in $Pick.List.Items) { $item.Selected = $true } } finally { $Pick.List.EndUpdate() }
+        $KeyArgs.SuppressKeyPress = $true
+    }
+}
+
+function Complete-GuiPick {
+    #     「OK」: 1 つもチェックが無ければ知らせて、画面を閉じない
+    param($Pick)
+    if (@($Pick.Rows | Where-Object { -not $_.IsFolder -and $_.Checked }).Count -eq 0) {
+        [void](Show-GuiMessage '1 つ以上にチェックを付けてください。このフォルダを全部使わないときは、「キャンセル」で戻り、一覧の左のチェックを外してください。')
+        return
+    }
+    $Pick.Form.DialogResult = [System.Windows.Forms.DialogResult]::OK
 }
 
 function Write-GuiLog {
@@ -1940,6 +2329,7 @@ function Get-GuiRunArguments {
     }
     $built = ConvertTo-GuiArguments $s.Entry $s.CurrentFields $values
     $s.LastErrors = $built.Errors
+    $s.RunExclude = $built.Exclude
     # 誤りのある欄の色を変え、最初の欄に移る（直した欄は元の色に戻す）
     $first = $null
     foreach ($b in $s.Bindings) {
@@ -2000,9 +2390,10 @@ function Invoke-GuiRun {
     if ($whatIf) { $mode = '（試しに実行。ファイルは書き換えません）' }
     $s.LastRun = @{ Header = ('■ {0}{1}　{2}' -f $entry.Label, $mode, (Format-GuiTime (Get-Date))); State = '実行中' }
     Write-GuiLog $s.LastRun.Header 'Blue'
-    Write-GuiLog (Format-GuiCommandLine $entry.ToolPath $arguments) 'Gray'
+    Write-GuiLog (Format-GuiCommandLine $entry.ToolPath $arguments $s.RunExclude) 'Gray'
+    foreach ($folder in $s.RunExclude.Keys) { foreach ($l in @(Format-GuiSkipLines @($s.RunExclude[$folder] | ForEach-Object { $folder + '|' + $_ }))) { Write-GuiLog $l } }
     if ($entry.Console) {
-        $consoleScript = New-GuiConsoleScript $entry.ToolPath $arguments $entry.Label
+        $consoleScript = New-GuiConsoleScript $entry.ToolPath $arguments $entry.Label -Exclude $s.RunExclude
         $s.LastConsoleScript = $consoleScript
         Write-GuiLog 'PowerShell の画面で実行しています。開いた画面の案内に沿って進めてください。' 'DarkYellow'
         if (-not $s.Quiet) {
@@ -2018,7 +2409,7 @@ function Invoke-GuiRun {
     # ファイルの更新日時の細かさの違いを見込んで、少し前からにする
     $s.RunStarted = (Get-Date).AddSeconds(-2)
     $s.LastProgressText = ''
-    $s.Run = Start-GuiToolRun $entry.ToolPath $arguments
+    $s.Run = Start-GuiToolRun $entry.ToolPath $arguments $s.RunExclude
     Set-GuiRunning $true
     $s.Timer.Start()
 }
@@ -2218,7 +2609,7 @@ function Copy-GuiCommand {
     if ($null -eq $arguments) { return }
     $backupDir = Get-GuiDefaultBackupDir $s.Entry $s.CurrentFields $arguments
     if ($backupDir) { $arguments['BackupDir'] = $backupDir }
-    $text = Format-GuiCommandLine $s.Entry.ToolPath $arguments
+    $text = Format-GuiCommandLine $s.Entry.ToolPath $arguments $s.RunExclude
     try { [System.Windows.Forms.Clipboard]::SetText($text); Write-GuiLog 'コマンドをクリップボードに写しました:' 'Gray' }
     catch { Write-GuiLog 'クリップボードに写せませんでした。次のコマンドを写してください:' 'DarkYellow' }
     Write-GuiLog $text
